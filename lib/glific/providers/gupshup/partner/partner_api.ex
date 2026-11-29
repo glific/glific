@@ -27,7 +27,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
     @spec message(%__MODULE__{}) :: String.t()
     def message(%Error{} = error) do
-      "#{error.message} reason: #{error.reason}"
+      reason_str =
+        if is_exception(error.reason),
+          do: Exception.message(error.reason),
+          else: Glific.SafeLog.safe_inspect(error.reason)
+
+      "#{error.message} reason: #{reason_str}"
     end
   end
 
@@ -336,25 +341,46 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
       Glific.Caches.remove(org_id, ["partner_app_token"])
     end
 
-    try do
-      {:ok, _} = SeedsMigration.submit_otp_template_for_org(org_id)
-      {:ok, _} = enable_template_messaging(org_id)
-      {:ok, _} = set_subscription(org_id)
-      :ok
-    rescue
-      error ->
-        Glific.log_exception(%Error{
-          message: "Error occurred while applying gupshup settings",
-          reason: error
-        })
-
-        :ok
-    end
-
-    # Outside the try above, so a failed earlier step (e.g. an OTP template that already exists on a
-    # credential re-save) doesn't skip it.
+    apply_otp_template_step(org_id)
+    apply_settings_step(org_id, "enable template messaging", &enable_template_messaging/1)
+    apply_settings_step(org_id, "set subscription", &set_subscription/1)
     set_whatsapp_forms_subscription(org_id)
     :ok
+  end
+
+  @spec apply_otp_template_step(non_neg_integer()) :: :ok | {:error, String.t()}
+  defp apply_otp_template_step(org_id) do
+    case SeedsMigration.submit_otp_template_for_org(org_id) do
+      {:ok, _} ->
+        :ok
+
+      {:error, [_, reason]} when is_binary(reason) ->
+        if String.contains?(reason, "Template Already exists"),
+          do: :ok,
+          else: log_settings_step_failure(org_id, "submit OTP template", reason)
+
+      {:error, error} ->
+        log_settings_step_failure(org_id, "submit OTP template", error)
+    end
+  end
+
+  @spec apply_settings_step(
+          non_neg_integer(),
+          String.t(),
+          (non_neg_integer() -> {:ok, any()} | {:error, any()})
+        ) :: :ok | {:error, String.t()}
+  defp apply_settings_step(org_id, step_name, step_fn) do
+    case step_fn.(org_id) do
+      {:ok, _} -> :ok
+      {:error, error} -> log_settings_step_failure(org_id, step_name, error)
+    end
+  end
+
+  @spec log_settings_step_failure(non_neg_integer(), String.t(), any()) :: {:error, String.t()}
+  defp log_settings_step_failure(org_id, step_name, reason) do
+    Glific.log_error(
+      "Failed to #{step_name} for org #{org_id}: " <> SafeLog.safe_inspect(reason)
+    )
   end
 
   @doc """
