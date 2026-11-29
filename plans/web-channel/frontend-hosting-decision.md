@@ -1,6 +1,7 @@
 # Frontend Hosting Decision — Glific Web Channel
 
-**Status:** Draft for review · **Scope:** where to host the static PWA frontend for the web channel
+**Status:** Decided — the widget is served from Vercel (production and preview environments), as of
+2026-11-29 · **Scope:** where to host the static PWA frontend for the web channel
 
 Comparison of **Vercel, Netlify, Google Cloud CDN, and Gigalixir** (plus **Cloudflare Pages** as an
 off-list contender) for serving the web-channel's static React/Vite PWA to **10–50M users in India**.

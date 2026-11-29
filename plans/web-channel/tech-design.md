@@ -1,18 +1,29 @@
 # Omnichannel Messaging — Technical Design
 
-**Status:** Draft for engineering review · **Last updated:** 2026-08-30
+**Status:** Draft for engineering review · **Last updated:** 2026-11-29 (aligned with `master` and `glific-web-channel` `main`)
 
 > **Rendered version:** <https://claude.ai/code/artifact/381a0eea-5253-4748-987b-3780ecfe78fe>
 > — same content with the diagrams rendered. This markdown is the canonical, version-controlled copy.
+> The rendered copy predates the 2026-11-29 alignment.
 
 **Companion docs** (detail this document summarises):
 
 | Doc | Owns |
 |---|---|
-| [api-auth-design.md](./api-auth-design.md) | JWT contract, signing keys, revocation, the security and scalability reviews. **Partly stale — see Open items.** |
+| [api-auth-design.md](./api-auth-design.md) | The auth design record and its security and scalability reviews, annotated with what shipped instead |
 | [custom-ui-design.md](./custom-ui-design.md) | The Blocks envelope contract, built-in blocks, authoring model, cross-channel direction |
 | [frontend-hosting-decision.md](./frontend-hosting-decision.md) | Provider comparison behind the Vercel choice, egress model, cost |
-| [ngo-api-integration.md](./ngo-api-integration.md) | The external-facing proposal sent to partner orgs |
+| [ngo-api-integration.md](./ngo-api-integration.md) | The proposal sent to partner orgs, corrected to the shipped contract |
+
+**Shipped contracts and implementation notes** live next to the code and win over this document
+where the two disagree:
+
+| Where | Owns |
+|---|---|
+| `api.docs/glific_api/web-channel/` — the Bruno collection's Web Channel folder (#6192, #6194) | The NGO-facing contract: token claims, the signing secret, the socket, every event and error reason. It replaced `api.docs/includes/_web_channel.md` |
+| [`plans/contact-identities-design.md`](../contact-identities-design.md) | `contact_identities`, nil-phone safety, NGO-token login and linking |
+| [`plans/web-channel-optin-and-admin-send.md`](../web-channel-optin-and-admin-send.md) | Web opt-in and staff replies from the inbox |
+| [`plans/web-channel-flows.md`](../web-channel-flows.md), [`plans/web-channel-send-messages.md`](../web-channel-send-messages.md), [`plans/web-channel-presigned-uploads.md`](../web-channel-presigned-uploads.md) | Phase 1 implementation plans |
 
 **Research** (primary sources behind Parts 3 and 4):
 
@@ -32,8 +43,10 @@ Glific is a WhatsApp product. This describes the work that makes it **channel-pl
 
 This design spans shipped code and intended work, so every non-obvious claim is marked: `[Today]` on `master`, in production · `[Prototype]` on the abandoned `web-channel-prototype` branch, working but never merged · `[Target]` agreed, not yet written · `[Risk]` a known hazard.
 
-**Phase 1 has shipped.** This document was written before any of it existed, and has been revised
-as each piece landed rather than rewritten. What is on `master` as of 2026-09-29:
+**Phase 1 has shipped, and most of Phase 2's foundation with it.** This document was written before
+any of it existed, and has been revised as each piece landed rather than rewritten.
+
+Phase 1 (epic #5659), on `master` by 2026-09-29:
 
 | | PR |
 |---|---|
@@ -42,14 +55,36 @@ as each piece landed rather than rewritten. What is on `master` as of 2026-09-29
 | Per-org branding at a runtime endpoint | #5675, #5772 |
 | OTP login over WhatsApp, JWT, renewal | #5710 |
 | Text, audio, image, file and location both ways | #5714 |
-| Web opt-in separated from WhatsApp; staff reply from the inbox | #5717 |
+| Staff reply from the inbox | #5717 |
 | Brand colours, business profile, the organisation's own on/off switch | #5772 |
 | Flows reply on the web channel | #5775 |
 | Rate limiting across the API and the web channel | #5797 |
 
-A `[Prototype]` chip now means *the prototype branch had this and `master` does not* — the two
-remaining are the capability registry and the `:blocks` enum values, both Phase 2 (#5702).
-Phase 1's epic is #5659.
+Phase 2 (epic #5702), on `master` by 2026-11-29:
+
+| | PR |
+|---|---|
+| Start a contact flow on a chosen channel (`startContactFlow(channel:)`) | #5780 |
+| `flows.channel` — authored, immutable, with a blocking publish gate for WhatsApp-only nodes | #5781 |
+| Rate-limit budgets renamed; per-second authenticated budget | #5814 |
+| Contact identities: nil-phone safety, `contact_identities`, nullable `contacts.phone`, NGO-token login, inbox and search | #5842, #5849, #5864, #5878 |
+| One signing secret per organisation verifies every web-channel token | #5909 |
+| Web opt-in recorded on the web identity, required to send on web; consent and session state dual-written to identities, then backfilled | #5913, #6061 |
+| Keywords match only on their flow's channel; default flows are WhatsApp-only | #6107 |
+| Web channel socket and template docs in the Bruno collection | #6194 |
+| Web login and flow-stop history; per-channel terminate and clear | #6217 |
+| A 48-hour token and a 7-day session | #6239 |
+| A trigger cannot start a web flow | #6240 |
+| Web channel product metrics in AppSignal | #6258 |
+
+And in `glific-web-channel`: the `web_channel:conversation` join (#13), the consent checkbox sent
+with `verify-otp` (#17), readable brand colours and a growing composer (#18), the WhatsApp-style
+composer (#19), `?text=` and `?start=` chat links (#20), QA fixes — status ticks, list replies,
+voice-note review (#21) — and PostHog and Sentry (#22).
+
+A `[Prototype]` chip now means *the prototype branch had this and `master` does not* — what remains
+is the capability registry, the `:blocks` enum values and custom nodes in general (#5704), and
+`channel_message_id` idempotency.
 
 ### The three claims this document makes
 
@@ -66,7 +101,7 @@ Phase 1's epic is #5659.
 ### What is being built now
 
 - **The web channel** — an NGO-branded browser chat, for people who have no phone of their own: students on a school's shared device, or on a parent's handset. It reuses Glific's contacts, messages and flows unchanged.
-- **The omnichannel foundation underneath it** — a channel discriminator on the message, a per-channel identity model, a capability registry, and channel-neutral flows.
+- **The omnichannel foundation underneath it** — a channel discriminator on the message, a per-channel identity model, flows that declare the channel they run on, and later a capability registry.
 - **Not** a second backend, not message bridging between channels, not WhatsApp Groups (a separate domain — §2.2), and not the embeddable third-party widget, which is deferred (§4.1).
 
 ---
@@ -129,7 +164,7 @@ params
 |> Communications.Message.receive_message()                          # channel-agnostic
 ```
 
-Gupshup Enterprise and Maytapi follow the same pattern. What it still needs is a `channel` stamped on the normalised params, and contact resolution that isn't phone-only.
+Gupshup Enterprise and Maytapi follow the same pattern. What it still needs is a `channel` stamped on the normalised params. Contact resolution is no longer phone-only `[Today]`: every lookup goes through `Contacts.fetch_by_identity(channel, identifier)` (#5842, #5864), so a new channel's parser names an identifier, not a phone.
 
 **Per-organisation routing is already solved too**, and this is the most underrated asset in the codebase. `GlificWeb.Plugs.SubdomainPlug` resolves the org from the Host header before any provider code runs, so a new channel's webhook at `https://.glific.com/` arrives with `organization_id` populated. No per-bot lookup table, no path tokens, no tenant resolution to write.
 
@@ -230,7 +265,9 @@ Every one of these needs per-contact monotonicity, which it already has. **BigQu
 
 ### A flow declares its channel when it is created
 
-`flows.channel` is a single value, chosen by the author in the create-flow dialog and **fixed for the life of the flow** `[Target]`.
+`flows.channel` is a single value, chosen by the author in the create-flow dialog and **fixed for the life of the flow** `[Today]` #5781 (UI: glific-frontend#4182). `Flow.validate_channel_unchanged/1` refuses a change on a persisted flow, and the channel survives copy, export and import — without that, a web flow would round-trip into a WhatsApp one and skip the publish gate below.
+
+**The publish gate.** Publishing walks every node through `Glific.Flows.Channels`, which hands each one to the module that owns that channel's refusals — today only `Glific.Flows.Channels.Web`. A web flow carrying WhatsApp-only work is refused: HSM templates, `set_wa_group_field`, the group-poll webhook, splitting by collection, or entering a WhatsApp sub-flow. These errors carry `blocking: true` and stop the publish; every other validation error stays advisory. `publish_flow_error` gained `category`, `blocking` and `node_uuid` so the editor can point at the offending node. A channel with no module refuses nothing, so the enum can grow ahead of its rules.
 
 **This reverses an earlier revision of this document, which had the value derived from the definition on every save.** Two things decided it. The flow editor filters its node panel by channel, so the channel has to be known *before* there are any nodes to derive it from. And product asked for the channel to be something an author picks and can see on the flow, rather than a property they infer from which nodes they happened to use — a flow that is "for the web channel" is how the people building them already think about it.
 
@@ -244,74 +281,86 @@ The cost of authoring rather than deriving, recorded because it is real: a cauti
 
 Triggers are scheduled, *outbound-initiated* flow starts against a collection. On WhatsApp, initiating outside the 24-hour session window requires an approved HSM template — `Contacts.can_send_message_to?/2` rejects any non-template send when `bsp_status` has left the session states, and an hourly cron demotes every contact idle for 24 hours. The web channel has no equivalent: a browser contact is reachable only while their widget session is open, and there is no template concept to fall back on. A trigger on a web-only flow is therefore not merely degraded, it is meaningless.
 
-**What happens today is worse than "it sends over WhatsApp instead."** `FlowContext.seed_context/4` defaults `channel` to `"whatsapp"`, and `Broadcast.flow_tasks/3` never passes a `:channel`. So the flow runs *as WhatsApp*, every contact in the collection hits the session wall, and each one gets a warning notification and a `reset_all_contexts`. One trigger fire on a 5,000-contact collection is 5,000 notifications and 5,000 aborted contexts, with nothing surfaced to the trigger's author. `[Risk]`
+**What would happen without a check is worse than "it sends over WhatsApp instead."** `FlowContext.seed_context/4` defaults `channel` to `"whatsapp"`, and group broadcasts still run as WhatsApp. So the flow runs *as WhatsApp*, every contact in the collection hits the session wall, and each one gets a warning notification and a `reset_all_contexts`. One trigger fire on a 5,000-contact collection is 5,000 notifications and 5,000 aborted contexts, with nothing surfaced to the trigger's author.
 
-**The check is two-sided**, because a trigger outlives the moment it was created `[Target]`:
+**Shipped: refused at creation, not at fire time** `[Today]` #6240 (UI: glific-frontend#4232).
 
-- **At creation, refuse it.** `flows.channel` is fixed, so the trigger form can offer only WhatsApp flows and `createTrigger` can reject a web one outright. There is no mid-edit case to work around: unlike a derived value, the flow cannot become web-only under a trigger that was valid when it was made.
-- **At fire time, stop and notify.** `Triggers.do_start_flow/1` skips the start rather than seeding N doomed contexts, and raises a Notification to the org's admins naming the trigger and the flow. This covers triggers that predate the creation check.
+- **At creation and on a flow change, refuse it.** `Triggers.create_trigger/1` and `update_trigger/2` look the flow up from the input attrs, scoped to the trigger's organisation, *before* building the changeset (`validate_flow/3`), and return *"Triggers cannot start a web flow, …"*. The trigger form no longer lists web flows. Because `flows.channel` is fixed, a flow cannot become web-only under a trigger that was valid when it was made. The same lookup closed an older gap: the changeset's `foreign_key_constraint` checked that a flow existed, not that it was the trigger's organisation's.
+- **At fire time, nothing changes.** The earlier design also had `Triggers.do_start_flow/1` skip and notify for triggers that predate the check. That was dropped: the web channel had no production traffic when the creation check shipped, so a read-only audit query run before release (in #6240) covers the only triggers that could predate it.
 
-There is a precedent to harden rather than a mechanism to invent: `Triggers.validate_trigger/1` already walks the published revision's start node and warns *"The first message node is not an HSM template"*. It is advisory and `createTrigger` never calls it.
+**The two hazards this section warned about were both handled.** `Triggers.update_next/1` calls `update_trigger/2` on every fire with a hard `{:ok, _} =` match, so the check is **skipped when `flow_id` is unchanged** — a schedule-only edit of a trigger already on a web flow still succeeds, and the scheduler's own update can never be refused. And `Resolvers.Triggers.update_trigger/3` now returns the real error instead of the hardcoded *"Trigger start_at should always be greater than current time"*.
 
-> **Two hazards for whoever implements this.** `Triggers.update_next/1` calls `update_trigger/2` on *every* trigger fire, with a hard `{:ok, trigger} =` match — so a validation that rejects unconditionally in the changeset would make every pre-existing bad trigger crash the cron. And `resolvers/triggers.ex` swallows every failure in its `with`, returning a hardcoded *"Trigger start_at should always be greater than current time"*; any new error on the update path would be reported as a start-time problem until that is fixed.
+`validate_trigger/1` — the advisory *"first message node is not an HSM template"* check behind `validateTrigger` — deliberately does **not** check for web flows: only the form calls it, and the form can no longer send one. It did get two fixes: it no longer crashes on an unpublished flow, and it is scoped by organisation.
 
 ### Every entry point states its channel; only a reply inherits one
 
-A reply knows its channel because `flow_contexts.channel` was written from the message that started the flow. Anything that **initiates** has nothing to inherit, and today silently becomes WhatsApp. The trigger above is one instance of a class with seven members. `[Target]`: every initiating entry point takes an optional channel argument **defaulting to `whatsapp`**, so no existing caller changes behaviour and a web start becomes expressible at all.
+A reply knows its channel because `flow_contexts.channel` was written from the message that started the flow. Anything that **initiates** has nothing to inherit, and silently becomes WhatsApp. The trigger above is one instance of a class with seven members. The rule: every initiating entry point takes an optional channel argument **defaulting to `whatsapp`**, so no existing caller changes behaviour and a web start becomes expressible at all. Where each one stands on `master`:
 
-| Entry point | Names a flow? | Inherits a channel? | Where |
+| Entry point | Names a flow? | Channel | Status |
 |---|---|---|---|
-| `startContactFlow` | yes | no — needs the argument | `resolvers/flows.ex:209` |
-| `startGroupFlow` | yes | no — needs the argument | `resolvers/flows.ex:310` |
-| Trigger | yes | no — needs the argument | `triggers.ex:149` |
-| `start_session`, contacts and collections | yes | no — needs the argument | `flow.ex:711,720` |
-| `enter_flow` sub-flow | yes | **yes** — `context.channel` | `flow.ex:292` |
-| Periodic / out-of-office | yes | yes — inbound-derived | `periodic.ex:150` |
-| Inbound keyword and optin | yes | yes | `consumer_flow.ex:152,261` |
-| Exotel inbound call | yes | no — telephony, leave defaulted (#5705) | `exotel_controller.ex:104` |
-| Group message **broadcast** | **no — a raw message** | no | `broadcast.ex:126` |
+| `startContactFlow` | yes | optional `channel` argument; an explicit `null` is treated as WhatsApp | `[Today]` #5780 |
+| `startGroupFlow` | yes | none — runs as WhatsApp; `message_broadcasts.channel` exists but is not mapped | `[Target]` |
+| Trigger | yes | refused for web flows instead (above) | `[Today]` #6240 |
+| `start_session` node, contacts and collections | yes | inherits the running flow's channel for the flow's own contact, else WhatsApp | `[Today]` #5780 |
+| `enter_flow` sub-flow | yes | `context.channel`; a web flow entering a WhatsApp flow is refused at publish | `[Today]` #5781 |
+| Periodic / out-of-office / default | yes | WhatsApp only — never started by a web message | `[Today]` #6107 |
+| Inbound keyword | yes | the message's; the keyword must belong to a flow on that channel | `[Today]` #6107 |
+| Opt-in, new-contact and regex flows | yes | WhatsApp only | `[Today]` #6107 |
+| Exotel inbound call | yes | telephony, left defaulted (#5705) | — |
+| Group message **broadcast** | **no — a raw message** | none | out of scope |
+
+**Keywords are per channel, and unique per organisation** `[Today]` #6107. The cached keyword map carries each flow's channel, and `Flows.published_keyword_flow_id/3` returns a flow only when its channel is the message's. So a WhatsApp flow's keyword typed in the widget starts nothing, and a WhatsApp message cannot start a web flow. `Flow.validate_keywords/2` still checks every flow in the organisation regardless of channel, so each keyword has exactly one flow and routing only decides whether that flow's channel matches. An unmatched web message waits for staff in the inbox. Two consequences worth knowing: the simulator is a WhatsApp contact, so a *published* web flow must be tested from the widget (draft keywords are not channel-checked); and a web-first contact never gets the new-contact flow, which is decided by `message_number <= 1` across both channels.
+
+**Chat links start web flows without a new event.** A link `https://web.<org>.glific.com/?start=adopt` makes the widget send `adopt` as the contact's ordinary `new_message` once the chat has joined; the keyword routing above decides whether anything starts. #6107's description proposed a dedicated `start_flow` socket event for this; it is not on `master`, and the widget does not use one (glific-web-channel#20, #21). `?text=` only pre-fills the composer.
 
 **`startGroupFlow` is not a group conversation, and this is the one thing to get right.** It takes *collection* ids and fans out to every contact in them, producing N ordinary **1-1 conversations**. The proof is a per-contact `INSERT ... SELECT FROM contacts` (`broadcast.ex:560-567`) followed by one `FlowContext.init_context/4` per contact (`broadcast.ex:409`) — every row it creates is `contact_id`-scoped. So it needs the channel argument exactly as `startContactFlow` does, and it is the highest-volume such path, because triggers route through it. The genuine group conversation is `start_wa_group_flow` — WhatsApp Groups over Maytapi, seeding a context with a `wa_group_id` and **no `contact_id`** (`flow_context.ex:732`) and writing to `wa_messages`. That one has no web equivalent and is deliberately untouched.
 
-> **Two obstacles on the group path, neither of them obvious.**
+> **Two obstacles on the group path, one now cleared.**
 >
-> `Broadcast.flow_tasks/3` is fed by a **three-key allowlist** — `:delay`, `:message_broadcast_id`, `:default_results` (`broadcast.ex:383`). A `:channel` threaded in from above is silently dropped there, with no error.
+> `Broadcast.broadcast_for_contacts/3` used to build its task opts from a three-key allowlist — `:delay`, `:message_broadcast_id`, `:default_results` — which silently dropped a `:channel`. #5780 added `:channel` to it, which is what lets `startContactFlow` run on web.
 >
-> More importantly, `message_broadcasts` **needs a column**; opts cannot carry it. `broadcast_flow_to_group/4` only enqueues, and execution happens later in a different process, where `process_broadcast_group/1` rebuilds `opts` entirely from the persisted row (`broadcast.ex:213`). Nothing in memory survives that gap. `default_results` is the exact precedent — an `init_context` opt that had to be persisted for the same reason. The column reuses `message_channel_enum`, so no `ALTER TYPE`.
+> The remaining one: `message_broadcasts` **needs its column mapped and written**; opts cannot carry it. `broadcast_flow_to_group/4` only enqueues, and execution happens later in a different process, where `process_broadcast_group/1` rebuilds `opts` entirely from the persisted row (`broadcast.ex:213`). Nothing in memory survives that gap. `default_results` is the exact precedent — an `init_context` opt that had to be persisted for the same reason. The column reuses `message_channel_enum`, so no `ALTER TYPE`.
 
-**`enter_flow` should inherit, and in the prototype it does not.** `Flow.start_sub_flow/3` keeps the same contact and passes `context.status`, `parent_id` and `delay` — but not `:channel` — so a web parent flow silently produces a WhatsApp child. That is a one-line fix, not a new argument.
+**`enter_flow` inherits** `[Today]`. The prototype's `Flow.start_sub_flow/3` dropped `:channel`, so a web parent produced a WhatsApp child; `master` passes `channel: context.channel`, so the child's replies route the same way and the parent is found again, by channel, when the child completes.
 
-**Reachability stays caller-beware in v1**, deliberately. Almost nothing is knowable at the moment of the call: `contact_identities` does not exist yet, `contacts.contact_type` has no `web` value, and a web contact is created on the same phone-keyed row as a WhatsApp one, leaving no durable marker. The only two signals are live `Presence` and historical `messages.channel = 'web'`. So validate the one thing that is cheap and correct — that the flow's `channel` matches the requested one — and do not pretend to validate reachability. A `web` start on a contact who has never connected seeds a context whose first outbound finds no presence and persists undelivered; that is the honest behaviour until identities land.
+**Reachability is now partly checked, at send time rather than at start.** When this was written nothing durable marked a web contact. Two things changed that: a contact who has signed in on the web holds a `(web, …)` row in `contact_identities` (#5864), and **every web send requires a web opt-in** — `Contacts.can_send_message_to?/3` refuses a blocked contact or one with no opted-in web identity, *"Contact has not opted in on the web channel."* (#5913). That gate covers flow replies, staff replies and API sends alike. What is still not checked is *presence*: a `web` start on an opted-in contact who is not connected seeds a context whose outbound is marked `:sent` and waits in history for their next join (§4.3). Starting a flow still validates nothing about the contact up front.
 
-**A reachability predicate does not belong in `ChannelCapability`.** The registry is a static `capability => channels` table that takes no contact, so it cannot express *this human on this channel*; and §2.2 already forbids the conflation — `supports?/2` answers "can this channel render X", never "is this the web channel". Overloading it with `can_initiate` rebuilds the channel enum behind a second, worse interface. The home is a contact-aware predicate — `Contacts.reachable_on?/2`, or a channel-aware clause on `can_send_message_to?/3` — where WhatsApp answers from `bsp_status` and the 24-hour window as it does today, and web answers from presence now and identities later. That is the "reachability precondition on every outbound path" §3.3 already names as one of the three gaps Telegram surfaced.
+**A reachability predicate does not belong in `ChannelCapability`.** The registry is a static `capability => channels` table that takes no contact, so it cannot express *this human on this channel*; and §2.2 already forbids the conflation — `supports?/2` answers "can this channel render X", never "is this the web channel". Overloading it with `can_initiate` rebuilds the channel enum behind a second, worse interface. The home is a contact-aware predicate, and it now exists in the second form: a channel-aware clause on `can_send_message_to?/3`, where WhatsApp answers from `bsp_status` and the 24-hour window as it always has, and web answers from the web identity's opt-in (#5913). Presence is not part of it. That is the "reachability precondition on every outbound path" §3.3 already names as one of the three gaps Telegram surfaced.
 
 **Group message broadcasts cannot be gated this way at all.** They send a raw message rather than starting a flow, so there is no `flows.channel` to consult. They either take their own channel input or stay WhatsApp; that is a separate decision and not part of this work.
 
 ### Contact identities: one contact, one row per channel
 
-A person reaching an NGO on WhatsApp, on the web and later on Telegram is **one contact** carrying **one identity row per channel** `[Target]`.
+A person reaching an NGO on WhatsApp, on the web and later on Telegram is **one contact** carrying **one identity row per channel** `[Today]` #5849, #5864, #5913. The detailed design is [`plans/contact-identities-design.md`](../contact-identities-design.md); the shape on `master`:
 
-```elixir
+```sql
 CREATE TABLE contact_identities (
   id              bigserial PRIMARY KEY,
   contact_id      bigint NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
-  organization_id bigint NOT NULL REFERENCES organizations(id),
+  organization_id bigint NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
   channel         message_channel_enum NOT NULL,  -- same enum as messages.channel (§2.2)
-  identifier      varchar(255) NOT NULL,   -- phone | username | telegram chat id
-  verified_at     timestamp,               -- how the link was proven
-  inserted_at     timestamp NOT NULL,
-  updated_at      timestamp NOT NULL
+  identifier      varchar(255) NOT NULL,   -- WhatsApp: the phone as stored; web: username or OTP phone, lowercase
+  -- consent and session state, per channel (#5913)
+  optin_time, optin_status, optin_method, optout_time, optout_method,
+  bsp_status, last_message_at,
+  inserted_at, updated_at
 );
-CREATE UNIQUE INDEX contact_identities_org_channel_identifier_index
-  ON contact_identities (organization_id, channel, identifier);
-CREATE INDEX contact_identities_contact_id_index ON contact_identities (contact_id);
+-- unique (organization_id, channel, identifier) — also serves lookups by organisation
+-- (organization_id, channel, identifier varchar_pattern_ops) — username prefix search (#5878)
 ```
 
 - **Per-channel rows are forced by disjoint namespaces.** A phone number, a web username and a Telegram id are three different kinds of thing; one column holds one of them, and a second column per channel is the same problem deferred.
-- **Linking is an insert, not a merge.** Attaching a web login to an existing WhatsApp contact is one row, reversible by deleting it, rewriting no message history. Merging two contacts is destructive and is exactly where comparable products have had cross-account vulnerabilities.
-- **`contacts.phone` stays**, as the WhatsApp reachability field — not the identity field. It becomes nullable, but never synthetic.
+- **Linking is an insert, not a merge.** Attaching a web login to an existing WhatsApp contact is one row, reversible by deleting it, rewriting no message history. Merging two contacts is destructive and is exactly where comparable products have had cross-account vulnerabilities. `addContactIdentity` gives an existing contact a web username and never moves one another contact holds.
+- **`contacts.phone` stays**, as the WhatsApp reachability field — not the identity field. It is nullable (#5849), but never synthetic. The `(phone, organization_id)` unique index is unchanged: NULLs don't collide.
+- **Web identifiers are case-insensitive.** A web identifier may contain letters, digits, `_`, `@` and `.`, and is stored lowercase. A WhatsApp identifier is the phone exactly as stored.
 
-**The price is paid once, and it isn't small.** Making a contact not-necessarily-a-phone touches roughly 34 phone-keyed lookup sites, each of which must be individually classified as *"who is this"* (→ identities) or *"how do I reach them on WhatsApp"* (→ `contacts.phone`). A mechanical rename produces code that compiles and is wrong. Notable breakages: `Contacts.maybe_create_contact/1` does `Repo.get_by(Contact, %{phone: nil})`, which compiles to `WHERE phone IS NULL` and returns an *arbitrary* contact — a cross-contact leak, not just a crash; and `searches.ex:179,259` filters `contact_type in ["WABA","WABA+WA"]`, so a web or Telegram contact is **silently absent from the staff inbox** until that widens.
+**What changed from the design here, and why.** `verified_at` was not added — it would have been NULL on every row. `messages.contact_identity_id` was not added — `messages.channel` already records the channel and nothing routes on the login, so it would have cost a `CONCURRENTLY` index on the largest table for nothing. And per-channel consent and session state went onto the identity row itself, rather than into a separate `contact_channels` table that an intermediate review proposed (#5913).
+
+**Web usernames and OTP phones share one namespace.** A phone-and-code login records `(web, <phone>)`; an NGO login records `(web, <sub>)`. So an NGO `sub` equal to someone's phone reaches that person's contact. The NGO contract forbids it, and a username colliding with a phone makes that phone's OTP login fail closed rather than take the account over (a clearer 409 is a follow-up, #5909).
+
+**The price was paid once.** Making a contact not-necessarily-a-phone meant classifying every phone-keyed lookup as *"who is this"* (→ identities) or *"how do I reach them on WhatsApp"* (→ `contacts.phone`). That shipped in #5842: every lookup goes through `Contacts.fetch_by_identity/2`, every WhatsApp send destination through `Contacts.whatsapp_phone/1` (which refuses a phone-less contact with *"Contact has no WhatsApp number."* before reaching the provider), and a custom Credo check, `GlificCredo.Checks.ContactPhoneLookup`, catches new ad-hoc phone lookups outside `Glific.Contacts`. Two claims made here earlier were corrected on the way. `Repo.get_by(Contact, %{phone: nil})` does not return an arbitrary contact — Ecto raises; the real hazard is the tempting "fix", `where: is_nil(c.phone)`, which matches every phone-less contact. And the inbox filter `contact_type in ["WABA","WABA+WA"]` was widened not by a `contacts.channels` column but by an organisation-scoped subquery on web identities (#5878, §2.3).
+
+**WhatsApp state is mid-migration onto identities.** #5913 dual-writes WhatsApp opt-in, opt-out, `bsp_status` and `last_message_at` to both `contacts` and the WhatsApp identity; #6061 backfilled existing contacts. `contacts` is still the source of truth for WhatsApp. Switching reads to identities, then dropping the old columns (#5893), are the remaining two steps. Web consent is the exception: it lives only on the web identity and is read from there today.
 
 ### Contacts, profiles and identities are three different things
 
@@ -343,6 +392,8 @@ end
 
 The failure mode this prevents is inevitable otherwise: a feature ships gated on `if channel == "web"`, the check spreads to five call sites, and the second channel that can render it has to find all five. It also enables graceful degradation — on a channel that cannot render a custom node, the message downgrades to its derived plain text and raises a flow notification rather than erroring.
 
+**What shipped in its place, for flows.** The publish gate (#5781) needed the same thing for a narrower question — which flow nodes a channel refuses — and answers it with `Glific.Flows.Channels`, a `channel => module` map that `Node` and `Action` call without naming a channel. It is the same shape this section asks for, scoped to flow validation; the rendering registry above is still unbuilt.
+
 **What it is not for:** `supports?/2` answers "can this channel render X", never "is this the web channel". Presence, sockets and OTP are genuinely web-specific and belong in web-specific code. Conflating the two turns a capability registry into a second, worse channel enum.
 
 ### Delivery semantics differ per channel, and the contract must admit it
@@ -351,9 +402,9 @@ The failure mode this prevents is inevitable otherwise: a feature ships gated on
 |---|---|---|---|
 | Transport | HTTPS to the BSP | WebSocket to the browser | HTTPS to Telegram |
 | Timing | Async — Oban | Sync — inline broadcast | Async — Oban |
-| Recipient offline | Provider queues and retries | **Nothing to deliver to** | Telegram queues |
-| Status source | Status webhook | Client ack | **None — no receipts exist** |
-| Send eligibility | 24-hour window, HSM rules | None apply | User must `/start` first |
+| Recipient offline | Provider queues and retries | **Nothing to deliver to** — marked `:sent`, picked up from history on the next join | Telegram queues |
+| Status source | Status webhook | None today — a client ack is `[Target]`; web messages stop at `:sent` | **None — no receipts exist** |
+| Send eligibility | 24-hour window, HSM rules | Not blocked, and opted in on the web identity; no templates | User must `/start` first |
 
 `MessageBehaviour` already types its returns as a union — `{:ok, Oban.Job.t()} | {:error, Ecto.Changeset.t()} | {:error, String.t()}` — and that looseness is the only reason an async and a sync channel can implement the same behaviour. `[Target]`: widen it with `{:ok, :deferred}`, for a send that could not be delivered now and has paused the flow at that node.
 
@@ -369,10 +420,11 @@ Everything the omnichannel foundation needs, in one place. All additive; all rew
 |---|---|---|
 | `messages` | `channel` `message_channel_enum`, default `"whatsapp"`, `NOT NULL`. No index — §2.2 and the review on #5660 | `[Today]` #5709 |
 | `flow_contexts` | `channel` `message_channel_enum`, default `"whatsapp"`, `NOT NULL`. This is what makes a flow reply on the channel it was triggered from — the inbound message's channel is written onto the context and every outbound send reads it back | `[Today]` #5709, #5775 |
-| `flows` | `channel` `message_channel_enum`, default `"whatsapp"`, `NOT NULL`. Authored at creation and immutable after (§2.2). Replaces the `channels` array #5709 shipped, which was never mapped into the Ecto schema and which nothing read | `[Target]` PR #5781 |
-| `contacts` | `channels` `{:array,:string}` with a GIN index — denormalised so the staff inbox can filter without a join. `phone` becomes nullable | `[Target]` |
-| `contact_identities` | New table (§2.2) | `[Target]` #5703 |
-| `message_broadcasts` | `channel` `message_channel_enum`, default `"whatsapp"`, `NOT NULL` — the channel a scheduled or collection-initiated send runs on. Not derivable from `flow_id`, which is nullable. **Shipped but dormant:** the column exists, nothing maps or writes it | `[Today]` #5709 |
+| `flows` | `channel` `message_channel_enum`, default `"whatsapp"`, `NOT NULL`. Authored at creation and immutable after (§2.2). Replaced the `channels` array #5709 shipped, which was never mapped into the Ecto schema and which nothing read | `[Today]` #5781 |
+| `contacts` | `phone` nullable | `[Today]` #5849 |
+| `contacts` | ~~`channels` `{:array,:string}` with a GIN index, denormalised for inbox filtering~~ — **not built.** The inbox shows a contact with a WABA `contact_type` *or* a web identity, through an organisation-scoped `IN` subquery on `contact_identities` that reads 2–9 ms over the old filter (#5878). A correlated `EXISTS` was measured and rejected: it hashed every organisation's web identities on each inbox query | Dropped |
+| `contact_identities` | New table (§2.2), with per-channel consent and session columns | `[Today]` #5849, #5913 |
+| `message_broadcasts` | `channel` `message_channel_enum`, default `"whatsapp"`, `NOT NULL` — the channel a scheduled or collection-initiated send runs on. Not derivable from `flow_id`, which is nullable. **Shipped but dormant:** the column exists, nothing maps or writes it, so group flows still run on WhatsApp | `[Today]` #5709 |
 | `message_type_enum` | `:blocks` added for custom nodes. Irreversible, as every PG enum value is — including `message_channel_enum`'s. Deliberately unshipped until custom nodes are | `[Target]` #5704 |
 | `interactive_message_type_enum` | `:blocks` added, same caveat | `[Target]` #5704 |
 
@@ -384,7 +436,7 @@ Everything the omnichannel foundation needs, in one place. All additive; all rew
 > `{:error, changeset}` rather than becoming a silent WhatsApp send. #5709 shipped step one;
 > `:channel` is still in `@optional_fields` on `master` and the default is still in place. The
 > hazard the sequence existed to prevent is live: a new insert path that forgets the stamp routes
-> to WhatsApp and nothing complains. `contact_type` is deliberately left alone: it is written by the Gupshup and Maytapi controllers and read by `reports.ex` and the stats dashboards, so adding `channels` is additive while replacing `contact_type` would be a downstream break for no present gain.
+> to WhatsApp and nothing complains. `contact_type` is deliberately left alone: it is written by the Gupshup and Maytapi controllers and read by `reports.ex` and the stats dashboards, so the inbox widened *around* it (an `or` on web identities) rather than replacing it, which would be a downstream break for no present gain.
 
 ---
 
@@ -420,7 +472,7 @@ Everything the omnichannel foundation needs, in one place. All additive; all rew
 
 | Gap | Why it isn't a clause |
 |---|---|
-| **`contact_identities` is a hard prerequisite** | `contacts` is unique on `(phone, organization_id)` and a Telegram user *has no phone* — it is obtainable only if the user taps a `request_contact` button. The web channel dodged this by inventing phone+OTP; Telegram has no such escape hatch. **Telegram cannot ship before identities.** |
+| **`contact_identities` was a hard prerequisite — now met** `[Today]` | A Telegram user *has no phone* — it is obtainable only if the user taps a `request_contact` button. The web channel first dodged this by inventing phone+OTP; Telegram has no such escape hatch. Since #5849 a contact may have no phone and is found by `(channel, identifier)`, so Telegram needs one `ALTER TYPE` for its channel and a `(telegram, chat.id)` identity row, not a model change. |
 | **Bots cannot initiate** | Users must `/start` first. Broadcasts, triggers and contact import all assume you can message any contact you hold. Acquisition is deep-link only (`t.me/?start=`, ≤64 chars). Every outbound path needs a reachability precondition that does not exist. |
 | **No delivery receipts at all** | The exhaustive `Update` type list contains no delivery or read event. `MessageStatus` has `:delivered` and `:read` that can never fire, so a delivery-rate report shows Telegram at 0% rather than N/A. The status model needs a per-channel notion of which states are *observable*. |
 | **`answerCallbackQuery` is mandatory** | Telegram shows a spinner until you call it. That is an *outbound API call triggered by an inbound event*, and it is not a message. `MessageBehaviour` is send-only plus parse-only; the ingest seam has no "acknowledge the provider" step. Genuinely new surface. |
@@ -463,7 +515,7 @@ Two channels, examined against the same design, giving opposite answers — whic
 | Can initiate? | No — user must `/start` | Yes, if launched and capable |
 | Custom nodes | **Native** via Mini Apps | Partial — `glific/*` only |
 | Onboarding | Minutes | Weeks to months, per carrier |
-| Fits the two seams? | **Yes**, once identities + dispatch exist | **No** — needs a saga layer and a routing policy above dispatch |
+| Fits the two seams? | **Yes**, once dispatch exists — identities have shipped | **No** — needs a saga layer and a routing policy above dispatch |
 
 > **The conclusion worth carrying forward**
 >
@@ -487,7 +539,7 @@ flowchart LR
   end
   subgraph G["Glific backend — the existing Phoenix deployment"]
     REST["/api/v1/web_channel/*<br/>auth · theme · upload"]
-    WS["/web_socket · WebChannelSocket<br/>topic web_channel:&lt;contact_id&gt;"]
+    WS["/web_socket · WebChannelSocket<br/>joins web_channel:conversation"]
     CORE["Communications · Flow engine<br/>PostgreSQL"]
   end
   U -->|"1 · first load"| ASSETS
@@ -501,11 +553,11 @@ flowchart LR
   class REST,WS,CORE back
 ```
 
-**`glific-web-channel` is a standalone repo** — React 19.2.8, Vite 8, TypeScript 6, yarn, Tailwind v4 (CSS-first, no config file), shadcn vendored into `src/components/ui/`, Radix via the unified package, react-hook-form + zod, the `phoenix` JS client and axios. No Apollo. Keeping it out of `glific-frontend` avoids shipping the staff GraphQL schema in a public bundle and avoids entangling two unrelated auth models. It is ~3,100 LOC across 41 files with 67 passing Vitest tests.
+**`glific-web-channel` is a standalone repo** — React 19.2, Vite 8, TypeScript 6, yarn, Tailwind v4 (CSS-first, no config file), shadcn vendored into `src/components/ui/`, Radix via the unified package, react-hook-form + zod, the `phoenix` JS client and axios, plus PostHog and Sentry loaded lazily (#22). No Apollo. Keeping it out of `glific-frontend` avoids shipping the staff GraphQL schema in a public bundle and avoids entangling two unrelated auth models. It is ~8,000 lines of TypeScript in `src/`, with 23 Vitest files and a Playwright suite run on Chromium, Firefox and WebKit in CI.
 
 ### Why Vercel
 
-The widget deploys today as a Docker + nginx static image. Vercel is the `[Target]` because it solves most of the current `glific-frontend` pain in one move: **India edge PoPs** (first load is the whole experience for a chat widget), **immutable versioned deploys** (no more lazy-load chunk 404s after a deploy), **zero-config preview deployments** per PR, and ~1–3 minute builds. Each org's `web..glific.com` points at it by CNAME.
+The widget is served from Vercel `[Today]` — production and preview environments, with `VITE_*` values set per environment there. The Docker + nginx image the repo still carries was the earlier deployment. Vercel was chosen because it solves most of the current `glific-frontend` pain in one move: **India edge PoPs** (first load is the whole experience for a chat widget), **immutable versioned deploys** (no more lazy-load chunk 404s after a deploy), **zero-config preview deployments** per PR, and ~1–3 minute builds. Each org's `web..glific.com` points at it by CNAME.
 
 **No new backend service.** Same Phoenix app, same PostgreSQL, same deployment.
 
@@ -527,15 +579,16 @@ Everything the web channel needs, including what §2.3 already covers, so this s
 |---|---|---|---|
 | 1 | `messages.channel` | `message_channel_enum`, default `"whatsapp"`, `NOT NULL`; no index (§2.2). The default was never dropped — see §2.3 | `[Today]` #5709 |
 | 2 | `flow_contexts.channel` | `message_channel_enum`, default `"whatsapp"`, `NOT NULL` — carries the reply channel through a flow run | `[Today]` #5709 |
-| 3 | `flows.channel` | `message_channel_enum`, default `"whatsapp"`, `NOT NULL`, authored and immutable. Replaces #5709's dormant `channels` array | `[Target]` PR #5781 |
+| 3 | `flows.channel` | `message_channel_enum`, default `"whatsapp"`, `NOT NULL`, authored and immutable. Replaced #5709's dormant `channels` array | `[Today]` #5781 |
 | 4 | `message_type_enum` | add `:blocks` | `[Target]` #5704 |
 | 5 | `interactive_message_type_enum` | add `:blocks` | `[Target]` #5704 |
-| 6 | `contact_identities` | New table — one row per human per channel (§2.2) | `[Target]` #5703 |
-| 7 | `contacts.phone` | Becomes nullable. Gated on the ~34-site lookup audit | `[Target]` #5703 |
-| 8 | `contacts.channels` | `{:array,:string}` + GIN index — denormalised for inbox filtering | `[Target]` |
-| 9 | Session store | `current_session_id` — the one-session-per-contact enforcement point (§4.5). **Not built.** The JWT carries `session_id` and `session_started_at`, and the 24-hour `session_max_seconds` bound is enforced on renewal, but nothing stores a current session or evicts a previous one | `[Target]` |
-| 10 | Branding storage | Shipped as the `web_channel` provider's credential rather than a new column or table: non-secret `keys` holding the two brand colours, logo URL, display name and the business profile (§4.8) | `[Today]` #5675, #5772 |
-| 11 | Web-channel opt-in | Shipped as its own concern rather than a field on the contact. `contacts.optin_*` keeps its WhatsApp meaning; web consent is captured in the widget and is not persisted server-side yet (#5713) | `[Today]` #5717 |
+| 6 | `contact_identities` | New table — one row per human per channel (§2.2) | `[Today]` #5849 |
+| 7 | `contacts.phone` | Nullable, after the lookup audit (§2.2). BigQuery's ten phone columns relaxed to `NULLABLE` in the same change | `[Today]` #5842, #5849 |
+| 8 | `contacts.channels` | Not built — the inbox reads web identities instead (§2.3) | Dropped |
+| 9 | Session store | `current_session_id` — the one-session-per-contact enforcement point (§4.5). **Not built.** The JWT carries `jti` and `sst`, and the 7-day session bound is enforced on renewal, but nothing stores a current session or evicts a previous one | `[Target]` |
+| 10 | Branding storage | Shipped as the `web_channel` provider's credential rather than a new column or table: non-secret `keys` holding the two brand colours, logo URL, display name and the business profile (§4.8). The same credential's encrypted `secrets` holds the organisation's token-signing secret (§4.5) | `[Today]` #5675, #5772, #5909 |
+| 11 | Web-channel opt-in | On the web identity, never on `contacts.optin_*`, which keeps its WhatsApp meaning. Recorded from the NGO token's `optin` claim, `verify-otp`'s `optin` flag, `optinContact(channel: WEB)` and a web flow's opt-in action; **required before anything is sent on web** (§2.2) | `[Today]` #5913 |
+| 11a | Identity consent and session columns | `optin_*`, `optout_*`, `bsp_status`, `last_message_at` on `contact_identities`. WhatsApp's are dual-written and backfilled; reads still come from `contacts` | `[Today]` #5913, #6061 |
 | 12 | `messages.bsp_message_id` → `channel_message_id` | **Rename, not a new column.** Plus a re-scoped unique index and a redefinition of the `message_before_insert_callback` trigger, which references the old name (§4.4) | `[Target]` |
 
 > **#12 — why rename rather than add a column**
@@ -566,20 +619,19 @@ sequenceDiagram
   participant P as Presence
 
   Note over B,R: Cold start
-  B->>R: GET theme
-  R-->>B: accent, logo, org name
+  B->>R: GET branding
+  R-->>B: colours, logo, org name, business profile
   B->>R: POST request-otp with phone
-  B->>R: POST verify-otp with otp and opt-in choice
-  R->>DB: resolve or create contact, record consent
+  B->>R: POST verify-otp with otp and optin
+  R->>DB: resolve or create contact, record web opt-in
   R-->>B: token, contact id, name
 
   Note over B,S: Connect
   B->>S: connect with token
-  S->>DB: verify token, check session is current
-  S-->>B: evict any previous session
-  B->>S: join the topic for this contact
+  S->>DB: org from host, verify token with the org's secret, contact from sub
+  B->>S: join web_channel:conversation
   S->>DB: last 100 messages where channel is web
-  S-->>B: history
+  S-->>B: contact id and history
   S->>P: track presence
 
   Note over B,F: Conversation
@@ -597,6 +649,10 @@ sequenceDiagram
     F->>DB: pause flow at node, resume on reconnect
   end
 ```
+
+*An NGO's user skips the cold start: their browser connects with the token the NGO signed, and a
+first connect may create the contact (§4.5). The "evict any previous session" step an earlier
+revision drew here is not built.*
 
 **The two things this diagram is really saying.** First, the flow engine is untouched — it runs exactly as it does for WhatsApp, and the only difference is that `FlowContext.channel` is `"web"`, so its sends route to the browser. Second, delivery is *presence-gated*: unlike a BSP there is no store-and-forward, so "recipient not connected" is a first-class outcome rather than an error.
 
@@ -616,18 +672,24 @@ reconnect" branch remains `[Target]`.*
 |---|---|---|
 | `GET /api/v1/web_channel/branding` | Per-org colours, logo, display name and business profile (§4.8). **Named `branding`, not `theme`** — it carries more than a palette | `[Today]` #5675, #5772 |
 | `POST /api/v1/web_channel/request-otp` | Send an OTP to a phone number | `[Today]` #5710 |
-| `POST /api/v1/web_channel/verify-otp` | Verify; resolve or create the contact; return the socket token, an HS256 JWT (§4.5) | `[Today]` #5710 |
-| `POST /api/v1/web_channel/renew-token` | Exchange a still-valid token for a fresh one, bounded by the 24-hour session maximum (§4.5) | `[Today]` #5710 |
-| `POST /api/v1/web_channel/upload-url` | Mints a pre-signed PUT URL; the browser uploads straight to the organisation's bucket and Glific never sees the bytes (§4.15) | `[Today]` |
-| `GET /api/v1/web_channel/me` | `{contact_id, name}` — lets a client that doesn't know its own id derive the socket topic | `[Target]` |
+| `POST /api/v1/web_channel/verify-otp` | Verify; resolve or create the contact; record the web opt-in when `optin: true` (#5913); return the socket token, an HS256 JWT signed with the organisation's secret (§4.5) | `[Today]` #5710 |
+| `POST /api/v1/web_channel/renew-token` | Exchange a still-valid Glific session token for a fresh one — 48 hours, capped at the 7-day session end (§4.5) | `[Today]` #5710, #6239 |
+| `POST /api/v1/web_channel/upload-url` | Mints a pre-signed PUT URL; the browser uploads straight to the organisation's bucket and Glific never sees the bytes (§4.15). Accepts an NGO token as well as a Glific one since #5909 | `[Today]` |
+| ~~`GET /api/v1/web_channel/me`~~ | Not needed: the client joins the constant `web_channel:conversation` and the join reply carries `contact_id` | Dropped |
 | `POST /api/v1/web_channel/logout` | Ends the session and evicts the socket | `[Target]` |
 
 Two pipelines carry these. `:web_channel_public` holds branding, the OTP pair and renewal, and runs
 `RateLimitPlug` with the web channel's own budgets (#5797) — the channel sits on public sites where
 a school or carrier NAT fronts many unrelated beneficiaries, so sharing the staff budget would
 throttle real users. `:web_channel_api` holds `upload-url`, and its plug does the token check and
-the feature-flag check together, so a route added there inherits both; `/me` and `/logout` belong
-on it.
+the feature-flag check together, so a route added there inherits both; `/logout` belongs on it.
+
+The web channel's budgets on `master` (all overridable by environment): API 1,200/min per address;
+OTP one per phone per 30 s and 100/min per address; messages 20 per 10 s per contact; socket
+connects per address plus a node-wide connect total; uploads per contact, per address and in total.
+The staff API's authenticated budget is now per second, `RATE_LIMIT_API_AUTHENTICATED_PER_SEC`
+(80/s), and the unrouted-path budget is `RATE_LIMIT_API_UNROUTED`; the per-phone API budget was
+removed because OTP already has its own (#5814).
 
 **`branding` answers 200 whether or not the channel is on.** With it off it returns
 `enabled: false` plus the organisation's name and WhatsApp number, so the widget can tell a visitor
@@ -635,29 +697,31 @@ where to go instead of guessing from a 404 (#5772). Every *other* web-channel en
 
 ### Socket
 
-Mounted at `/web_socket`, deliberately separate from the staff `/socket` (which carries Absinthe GraphQL subscriptions). The split exists because the principals differ: staff authenticate as a `User`, web end-users as a `Contact`. Topic is `web_channel:`.
+Mounted at `/web_socket`, deliberately separate from the staff `/socket` (which carries Absinthe GraphQL subscriptions). The split exists because the principals differ: staff authenticate as a `User`, web end-users as a `Contact`. A client connects with `?token=<jwt>` and joins **`web_channel:conversation`** `[Today]` #5864, glific-web-channel#13. A refused connect answers HTTP 403, except a node that has spent its connect budget, which answers 503 so a busy server is distinguishable from a bad token.
 
 | Direction | Event | Payload |
 |---|---|---|
-| → server | `new_message` | `{body}` — gains `channel_message_id` for idempotency `[Target]` |
+| → server | `new_message` | `{body}`, at most 4,096 bytes. A `?start=` chat link's keyword arrives this way too (§2.2) |
 | → server | `new_media_message` | `{type, url, content_type?, filename?, caption?}` |
 | → server | `new_location_message` | `{latitude, longitude}` |
 | → server | `load_more` | `{offset}` — pages of 100 |
-| → server | `renew_token` | `{token}` — hands the channel a token renewed over REST, so the sweep below reads the new expiry |
+| → server | `renew_token` | `{token}` — a renewed Glific token, or a fresh NGO token. Verified exactly as at connect, and its `sub` must resolve to the socket's own contact; it never creates or switches a contact. Every refusal is `invalid_token` |
 | ← client | `new_message` | Serialised message |
-| ← client | `token_expiring` | Sent once, inside the renewal window, so the widget can renew before the sweep ends the session |
+| ← client | `token_expiring` | Sent once, inside the 10-minute renewal window, so the widget can renew before the sweep ends the session |
 | ← client | `session_expired` | The token has passed its expiry plus grace; the room stops |
 | ← client | `web_channel_disabled` | The organisation switched the channel off; the room stops and the widget signs the contact out (#5772) |
+| → server | `new_message` with `channel_message_id` | Idempotency `[Target]` |
 | → server | `blocks_response` | `{message_id, component, values, summary}` — custom nodes `[Target]` #5704 |
 
-*Three events an earlier revision listed do not exist on `master` and were never built:
-`update_name`, `contact_updated` and `session_ended`. The eviction event is `session_expired`,
-which is about expiry rather than eviction — one session per contact (§4.5) is still unbuilt.*
+*Events an earlier revision listed that do not exist on `master`: `update_name`, `contact_updated`
+and `session_ended`, never built; and `start_flow`, proposed in #6107 and replaced by sending the
+keyword as an ordinary message. The eviction event is `session_expired`, which is about expiry
+rather than eviction — one session per contact (§4.5) is still unbuilt.*
 
 ### Two properties that are not obvious
 
-- **The topic is per-contact, and must stay that way.** A convenience proposal — every client joins `web_channel:me`, the server resolves the contact — was implemented and withdrawn. In Phoenix *the channel topic string is the PubSub topic*: a literal `me` puts every contact in every tenant on one topic, makes the presence gate always true, routes broadcasts where nobody is subscribed, and — worst — makes `join/3`'s `contact_id` comparison constant, quietly emptying the module's only authorization check.
-- **Rejection is uniform.** A foreign `contact_id` returns the same `"unauthorized"` whether or not that contact exists, so `join` cannot be used to enumerate contacts.
+- **The joinable topic is constant; the PubSub topic stays per-contact.** An earlier convenience proposal — every client joins `web_channel:me` — was withdrawn because in Phoenix *the channel topic string is the PubSub topic*: a literal would put every contact in every tenant on one topic and empty `join/3`'s only authorization check. #5864 got the convenience without the hazard by separating the two. The client joins `web_channel:conversation`, which always means *the socket's own contact*, taken from the verified token at connect; `RoomChannel` then subscribes the channel process to `web_channel:<contact_id>` and relays from it. **Nothing is ever broadcast to `web_channel:conversation`.** Glific broadcasts to the per-contact topic, so isolation is the same as before, and a client that never learns its id (an NGO's) can still join. The join reply carries `contact_id` and the history.
+- **Rejection is uniform.** Any topic other than `web_channel:conversation` — including the numeric `web_channel:<id>` clients used to join — returns the same `"unauthorized"`, and every refused connect gets the same 403, so neither can be used to enumerate contacts.
 
 ### Idempotency
 
@@ -669,41 +733,62 @@ The fix reuses the existing mechanism rather than adding one: the client supplie
 
 ## 4.5 Authentication
 
-Two modes, one socket. **OTP** for Glific's own widget; **an NGO-minted JWT** for a partner org embedding messaging in its own product, where Glific never issues credentials to that org's end users.
+Two modes, one socket, one verifier `[Today]` #5864, #5909. **OTP** for Glific's own widget; **an NGO-minted JWT** for a partner org embedding messaging in its own product, where Glific never issues credentials to that org's end users. The NGO-facing contract is the Bruno collection's Web Channel folder, `api.docs/glific_api/web-channel/`; this section records the decisions behind it.
 
-**Both modes present a JWT.** The mode is *who signed it*, not *what it looks like*. The OTP path mints Glific's own HS256 JWT at `verify-otp` (#5662); the partner path presents one the NGO signed with a key Glific issued it. So `connect/3` verifies a single token shape and the difference reduces to which key applies — rather than two parsers, two failure vocabularies and two expiry models. It also gives the OTP path a real `jti`, which is exactly what the session-eviction rule below needs.
+**Both modes present the same kind of token, verified the same way.** `GlificWeb.WebChannel.Token` is the only token module. For every token, on the socket and on `upload-url` alike:
 
-The Glific-minted token carries `sub` (contact id), `channel: "web"`, `org_id`, `jti`, `iat` and `exp`, and has **no `kid`** — a `kid` exists to resolve which of many organizations' secrets signed a token, and Glific owns both ends of this one. Its key is derived from `secret_key_base` with a dedicated salt. Full contract and verification rules in [`api-auth-design.md` §2.5](./api-auth-design.md); the NGO-minted contract is §2.1 there and immediately below here.
+1. **The organisation comes from the request host**, never from the token.
+2. **The signature is checked against that organisation's own secret**, HS256 pinned — the token's own `alg` is never trusted.
+3. **The contact comes from `sub`**, the contact's web identity.
 
-> Worth stating plainly, because the two are easy to conflate: **§2.1's JWT contract is the NGO-minted token.** Mode A originally said only "Glific mints the token" and left the format open. Making it a JWT is an *extension* of this design, recorded here and in §2.5, not something the earlier draft already required.
+The mode is only *who signed it*. Glific signs a session token at `verify-otp` with the organisation's secret, `sub` being the phone (already the contact's `(web, <phone>)` identity); an NGO signs its own with the same secret, `sub` being its username for the person. An earlier design gave Glific's token its own key derived from `secret_key_base`, with an `org_id` claim. #5909 removed it: two verification paths had already drifted — `upload-url` only knew the Glific kind, so NGO users could not send files — and a global key meant one rotation signed out every organisation at once.
 
-### The NGO-minted JWT contract
+**One check differs after verification, and it is on the claims, not a token kind.** A token carrying session claims (`jti`, `sst` — Glific's own) only resolves an **existing** contact; one without them (an NGO's) may **create** the contact on first connect. Otherwise a still-valid OTP session for an erased contact would recreate a contact holding that phone's web identity, and the real person's next OTP login would fail for good.
 
-**HS256**, not RSA. Glific generates the signing key and shares it with the org; the org may hold up to five keys at once for rotation, selected by the `kid` header. There is no JWKS endpoint — rotation is `kid`-based.
+### The signing secret
+
+**One secret per organisation**, in the `web_channel` provider credential's encrypted `secrets` as `jwt_signature_secrets: [{name, secret}]`. The list keeps its shape, but a second entry is refused.
+
+- **Created for the organisation** — 32 random bytes — when it saves the web channel credential active and has none; kept if the channel is later switched off. No secret means every token is refused.
+- **Replace-only.** A saved secret can be replaced but not removed, and must be at least 32 characters; both are checked when the credential is saved, not at the first failed login.
+- **Replacing it is the revocation lever,** and it signs out everyone in that organisation, web and NGO alike. It takes effect at once on the node that saved it; other nodes read the secret through the organisation cache and accept the old one until it expires (up to 24 hours).
+
+**What this replaced.** The design had a `web_channel_signing_keys` table, up to five keys per organisation selected by a `kid` header, and two-key rotation. Signing only ever uses one key, so several added nothing but surface; and the host already identifies the organisation, so a `kid` had nothing left to resolve. None of the table, `kid` or the keys GraphQL was built.
+
+### Token claims and lifetimes
 
 ```elixir
-Header  { "alg": "HS256", "typ": "JWT", "kid": "gws_7f3a91c4" }
-Payload { "sub":     "member_4471",        // the org's own identifier for this person
-          "channel": "web",
-          "jti":     "0d1c…",              // session identifier — MANDATORY
-          "iat":     1756300000,
-          "exp":     1756303600,
-          "profile_id": 42,                // optional
-          "phone":   "+919876543210",      // optional
-          "name":    "Asha Kumari" }       // optional
+Header  { "alg": "HS256", "typ": "JWT" }
+Payload { "sub":     "member_4471",   // required, ≤255; the contact's web identity, case-insensitive
+          "channel": "web",           // required
+          "iat":     1764400000,      // required
+          "exp":     1764486400,      // required; exp - iat ≤ 7 days
+          "name":    "Asha Kumari",   // optional
+          "phone":   "919876543210",  // optional; digits, no "+"
+          "optin":   true }           // optional; boolean — the NGO vouches for web consent
+// Glific's own session token also carries "jti" (the session) and "sst" (when it started)
 ```
 
 | Rule | Why |
 |---|---|
-| `verify_strict` with the algorithm pinned to HS256 | Prevents algorithm confusion and `alg: none` |
-| `iat` and `exp` both mandatory; TTL capped server-side | An org cannot mint an effectively immortal token |
-| The `kid`'s owning org must match the request host's org | The signature proves the org, so a separate `org` claim is redundant — but the cross-check must still happen |
+| HS256 pinned; the token's `alg` is ignored | Prevents algorithm confusion and `alg: none` |
+| `iat` and `exp` mandatory; `exp - iat` ≤ 7 days for any token; 60 s leeway | An org cannot mint an effectively immortal token |
+| Glific's token lasts 48 hours; `renew` extends it to `min(now + 48 h, sst + 7 days)` | A beneficiary who closes the tab and returns within two days is still signed in; after a week they log in again (#6239, replacing one hour and 24 hours) |
 | `sub` + `channel` resolve through `contact_identities` | Identity is the index; the contact is the principal |
-| Uniform rejection, with clock leeway | Errors must not distinguish "unknown" from "not yours" |
+| `optin` must be a boolean if present | Any other type makes the token invalid rather than silently recording nothing |
+| Every refusal looks the same | `verify` distinguishes `:expired`, `:session_expired` and `:invalid` for metrics only; callers answer all three identically |
 
-**The `phone` claim is the sharpest risk.** If the org sends a phone we treat it as verified by them — we do not verify it. It exists so a web user can be linked to an existing WhatsApp contact instead of creating a duplicate. If the phone later changes, we silently ignore it. Multiple people on one phone is not supported through this claim; that is what profiles are for.
+**The `phone` claim is the sharpest risk.** If the org sends a phone we treat it as verified by them — we do not verify it. It exists so a web user can be linked to an existing WhatsApp contact instead of creating a duplicate. The rule on `master` is narrower than "match any contact with that phone": a first NGO login is linked to an existing contact only if WhatsApp has confirmed that number — it has a WhatsApp identity or has messaged. A phone another web login stored but that never messaged is not linked to, and a new contact keeps the phone only if no other contact has it. A phone stored this way gets no WhatsApp identity until it first messages on WhatsApp. The organisation's own contact and simulator contacts are never linked. If the phone later changes, it is ignored. Multiple people on one phone is not supported through this claim; that is what profiles are for.
 
-### One session per contact
+**The `optin` claim** is how an NGO's users become reachable: sending on web requires a web opt-in (§2.2), recorded with method `NGO` when a token carrying `optin: true` connects. `false` or absent records nothing. A failed write is logged and the sign-in still succeeds.
+
+### One session per contact `[Target]` — not built
+
+*Nothing below exists on `master`. The socket carries a `session_id` — the `jti` of a Glific
+session, or `"web:" <> sub` for an NGO token, so an NGO user's reconnects and second tab look like
+one session — but nothing stores a current session or evicts another. Several tabs and devices
+simply coexist. The design is kept because the reasoning about how eviction must work still holds
+if it is built. The NGO `jti` it relied on is not part of the shipped contract.*
 
 The rule applies to **both** modes. The session identifier is our UUID for OTP logins and the org's `jti` for JWTs — stored in one place, checked by one code path in `connect/3`: **equal** ⇒ same session, allow (so reconnects and multiple tabs work); **different** ⇒ new session, evict the previous socket and store the new identifier.
 
@@ -721,19 +806,24 @@ The rule applies to **both** modes. The session identifier is our UUID for OTP l
 
 ### Profiles on the web channel
 
-Profiles are supported from the start. The token may name a `profile_id`; if absent, the contact's `active_profile_id` is used. Glific's own widget never sends one — it mirrors WhatsApp behaviour. Orgs can read profile ids through the existing `profiles` GraphQL query. Flows switch profiles through the existing Switch Profile action.
+Profiles work on the web channel `[Today]`, but not through a token claim. The contact's `active_profile_id` applies exactly as on WhatsApp: the database triggers in §5 #2 stamp `profile_id` onto messages, flow contexts, flow results and contact history, and flows switch profiles through the existing Switch Profile action. Glific's own widget never names a profile.
 
-**Invariant:** a `profile_id` that does not belong to the resolved contact is **rejected**, not ignored — otherwise the claim is a cross-contact profile read.
+**The `profile_id` claim designed here was not built.** It would have let an NGO name the profile on the token, with the invariant that a `profile_id` not belonging to the resolved contact is rejected rather than ignored — otherwise the claim is a cross-contact profile read. That invariant is the thing to keep if it is ever added.
 
-History is *not* profile-scoped: the topic and the message query are per contact per channel, matching WhatsApp, where several people sharing one handset already share one thread. Renew does not verify the profile.
+History is *not* profile-scoped: the conversation query is per contact per channel, matching WhatsApp, where several people sharing one handset already share one thread.
 
-> **Must not reach production**
->
-> The `"9999"` OTP bypass is gated on `Application.get_env(:glific, :web_channel_otp_bypass, false)` — set in `dev.exs` and `test.exs`, absent from `prod.exs`. It is one config flag away from being a universal login for every contact. Prefer a compile-time guard. (The upload endpoint, the other item once listed here, is now authenticated — see §4.15.)
+*The `"9999"` OTP bypass this section once warned about no longer exists — there is no
+`web_channel_otp_bypass` setting on `master`. The upload endpoint, the other item once listed here,
+is authenticated — see §4.15.*
 
 ## 4.6 Custom nodes
 
 Rich, app-like UI delivered inside a conversation — an image panel, a carousel, a form — rendered by the widget instead of being flattened into text.
+
+`[Target]` #5704. None of this is on `master` or the widget's `main`: no `:blocks` enum value, no
+`blocks_response` event, no renderer. The prototype branch is the only implementation. What the web
+channel renders today is WhatsApp's own interactive types — quick replies, lists shown WhatsApp-style
+behind one button, and location requests with a *Send location* bar (glific-web-channel#21).
 
 > **It is not a new flow node**
 >
@@ -754,7 +844,7 @@ A response pushes `blocks_response` with the originating `message_id`, the compo
 
 *Permanent-by-choice regardless of branch: the two enum values, the template type name, the envelope field names, and the `glific/*` block names and schemas. Everything else can move.*
 
-**Channel compatibility is shown and warned about.** Interactive templates are grouped by the channels they render on — *Web + WhatsApp*, *Web only*, later *RCS only* — as a badge on the template. A template the flow's own channel cannot render does not narrow the flow any more; the editor does not offer it, and publishing surfaces the warning for anything already in place (US8).
+**Channel compatibility is shown and warned about.** Interactive templates are grouped by the channels they render on — *Web + WhatsApp*, *Web only*, later *RCS only* — as a badge on the template. A template the flow's own channel cannot render does not narrow the flow any more; the editor does not offer it, and publishing refuses it as a blocking channel error for anything already in place, the way it refuses an HSM template in a web flow today (US8).
 
 ## 4.7 UI library — shadcn
 
@@ -778,11 +868,14 @@ Current usage is deliberately thin — six components (`button`, `card`, `dialog
 
 | Controllable | Maps to | Notes |
 |---|---|---|
-| Primary colour | `--primary` + a **computed** `--primary-foreground` | `Branding.readable_on/1` takes the primary's WCAG relative luminance and returns whichever of the widget's two neutrals contrasts with it more. Asserted to clear AA at both extremes, and measured in a browser on the built widget rather than off the stylesheet |
-| Secondary colour | `--brand-accent` | Decorative only — chip borders, selected rings. Deliberately *not* shadcn's `--secondary`, which is a surface colour with its own foreground; repainting that would put brand-coloured text on brand-coloured buttons |
+| Primary colour | `--brand` + a **computed** `--brand-foreground` for the header and sign-in band; a **derived** shade on `--primary` and `--ring` for buttons, links and option chips | `Branding.readable_on/1` takes the primary's WCAG relative luminance and returns whichever of the widget's two neutrals contrasts with it more. Since glific-web-channel#18 the raw colour paints only the top of the screen; everywhere text sits on or in it, the widget uses `readableShade()`, which darkens the colour in HSL — keeping hue and saturation — only until it clears WCAG AA against light button text and as link text on white. A light yellow becomes ochre; a colour that already clears AA is used as chosen. Message bubbles are always white or grey |
+| Secondary colour | — | **No longer painted** (glific-web-channel#18). The server still stores and sends `secondary_color`; the widget ignores it. It was decorative only — chip borders, selected rings — and the chips now use the readable shade |
 | Logo | Chat header, sign-in hero, About screen | A white rounded square, falling back to the organisation's initials. Also becomes the tab icon, so the Glific mark no longer leaks into an NGO's browser tab |
 | Display name | Hero, chat header, document title | |
 | Business profile | The About screen | Description, address, website, contact email and hours — the web equivalent of a WhatsApp business profile |
+
+*Follow-up: the Settings page preview in glific-frontend (#4213) shows the raw colour on its sample
+button; it should port `readableShade()` so the preview matches the widget.*
 
 **Scope widened once, deliberately.** This section originally specified accent, logo and name only,
 and argued that full palette control lets every org produce an unreadable widget. The resolution was
@@ -812,6 +905,8 @@ That is a sharper gap than it looks, because the *message content* is already mu
 
 ## 4.10 Feature tours
 
+`[Target]` — not started; the widget has no tour dependency yet.
+
 **react-joyride**, for introducing features in-product — pointing out the attach button, the location control, a new custom node — without shipping a manual.
 
 > **Package vetting — Medium risk**
@@ -838,7 +933,9 @@ Glific streams tables to each org's BigQuery dataset via a cron-triggered Oban w
 
 Historical rows read `NULL`; `COALESCE(channel,'whatsapp')` is the documented idiom for report authors, and no existing dashboard breaks. `flows.channel` has no such caveat: the BigQuery `flows` table is insert-only and never re-synced on update, and an immutable authored-at-creation value can never drift from it.
 
-**This is what the reporting user stories depend on.** Per-channel and deduplicated reach (US9) and channel-labelled session metrics (US10) are BigQuery queries over a `channel` column that does not exist downstream yet. Channel emission is deferred to production rollout — off the MVP critical path, but it gates the reporting stories.
+**This is what the reporting user stories depend on.** Per-channel and deduplicated reach (US9) and channel-labelled session metrics (US10) are BigQuery queries over a `channel` column that does not exist downstream yet — `channel` is still absent from `Glific.BigQuery.Schema` on `master` (#5759). So is "distinct active web contacts per day", which #6258 left to BigQuery for the same reason.
+
+**What did reach BigQuery: nullable phones** `[Today]` #5849. A web contact has no phone, and a `REQUIRED` phone column rejects a whole `insertAll` batch and stalls that organisation's sync for good. The ten contact phone columns are `NULLABLE` in the schema module, pushed to every BigQuery-enabled organisation with the existing `:sync_bigquery` migration before anything could create a phone-less contact, and the sync now logs each table or dataset update BigQuery refuses. This is the same rollout rule as the box above, run for real. One gap remains: the `contacts_messages` view inner-joins on `contact_phone = phone`, so a phone-less contact's messages are absent from it until it joins on `contact_id`.
 
 ## 4.12 Testing plan
 
@@ -846,29 +943,32 @@ Historical rows read `NULL`; `COALESCE(channel,'whatsapp')` is the documented id
 
 | Layer | Today |
 |---|---|
-| Backend unit | ExUnit, 233 files. Tesla.Mock is the standard for external HTTP (85 files). **`GlificWeb.ChannelCase` exists and has zero users** — the web channel is its first consumer |
-| Backend coverage | ExCoveralls → Codecov, project target **88.25%**, `if_ci_failed: error`. But `coveralls.json` skips `lib/glific_web/channels/` |
-| Widget unit | Vitest. CI exists now `[Today]` — `ci.yml` runs typecheck, lint, unit tests and a production build, and `promote-production.yml` fast-forwards a release |
+| Backend unit | ExUnit. Tesla.Mock is the standard for external HTTP. `GlificWeb.ChannelCase` now has users — the socket, `RoomChannel` and `Token` suites |
+| Backend coverage | ExCoveralls → Codecov, project target **88.25%**, `if_ci_failed: error`. `coveralls.json` no longer skips `lib/glific_web/channels/` — only `user_socket.ex` `[Today]` |
+| Widget unit | Vitest, 23 test files. CI `[Today]` — `ci.yml` runs typecheck, lint, unit tests, a production build and the Playwright suite, and `promote-production.yml` fast-forwards a release |
 | Full-stack e2e | Cypress — 24 specs, a typed ~25-command support layer, two symmetrical cross-repo CI rigs that boot a real backend + frontend + Postgres behind an ngrok tunnel, 3-way sharding, plus a production smoke test every 27 minutes wired to Instatus |
 | Load / performance | **k6** `[Today]` #5797 — `k6/dos/` drives a denial-of-service profile and was what measured the rate-limiting work (200 rps over 12,000 requests). Nothing yet exercises socket concurrency, which is what §4.14 asks for |
 
 ### Backend — ExUnit on ChannelCase
 
-**Remove `lib/glific_web/channels/` from `coveralls.json`'s skip list.** That skip made sense when the directory held only a thin Absinthe socket declaration; `RoomChannel` contains an authorization check and must not be the one file that can lose coverage without CI noticing. **This did not happen** — Phase 1 shipped with the skip in place, and it is the one live gap in its test coverage (§5 #16).
+**`lib/glific_web/channels/` is out of `coveralls.json`'s skip list** `[Today]`. That skip made sense when the directory held only a thin Absinthe socket declaration; `RoomChannel` contains an authorization check and must not be the one file that can lose coverage without CI noticing. Phase 1 shipped with the skip in place; it has since been narrowed to `user_socket.ex` alone.
 
 Cases that matter more than line coverage:
 
-- `join/3` rejecting another contact's topic — and rejecting *identically* for a non-existent id, so it isn't an enumeration oracle.
+- `join/3` refusing any topic but `web_channel:conversation` — including another contact's numeric topic — with the same `"unauthorized"`, so it isn't an enumeration oracle.
+- **Two contacts isolated**: a broadcast to one contact's PubSub topic reaches that contact's socket exactly once and never another's.
 - **Channel isolation**: a contact with both WhatsApp and web history sees only web on join. This is a security property, not formatting.
-- Delivery's three branches — connected, simulator, disconnected.
-- Session eviction: second login evicts the first; the evicted token then fails `connect/3` rather than looping.
-- A `profile_id` claim belonging to another contact is rejected.
+- A token signed for another organisation's host, with a replaced secret, or past 7 days, is refused; `renew_token` resolving to a different contact is refused.
+- The web send gate: no web opt-in, no message.
+- Delivery's branches — connected, simulator, disconnected.
+- `[Target]` Session eviction: second login evicts the first; the evicted token then fails `connect/3` rather than looping.
+- `[Target]` A `profile_id` claim belonging to another contact is rejected.
 - Custom-node clause ordering: a Blocks message on a non-web channel downgrades; an empty envelope errors rather than reaching the browser.
 - `Repo.put_process_state/1` re-established in the channel process — separate from `connect/3`'s.
 
 ### End-to-end — Playwright, scoped to the widget
 
-Playwright in `glific-web-channel`, which now has it `[Today]` — an `e2e/` suite with a typed support layer, though `ci.yml` does not yet run it. **Scope it there and leave the staff-side flows in Cypress** — the two suites should not overlap. Worth being explicit about the cost: two harnesses, two auth vocabularies, two sets of CI plumbing to maintain, and the existing Cypress rig already boots exactly the environment these tests need. The offsetting arguments are real — native WebSocket inspection, the trace viewer, and a greenfield repo where nothing has to be migrated.
+Playwright in `glific-web-channel` `[Today]` — an `e2e/` suite with a typed support layer, run by `ci.yml` against the production build on Chromium, Firefox and WebKit, with the server mocked; a separate `e2e/live` suite exercises OTP against a real backend. **Scope it there and leave the staff-side flows in Cypress** — the two suites should not overlap. Worth being explicit about the cost: two harnesses, two auth vocabularies, two sets of CI plumbing to maintain, and the existing Cypress rig already boots exactly the environment these tests need. The offsetting arguments are real — native WebSocket inspection, the trace viewer, and a greenfield repo where nothing has to be migrated.
 
 The new problem either way: the widget is a **third repo** that neither existing CI rig clones, so the cross-repo harness needs extending regardless of tool.
 
@@ -897,7 +997,35 @@ Glific's observability is AppSignal, with a well-established in-house pattern: `
 >
 > **2 · Decide the namespace deliberately.** `ignore_namespaces` excludes the three highest-volume webhook paths from APM sampling. A web-channel namespace would *not* be excluded by default, so every socket event is sampled unless we say otherwise — which at socket volumes is a cost decision, not a detail.
 
+### What is counted today `[Today]` #6258, glific-web-channel#22
+
+`Glific.Providers.Web.Instrumentation` reports the web channel as a provider, `provider: "web"`, through
+the same counters Gupshup and Maytapi use, so web traffic charts next to WhatsApp in AppSignal. Every
+metric carries `organization_id` and nothing else variable — no PII, every event a fixed string — so a
+rollout can be judged one organisation at a time.
+
+| Metric | What it counts |
+|---|---|
+| `provider_receive_count`, `provider_send_count` | Inbound by type; outbound `success` or `error` |
+| `provider_action_count` | `otp_send`, `sign_in`, `media_upload_url` — success or failure |
+| `web_channel_event_count` | The sign-in funnel (`otp_requested` → `otp_sent` or one `otp_refused_*`, `otp_verified`, `otp_verification_failed`, `sign_in_failed`); `message_sent_staff` vs `message_sent_flow`; `media_upload_issued` vs `media_upload_completed`; `opt_in_recorded` |
+| `web_channel_token_count` | `renewed`, `renew_refused_token_expired`, `renew_refused_session_expired`, `renew_refused_invalid`, and `expired` when the sweep closes a room |
+
+User errors — a wrong code, an invalid phone, a rate limit — are not failures in these counts, so the
+failure series move only when something on Glific's side breaks and are safe to alert on. Nothing is
+written to `trackers`.
+
+The widget runs PostHog (autocapture, pageviews, session replay once enabled in the project) and
+Sentry, each loaded lazily and only when its key is set. `cross_subdomain_cookie` is off because every
+organisation is a subdomain of `glific.com` and a shared cookie would link one person across
+organisations; a link's `?text=`/`?start=` are masked; Sentry sends no default PII; both projects are
+to discard client IPs. Autocapture and replay do record visible message text, a deliberate change from
+the plan in #6195 — `maskTextSelector: '*'` is the switch if that has to be reversed.
+
 ### What to monitor
+
+Still to build, from the list below: connected sockets, joins and leaves, disconnect reasons, join
+duration, the presence-gate outcome, latency and alerts.
 
 | Signal | Type | Why it matters |
 |---|---|---|
@@ -908,8 +1036,8 @@ Glific's observability is AppSignal, with a well-established in-house pattern: `
 | Presence-gate outcome | Counter | *Connected* vs *absent* on send. A rising absent rate means messages are being silently dropped |
 | Undelivered messages | Counter | Directly the §5 item 1 failure. Should be alertable |
 | Inbound → reply latency | Distribution | The user-perceived number. Note the existing `[:glific, :message, :sent]` events hardcode `duration: 1` — **no real latency is measured anywhere in Glific today** |
-| OTP request / verify / failure | Counter | Failure spikes are either an SMS outage or an attack |
-| Session evictions | Counter | A high rate means an org is minting per page load (§4.5) |
+| OTP request / verify / failure | Counter | Failure spikes are either an SMS outage or an attack. `[Today]` — the sign-in funnel above |
+| Session evictions | Counter | A high rate means an org is minting per page load (§4.5). Only once eviction exists |
 | DB pool queue time | Distribution | Already instrumented as `glific.repo.queue_time`. This is the first thing to blow under a reconnect storm |
 
 **Alerts worth having**, given none exist in-repo today: undelivered-message rate above a threshold; connected sockets dropping sharply (a mass disconnect); OTP failure rate spiking; DB pool queue time crossing a bound. Alert rules currently live only in the AppSignal UI and are not version-controlled — worth changing while adding the first ones that matter.
@@ -948,7 +1076,9 @@ Holding idle sockets is cheap. **Re-establishing them all at once is not.** On a
 
 At 20,000 connected clients that is ~60,000 queries arriving within a few seconds, against a connection pool of **20**. The pool saturates, queue time climbs, connects begin failing, and failures trigger further retries. **The failure mode is self-amplifying**, and it is reached at a fraction of the socket ceiling.
 
-Mitigations worth designing for now: jittered reconnect backoff on the client; a cheaper join (a cursor rather than an unconditional 100-row replay, which also fixes the duplicate-history problem in §5); routing history reads to `Glific.RepoReplica`, which already exists and is currently used only by `Glific.Searches`; and raising the pool for the web-channel path specifically.
+One mitigation is in place `[Today]`: `WebChannelSocket.connect/3` charges a per-address budget and a node-wide connect total *before* looking at the token, and answers 503 once the total is spent, so a storm is shed at the cheapest point rather than at the pool. The budget is a ceiling someone must set to the measured capacity (test 3 below), not a substitute for measuring it.
+
+Mitigations still worth designing for: jittered reconnect backoff on the client; a cheaper join (a cursor rather than an unconditional 100-row replay, which also fixes the duplicate-history problem in §5); routing history reads to `Glific.RepoReplica`, which already exists and is currently used only by `Glific.Searches`; and raising the pool for the web-channel path specifically.
 
 ### What to test
 
@@ -1040,9 +1170,9 @@ it becomes a real design question when #5715 flips them.
 
 The browser PUTs across origins to `storage.googleapis.com`. No test suite can see a CORS rejection —
 it happens in the browser, against Google's servers. This is the most likely first failure when a new
-organisation configures its bucket, and it is invisible from the server: Glific hands out a signed URL
-and never learns whether the upload happened. Counting *issued* against *completed* uploads (#5721) is
-what would make it visible.
+organisation configures its bucket. Glific hands out a signed URL and never learns directly whether the
+upload happened, but the gap is now visible: `media_upload_issued` against `media_upload_completed`,
+per organisation, in AppSignal (#6258).
 
 **4 · Nobody owns cleanup — needs an engineering decision**
 
@@ -1088,13 +1218,13 @@ WhatsApp is a product question nobody has been asked.
 | 2 | **`profile_id` is populated by database triggers, not by Elixir.** Nothing in `lib/` ever assigns it — instead four plpgsql triggers do, each reading `contacts.active_profile_id`: `message_before_insert_callback` on `messages`, plus `update_profile_id_on_new_flow_context`, `…_new_flow_result` and `…_new_contact_history` | Attribution *works*, including on the web channel, for free. But it is invisible to anyone reading the Elixir — a developer greps for `profile_id`, finds only reads, and reasonably concludes it is dead. It also silently pins attribution to whichever profile was active *at insert time*, which is correct but undocumented | No — and it means "leave `profile_id` unset for web" was never implementable; the trigger sets it regardless |
 | 3 | **`profiles.type` is unused.** `Profiles.filter_with/2` handles only `contact_id` and `is_active`; `type` is written from the flow action and never read | A public field in the GraphQL API that means nothing. It is also a tempting place to put a channel — which would rebuild the identity table inside profiles | No |
 | 4 | **`bsp_` prefixes on channels with no BSP.** `bsp_status` and `bsp_message_id` now apply to web, and would to Telegram | Naming that actively misleads. Inbound web messages are stamped `bsp_status: :delivered` on a channel where no BSP exists | No. Renaming touches BigQuery and the GraphQL surface, so it needs its own plan |
-| 5 | **`searches.ex:179,259` filters `contact_type in ["WABA","WABA+WA"]`** | A web-only or Telegram contact is **silently absent from the staff inbox**. Not a crash — an omission, which is worse | **Yes** — must widen in the same change that adds `contacts.channels` |
+| 5 | ~~`searches.ex` filters `contact_type in ["WABA","WABA+WA"]`~~ — **resolved** `[Today]` #5878. `Searches.where_in_inbox/1` also admits a contact holding a web identity, across the main list, search and every status tab, and web usernames are searchable by prefix (managers and above) | It made a web-only contact silently absent from the staff inbox. A Telegram contact will need its channel added to the same condition | — |
 
 ### Backend
 
 | # | Debt | What it costs | Blocks? |
 |---|---|---|---|
-| 6 | **`Communications.WebMessage` is a fork** of `Communications.Message`, not a reuse | Every future ingest fix must be made twice, and one will be missed. It was forked because the original unconditionally does two WhatsApp-specific things: phone-keyed contact resolution, and `set_session_status(contact, :session)` — the 24-hour window, applied to every channel. #5775 widened the fork rather than closing it: the web path now enqueues `Processor.MessageWorker` itself, so the handoff to the flow engine exists in both modules | **Yes** for channel #3. This is the dispatch-seam work |
+| 6 | **`Communications.WebMessage` is a fork** of `Communications.Message`, not a reuse | Every future ingest fix must be made twice, and one will be missed. It was forked because the original unconditionally does two WhatsApp-specific things: phone-keyed contact resolution, and `set_session_status(contact, :session)` — the 24-hour window, applied to every channel. #5775 widened the fork rather than closing it: the web path now enqueues `Processor.MessageWorker` itself, so the handoff to the flow engine exists in both modules. #5842 removed the first reason — the web path takes the socket's authenticated contact and never looks a sender up by phone — but the fork remains | **Yes** for channel #3. This is the dispatch-seam work |
 | 7 | **The bare rescue.** `send_message/2` ends in `rescue _ -> log_error(message, "Could not send message to contact: Check Gupshup Setting")` | Any exception from any adapter is reported to the user as a Gupshup configuration problem. A new channel inherits a misleading error path on day one, and real bugs hide behind it | No, but fix it while building dispatch |
 | 8 | **`@type_to_token` has no catch-all** — an unmapped message type raises rather than returning an error | Why the Blocks type must be intercepted upstream. The clause ordering that does so is a correctness requirement enforced only by a comment | No |
 | 9 | ~~Telemetry events have no permanent handler~~ — **resolved** `[Today]`. `lib/glific/application.ex` now attaches eleven handlers, one of which reports #5797's rate-limit breaches | It cost production metrics emitted into the void for as long as it stood. The rule it implies still applies to every new event: emitting is not collecting | — |
@@ -1109,7 +1239,7 @@ WhatsApp is a product question nobody has been asked.
 | 13 | **`+Q` is commented out** in `rel/vm.args.eex` | The default BEAM port ceiling (~65k) caps concurrent websockets below what the hardware could hold — a limit nobody chose (§4.14) | Not for MVP; yes at scale |
 | 14 | **PubSub has no distributed adapter** and release distribution is commented out | Latent at one replica. At two, web delivery and staff GraphQL subscriptions both break — silently (§4.14) | **Yes** before replica two |
 | 15 | **No `/health` or readiness endpoint** | No load-balancer socket draining, no HTTP-level uptime probe. Uptime is currently inferred from a Cypress smoke test running every 27 minutes | No |
-| 16 | **`coveralls.json` still skips `lib/glific_web/channels/`** | Web-channel code escapes the 88.25% Codecov gate — including `RoomChannel`, which holds the only socket authorization check. An earlier revision said this was "being removed as part of this work"; it was not, and Phase 1 shipped with the skip in place | No, but it is the one live gap in Phase 1's test coverage |
+| 16 | ~~`coveralls.json` skips `lib/glific_web/channels/`~~ — **resolved** `[Today]`. Only `user_socket.ex` is still skipped | Web-channel code, including `RoomChannel`, escaped the 88.25% Codecov gate through Phase 1 | — |
 | 17 | ~~`glific-web-channel` has no CI~~ — **resolved** `[Today]` | `ci.yml` runs typecheck, lint, unit tests and a production build on push and PR | — |
 
 ### Widget
@@ -1117,8 +1247,8 @@ WhatsApp is a product question nobody has been asked.
 | # | Debt | What it costs | Blocks? |
 |---|---|---|---|
 | 18 | **Dark mode is dead code** — a complete `.dark` palette that nothing ever activates | Maintenance surface with no user. Either wire it to the theme work or delete it | No |
-| 19 | **Inconsistent send-failure UX** — a failed text send silently keeps its optimistic bubble; a failed Blocks answer rolls back and shows an error | The user cannot tell whether a message was sent. There is also no send-status indicator and no offline queue | No, but it undermines trust in the channel |
-| 20 | **No session-expiry handling** — the localStorage token is trusted until the socket join fails, which surfaces only as a permanent "Reconnecting…" label | An expired session looks like a network problem | No |
+| 19 | **Send-failure UX** — partly resolved `[Today]` glific-web-channel#21: the contact's own messages show a single tick until the server accepts them, then a double tick, and a send that fails or never leaves keeps the single tick. No blue read ticks — the widget cannot know when staff read a message. Still no offline queue and no automatic retry | Without idempotency (§4.4) a retry could double-send, so the single tick is the honest state for now | No |
+| 20 | ~~No session-expiry handling~~ — **resolved** `[Today]`. `useSessionRefresh` renews on `token_expiring`, and `session_expired` and `web_channel_disabled` sign the contact out rather than leaving a "Reconnecting…" label | — | — |
 | 21 | **Stale `README` and `bunnyshell.yaml`** — the structure section predates `blocks/` and `hooks/`, the documented dev proxy port is wrong, and `BUNNYSHELL.md`'s hostname table doesn't match the yaml | Onboarding friction, and `# CONFIRM` markers left in config | No |
 
 ---
@@ -1137,10 +1267,10 @@ WhatsApp is a product question nobody has been asked.
 
 | Ref | Story | Design coverage | Status |
 |---|---|---|---|
-| US1 `[Risk]` | First-time web visitor with no WhatsApp history completes phone + OTP and lands on a journey. No matching contact ⇒ create one. A declined WhatsApp opt-in never blocks web access | §4.4 OTP endpoints, §4.5 auth. Flow routing is org configuration — a split-by on history, or a default flow for new contacts | `[Prototype]` mostly working |
-| US2 `[Risk]` | Existing WhatsApp user tapping a web link is recognised by phone. No duplicate contact. Contact fields, flow variables and collection membership load. **Web starts its own journey** — no replay of WhatsApp progress | §2.2 identities · §2.3 per-channel history. The channel filter on `list_conversation_messages/3` is exactly what makes "own journey" true rather than aspirational | `[Prototype]` |
-| US3 `[Risk]` | Explicit, unchecked-by-default WhatsApp opt-in at the OTP step. Consent or decline recorded with a timestamp. If the number has no WhatsApp account, opt-in fails silently without erroring the OTP flow | **New — not previously in this design.** §4.2 #11, §4.4 `verify-otp` | `[Target]` |
-| US4a `[Today]` in part | Students sharing a household phone keep separate progress. "Contact profile nodes to be compatible with web channel" | §2.2 profiles vs identities · §4.5 profile support. Profiles are supported from the start; the token may name a `profile_id` | `[Target]` · flagged open in the source |
+| US1 `[Risk]` | First-time web visitor with no WhatsApp history completes phone + OTP and lands on a journey. No matching contact ⇒ create one. A declined WhatsApp opt-in never blocks web access | §4.4 OTP endpoints, §4.5 auth. Default flows do not run on web (§2.2), so the journey starts from a web flow's keyword — typed, or carried by a `?start=` link | `[Today]` |
+| US2 `[Risk]` | Existing WhatsApp user tapping a web link is recognised by phone. No duplicate contact. Contact fields, flow variables and collection membership load. **Web starts its own journey** — no replay of WhatsApp progress | §2.2 identities · §2.3 per-channel history. OTP login resolves the phone's contact; an NGO login links through a WhatsApp-confirmed `phone` claim. The channel filter on `list_conversation_messages/3` is what makes "own journey" true | `[Today]` |
+| US3 `[Risk]` | Explicit, unchecked-by-default WhatsApp opt-in at the OTP step. Consent or decline recorded with a timestamp. If the number has no WhatsApp account, opt-in fails silently without erroring the OTP flow | §4.2 #11. **What shipped is web consent, not WhatsApp opt-in:** a required checkbox at sign-in, sent as `optin` on `verify-otp` and recorded on the web identity with its time and method (#5913, glific-web-channel#17). It does not touch `contacts.optin_*`, and declining it means not signing in. A separate WhatsApp opt-in control at the OTP step is not built | `[Target]` for the WhatsApp opt-in |
+| US4a `[Today]` in part | Students sharing a household phone keep separate progress. "Contact profile nodes to be compatible with web channel" | §2.2 profiles vs identities · §4.5. Profiles apply on web through `active_profile_id` and the Switch Profile action; the `profile_id` token claim was not built | `[Today]` via flows · flagged open in the source |
 
 ***One tension to resolve in US2.** The story title says the user wants Glific to "load my existing history", but the acceptance criteria say web starts its own journey with no replay of WhatsApp progress. The criteria are what this design implements — shared *contact* data, separate *conversation*. Worth aligning the wording so nobody builds to the title.*
 
@@ -1148,15 +1278,15 @@ WhatsApp is a product question nobody has been asked.
 
 | Ref | Story | Design coverage | Status |
 |---|---|---|---|
-| US4b `[Risk]` | Contact fields, flow variables and collection membership shared across channels; only the in-progress flow run is channel-specific | §2.1 — one contact, one `contacts` row. This is the core omnichannel property and needs no new work | `[Prototype]` |
-| US4c `[Risk]` | Each channel keeps its own active-flow-run pointer. No auto-resume or auto-skip across channels without explicit org configuration | §2.3 `flow_contexts.channel` — the column exists precisely for this | `[Prototype]` |
+| US4b `[Risk]` | Contact fields, flow variables and collection membership shared across channels; only the in-progress flow run is channel-specific | §2.1 — one contact, one `contacts` row. This is the core omnichannel property and needs no new work | `[Today]` |
+| US4c `[Risk]` | Each channel keeps its own active-flow-run pointer. No auto-resume or auto-skip across channels without explicit org configuration | §2.3 `flow_contexts.channel`. Staff can also terminate one channel's flows and clear one channel's conversation (#6217) | `[Today]` |
 
 ### Epic 3 — Flow and node compatibility (builder-facing)
 
 | Ref | Story | Design coverage | Status |
 |---|---|---|---|
 | US7 | NGO staff preview a flow as it will appear on a given channel before publishing | **New work in `glific-frontend`.** The simulator exists for WhatsApp; a channel toggle plus web rendering is the gap. §4.6 custom-node previews are per-namespace and already specified | `[Target]` |
-| US8 | Channel-support badge on flows; the flow list grouped by channel; "share responder link" generates a channel-specific link | §2.2 authored `flows.channel` supplies the data. The badge, grouping and link generation are frontend work | `[Target]` · the responder link is genuinely new |
+| US8 | Channel-support badge on flows; the flow list grouped by channel; "share responder link" generates a channel-specific link | §2.2 authored `flows.channel`, filterable on `flows` (#5781, glific-frontend#4182). The link exists on the widget side — `?start=<keyword>` and `?text=` (§2.2); showing and copying it per flow in glific-frontend is the remaining work | `[Today]` in part |
 
 ### Epic 4 — Admin visibility and reporting
 
@@ -1164,14 +1294,14 @@ WhatsApp is a product question nobody has been asked.
 |---|---|---|---|
 | US9 | Per-channel contact counts plus one combined, deduplicated reached / active / engaged figure | §4.11 — depends on `channel` reaching BigQuery, which is deferred to production rollout. Deduplication is natural because one human is one contact | `[Target]` |
 | US10 | Session metrics labelled or filterable as web-specific; WhatsApp-only contacts never show blank session fields | §4.11. "Session" means something different per channel — a web socket session versus WhatsApp's 24-hour window — so the labelling is the substance, not cosmetics | `[Target]` |
-| US12 | One contact profile showing activity across both channels | §2.1 — already true structurally; the staff UI needs to show the channel per message | `[Target]` |
+| US12 | One contact profile showing activity across both channels | §2.1 — true structurally. The profile lists the contact's identities (#5878, glific-frontend#4204), and History tags web logins and flow stops with their channel (#6217, glific-frontend#4229) | `[Today]` in part |
 | US13 | Web-channel infrastructure cost alongside WhatsApp/Gupshup cost, attributed per org | **Out of scope for this design.** Ties to the separate Billing & Subscriptions work — the source note asks to confirm one dashboard, not two | Not covered |
 
 ### Epic 6 — Failure and recovery
 
 | Ref | Story | Design coverage | Status |
 |---|---|---|---|
-| US17 `[Risk]` | OTP resend with reasonable rate limiting; a fallback contact path (e.g. a WhatsApp support link) after repeated failures | §4.4. **No rate limiting exists today**, and the login form has no phone-format validation — so this story and the security hardening are the same work | `[Target]` |
+| US17 `[Risk]` | OTP resend with reasonable rate limiting; a fallback contact path (e.g. a WhatsApp support link) after repeated failures | §4.4. Rate limiting exists (#5797, #5814): one code per phone per 30 s, a per-address budget, at most 5 attempts per code. The fallback contact path is not built | `[Today]` in part |
 | US18 | Recovery after losing access to the verified number | **No committed solution.** There is no email or alternate identity today, so this likely needs a facilitator-assisted path. The source explicitly says not to build silently around the gap — and this design does not | Open · flagged |
 
 > **What the stories add that this design did not already have**
@@ -1189,6 +1319,25 @@ WhatsApp is a product question nobody has been asked.
 > chunking are kept because the assumptions behind them are worth checking against what the work
 > actually cost, not because anything here is still scheduled. **Phase 2 is #5702**, and its
 > sub-tickets are the live list.
+
+**Where each chunk stands on 2026-11-29**, so the plan can be read against what happened:
+
+| # | Done | Not done |
+|---|---|---|
+| M0 | Upload authenticated; OTP rate limiting; coverage skip removed; widget CI with Playwright; OTP bypass gone; first web metrics (#6258) | Socket-level metrics (connected sockets, joins, disconnect reasons) |
+| M1 | `contact_identities`; nullable `contacts.phone`; the lookup audit and Credo check; inbox and search widened; NGO-token login (#5842–#5878) | `contacts.channels` — dropped, not deferred |
+| M2 | — | The dispatch seam, `WebMessage` convergence, `{:ok, :deferred}`, the bare rescue |
+| M3 | Session-expiry handling and status ticks in the widget | One session per contact, `jti`, `channel_message_id` idempotency, a cursor join |
+| M4 | US1, US2; web consent recorded on the web identity and required to send (#5913) | US3's WhatsApp opt-in at the OTP step; the `profile_id` claim |
+| M5 | Branding (#5675, #5772), readable shades (glific-web-channel#18) | i18n, the dark palette decision |
+| M6 | `flows.channel` with a publish gate (#5781); `?start=` links; web flows hidden from triggers | Channel preview in the simulator; per-flow link sharing in glific-frontend |
+| M7 | — | Custom nodes (#5704) |
+| M8 | Nullable phones in BigQuery | `channel` in BigQuery (#5759) and the reporting stories |
+| M9 | A node-wide socket connect budget | Clustering, `+Q`, `/health`, the §4.14 tests, alerts |
+
+Work no chunk anticipated: the single per-organisation signing secret (#5909), keyword routing by
+channel (#6107), per-channel terminate and clear (#6217), and moving WhatsApp consent onto identities
+(#5913, #6061).
 
 ## 7 MVP chunks and estimates
 
@@ -1279,6 +1428,17 @@ than rediscovered.
   private (#5715, the one with a compliance dimension), how brand assets stay public if it is, whether
   requiring GCS is an acceptable barrier for a small NGO, what happens to files on erasure, and whether
   web file-size limits should still be WhatsApp's.
+- **Web opt-out.** Web consent can be recorded four ways and is required to send, but cannot be
+  withdrawn: there is no web opt-out API, and a web flow's opt-out action withdraws the contact's
+  *WhatsApp* consent (#5913). Either support it or refuse that action when a web flow is published.
+- **US3's WhatsApp opt-in at the OTP step.** What shipped is web consent (§6). Whether the sign-in
+  screen should also offer WhatsApp opt-in is still a product call.
+- **Group flows on web.** `startGroupFlow` and scheduled broadcasts still run as WhatsApp, and
+  `message_broadcasts.channel` is dormant. Decide whether a collection flow can run on web at all,
+  given that only opted-in, connected contacts are reachable there.
+- **Session analytics and privacy.** The widget's PostHog autocapture and session replay record
+  visible message text from beneficiaries (§4.13). Confirm that is acceptable per organisation, or
+  mask text in recordings.
 
 ## Needs an engineering decision
 
@@ -1290,24 +1450,28 @@ than rediscovered.
 - **Whether `+Q` is raised now or at the point a second replica is added** (§4.14).
 - **Who owns cleanup of orphaned upload objects** (§4.15) — a lifecycle rule in the NGO's project, or a
   sweep of Glific's own.
+- **Whether one session per contact is still wanted** (§4.5). Several tabs and devices coexist today
+  and nothing has broken; eviction would need a stored session id and an NGO-side `jti` the shipped
+  contract does not have.
+- **Switching WhatsApp reads to identities, then dropping the `contacts` columns** (#5893). The
+  backfill's `find_mismatches` and `find_stale_identities` must report clean first (#6061).
+- **A username equal to someone's phone** fails that phone's OTP login with a 500; a 409 is the
+  agreed follow-up (#5909).
+- **A replaced signing secret reaches other nodes only when their organisation cache expires** (up
+  to 24 hours) — the same as every credential today, but sharper here because replacing the secret
+  is the only revocation lever (#5909).
+- **The `contacts_messages` BigQuery view** joins on phone, so phone-less contacts' messages are
+  missing from it (§4.11).
+- **Browser origins for an NGO's own UI.** The socket uses the endpoint-wide `check_origin`
+  (`REQUEST_ORIGIN`, `REQUEST_ORIGIN_WILDCARD`), so a partner serving its own chat UI from its own
+  domain is refused unless that origin is added (§4.1).
 
-## Stale elsewhere in this directory
+## Reconciled elsewhere in this directory
 
-`api-auth-design.md` predates several decisions recorded here and should be reconciled or superseded:
-
-- §10.3 still poses *"Open: profiles, and several people sharing one phone"* — **resolved** in §2.2
-  and §4.5 of this document.
-- Its changelog entry #7 recommends scoping an idempotency key `(web_message_id, organization_id)`.
-  That is superseded twice over: the scoping must include `contact_id`, and it is no longer a new
-  column at all — it is the `bsp_message_id` rename (§4.2 #12, §4.4).
-- It does not carry the one-session-per-contact rule, the mandatory `jti`, or the `profile_id` claim.
-- §2.5's TTL paragraph has been corrected: the shipped token is one hour with a 24-hour session
-  ceiling, and the renewal handshake it said was unbuilt now exists (#5710).
-- **The `profile_id` claim is not built.** §4.5 here and §2.1 there both describe a token that may
-  name a profile; the shipped token carries `sub`, `channel`, `org_id`, `jti`, `session_started_at`,
-  `iat` and `exp` and no profile. Profiles still separate progress on web, because the database
-  triggers in §5 #2 stamp `profile_id` from `contacts.active_profile_id` — so US4a holds, but by a
-  different mechanism than either document describes.
+[api-auth-design.md](./api-auth-design.md) and [ngo-api-integration.md](./ngo-api-integration.md)
+predated most of Phase 2 and were reconciled on 2026-11-29: each now opens with what shipped instead
+of what it proposed, and the review findings in api-auth-design §10 are annotated where resolved. The
+[`research/`](./research/) files are point-in-time inventories and were left as written.
 
 ## Corrected since earlier drafts
 
@@ -1316,9 +1480,19 @@ Recorded because each was stated wrongly at some point and someone may have read
 - **`profile_id` is not a dormant column.** Four plpgsql triggers populate it from
   `contacts.active_profile_id` — on `messages`, `flow_contexts`, `flow_results` and
   `contact_histories`. Attribution works today, including on the web channel. See §5 #2.
-- **The socket topic is per-contact, not a literal `me`.** A `web_channel:me` proposal was
-  implemented and withdrawn; in Phoenix the channel topic *is* the PubSub topic, so a literal would
-  put every contact in every tenant on one topic and empty the only authorization check. See §4.4.
+- **The joinable topic is constant; the PubSub topic is per-contact.** A `web_channel:me` proposal
+  was implemented and withdrawn because in Phoenix the channel topic *is* the PubSub topic. #5864
+  later separated the two: clients join `web_channel:conversation`, and the channel relays from the
+  per-contact PubSub topic, to which nothing on the joinable topic is ever broadcast. See §4.4.
+- **There is no signing-keys table, no `kid`, and no `secret_key_base`-derived key.** One secret per
+  organisation signs and verifies every web-channel token, and the organisation comes from the host
+  (#5909). See §4.5.
+- **Token lifetimes are 48 hours and 7 days**, not one hour and 24 hours (#6239).
+- **`Repo.get_by(Contact, %{phone: nil})` raises**; it does not return an arbitrary contact, as §2.2
+  once said. The real hazard was `where: is_nil(c.phone)` (#5842).
+- **`?start=` links send an ordinary message.** No `start_flow` socket event exists (§2.2).
+- **Triggers on web flows are refused at creation only.** The fire-time skip and notification were
+  not built (§2.2).
 - **`channel` is a Postgres enum, not a varchar.** Earlier drafts recorded the varchar as settled
   and justified it as "no migration per channel". The column is `message_channel_enum`; adding a
   channel costs one `ALTER TYPE`. See §2.2 for the measurements that reopened it.

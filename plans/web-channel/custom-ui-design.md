@@ -1,6 +1,14 @@
 # Glific Web Channel — Custom UI Messages
 
-**Status:** Draft for review · **Author:** Vignesh Rajasekaran
+**Status:** Draft for review · **Author:** Vignesh Rajasekaran · **Not built** (#5704) — nothing
+here is on `master` or the widget's `main`
+
+> **Aligned with `master` on 2026-11-29.** One premise of this draft was overruled after it was
+> written: flows are **not** omni-channel by default. `flows.channel` is chosen by the author at
+> creation and is immutable (#5781), and publishing a web flow is *blocked* — not warned — when it
+> carries WhatsApp-only work, through `Glific.Flows.Channels`. §3, §5 and §9 are corrected below; the
+> envelope, the blocks and the authoring model are unaffected. See
+> [tech-design §2.2](./tech-design.md#a-flow-declares-its-channel-when-it-is-created).
 
 Design for a new kind of interactive message that carries **rich UI as JSON** to web-channel
 contacts. It has two tiers, split by a **namespace on the component name**:
@@ -149,8 +157,8 @@ substitution, and the flow editor itself (**zero floweditor fork changes**).
 
 The v0 authoring form:
 
-1. **Type**: "Custom UI" — listed under the **Web only** compatibility group, with an inline hint
-   that adding it to a flow makes that flow web-only (publishing derives this and warns — §5).
+1. **Type**: "Custom UI" — listed under the **Web only** compatibility group. The flow editor
+   offers it only in web flows, since a flow's channel is fixed at creation (§5).
 2. **Start from** — a preset gallery seeded with the built-in blocks (Image panel / Carousel /
    Form) plus Blank. Block presets pre-fill valid `glific/*` payloads that the widget renders
    richly as-is; Blank starts an org-namespace payload.
@@ -205,19 +213,21 @@ exists.
 
 ## 5. Channel model — how this survives RCS / Telegram / Signal
 
-**Flows are omni-channel by default; content is what narrows them.** A flow makes no channel
-commitment until a channel-specific node gives it one — e.g. a Send Interactive Message carrying a
-Web-only Custom UI template. At publish, Glific derives the flow's channel compatibility from its
-content, and when it has narrowed it **warns the author: "this flow is now web-only — update the
-flow's channel configuration"** (the `supported_channels` / flow-type model tracked in the
-[parent design](./tech-design.md)'s open questions). The warning rides the publish-time validation
-pipeline the flow editor already surfaces, so there are no floweditor fork changes. Two honest
-outcomes follow:
+**A flow declares its channel; content must fit it.** *(Revised 2026-11-29 — this paragraph
+originally argued that flows are omni-channel by default and that content narrows them, with a
+publish-time warning. That model was overruled by #5781.)* Every flow has one `flows.channel`,
+picked in the create-flow dialog and fixed for life. Entry points already respect it: keywords only
+match on their flow's channel, default flows are WhatsApp-only, and triggers cannot start a web flow
+(#6107, #6240). So a Custom UI node belongs in a **web** flow, and:
 
-- the author updates the flow configuration → entry points (keywords, triggers, broadcasts) stop
-  routing non-web contacts into the flow;
-- the author deliberately keeps the flow omni-channel → the runtime degradation below (fallback
-  text + staff notification) is the safety net for non-web contacts that reach the node.
+- the editor offers Custom UI templates only in web flows;
+- publishing refuses a *WhatsApp* flow that carries one, as a blocking channel error, through a
+  clause in a `Glific.Flows.Channels` module — the same mechanism that refuses HSM templates in web
+  flows today;
+- running the same journey on both channels is two flows.
+
+The runtime fallback below stays, for the case the publish gate cannot see: a channel added later
+that a block's capability declaration does not yet cover.
 
 Everything is named and gated **channel-neutrally from day one**, even though only web renders it
 in v0:
@@ -341,14 +351,13 @@ the simplest shape that fits single-valued flow results: a flat envelope and sin
 - **Single Responded exit** — *Alternatives:* routing on a summary-as-body string (rejected in
   favour of the whatsapp-form precedent; `summary` still gives inbox readability); new JSON case
   operators (rejected: fork UI + router surface for power split-by-expression already has).
-- **Flows are omni-channel by default; content narrows them, loudly** — the flow's channel
-  compatibility is derived from its nodes' templates at publish; adding a web-only template
-  triggers a "this flow is now web-only — update the flow configuration" warning, and runtime
-  fallback remains the safety net for flows deliberately left omni-channel. *Alternatives:*
-  a hard publish block on narrowed flows (rejected: kills the add-web-richness-to-an-existing-
-  WhatsApp-flow migration story); silent degradation only (rejected: orgs would never learn their
-  WhatsApp contacts get downgraded text); making authors declare channels up front (rejected:
-  channel is a property of what the flow *contains*, not a form field to keep in sync with it).
+- **~~Flows are omni-channel by default; content narrows them, loudly~~ — overruled by #5781.**
+  This draft derived a flow's channel from its nodes at publish and warned when a web-only template
+  narrowed it, and rejected "making authors declare channels up front". The codebase went the other
+  way: the flow editor filters its node palette by channel, so the channel has to exist before
+  there are nodes, and product wanted the channel to be something an author picks and sees. The
+  price, accepted knowingly: adding web richness to an existing WhatsApp flow means building a
+  separate web flow.
 - **Fallback text sent on unsupported channels** — supersedes an earlier warn-and-skip position;
   once `fallback` became a required envelope field, sending it costs nothing and no flow parks
   silently. *Alternative:* skip + park at wait (rejected: dead silence for WhatsApp contacts in
