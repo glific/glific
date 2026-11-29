@@ -2,13 +2,23 @@
 
 Issue #5703 · Epic #5702 · Tickets: #5836 (nil-phone safety), #5837 (schema), #5838 (username login), #5839 (inbox + console)
 
+> **Updated 2026-11-29 to match `master`.** Three decisions changed after this was written:
+> - **One signing secret per organization** (#5909), not up to two rotating ones. It also signs
+>   Glific's own phone + OTP tokens, and the organization comes from the host for every token (§5).
+> - **Token lifetimes** (#6239): any token may live up to 7 days (was 24 h); Glific's own token
+>   lasts 48 h and renews up to 7 days after sign-in.
+> - **Per-channel state is on `contact_identities`** (#5913, #6061), not in a separate
+>   `contact_channels` table (§1, §6, §12.3).
+>
+> The overall web channel design is [`web-channel/tech-design.md`](./web-channel/tech-design.md).
+
 ## 1. Model
 
 - **`contacts`** = the person. One row per person per org. Holds name, language, fields, status,
   and (for now) WhatsApp state. **`phone` becomes nullable.**
-- **`contact_identities`** = login credentials only: how that person is identified on a channel (a
-  WhatsApp phone, an NGO username, later a Telegram chat id). One row per login, so a contact can
-  have several. It never holds per-channel state; that lives in `contact_channels` (§6).
+- **`contact_identities`** = how that person is identified on a channel (a WhatsApp phone, an NGO
+  username or OTP phone on the web, later a Telegram chat id). One row per login, so a contact can
+  have several. Since #5913 each row also carries that channel's consent and session state (§6).
 - Everything else (messages, flow contexts, flow results, tags, groups, tickets) stays keyed on
   `contact_id`. Nothing else changes.
 
@@ -47,6 +57,10 @@ ALTER TABLE contacts ALTER COLUMN phone DROP NOT NULL;           -- catalog-only
 
 Not added: `contacts.channels`, per-channel username columns. No backfill. `contact_type` is left alone.
 
+Added later on `contact_identities`: `optin_time`, `optin_status`, `optin_method`, `optout_time`,
+`optout_method`, `bsp_status`, `last_message_at` (#5913), and a prefix-search index on
+`(organization_id, channel, identifier varchar_pattern_ops)` (#5878).
+
 ## 3. Rules
 
 1. **The entry point decides the lookup.** It never falls back from one to the other.
@@ -54,7 +68,7 @@ Not added: `contacts.channels`, per-channel username columns. No backfill. `cont
 3. **Across channels:** duplicates are OK when nothing links them.
 4. **Linking is one insert (or one row update), never a merge.** No history is rewritten.
 5. **Never look up a contact by a nil phone.**
-6. **A token is only trusted if it's signed with the JWT signature secret (or previous secret) of the org it's used in.**
+6. **A token is only trusted if it's signed with the JWT signature secret of the org it's used in.**
 
 ## 4. Flows
 
@@ -144,21 +158,30 @@ again by phone.
 A reply goes out on the channel the conversation/flow came in on (already built in #5660).
 
 ## 5. Token verification (NGO-signed)
-- Signed with any of the organization's JWT signature secrets: one list, `jwt_signature_secrets`, of
-  at most two `{name, secret}` entries (none is "current" or "previous"), kept in the org's `web_channel`
-  credential (set on the Settings page). To rotate, add the new secret, switch the backend, then
-  remove the old one. The organization comes from the
-  subdomain; there is no `kid`.
-- Algorithm pinned to HS256. Valid signature. A secret shorter than 32 characters is ignored (a token cannot verify against it).
+- Signed with the organization's **one** JWT signature secret (#5909). It is kept in the org's
+  `web_channel` credential as `jwt_signature_secrets` — a list, but a second entry is refused. Glific
+  generates it (32 random bytes) when the credential is saved active and has none. It must be at least
+  32 characters and can be replaced but not removed; both are checked when the credential is saved.
+  Replacing it signs out every web user of that organization: at once on the server that saved it,
+  and on other servers when their organization cache expires (up to 24 h). No secret → every token is
+  refused. The organization comes from the subdomain; there is no `kid`.
+  *(This section first allowed up to two named secrets for rotation. Signing only ever uses one key,
+  so the second added nothing.)*
+- Algorithm pinned to HS256; the token's own `alg` is never trusted. Valid signature.
 - A `phone` claim is trusted as the user's own (see §4.4): the NGO must only send verified phones.
-- `sub`, `channel = "web"`, `iat`, `exp` required. `exp - iat ≤ 24h` (the NGO may issue shorter
-  tokens, e.g. 6h). ≤ 60s clock leeway. `sub` ≤ 255.
+- `sub`, `channel = "web"`, `iat`, `exp` required. `exp - iat ≤ 7 days` (#6239; was 24 h — the NGO
+  may issue shorter tokens). ≤ 60s clock leeway. `sub` ≤ 255. Optional `name`, `phone` and `optin`
+  (a boolean; `true` records web consent, #5913).
 - Any failure refuses the connection the same way.
-- No session layer: the NGO token itself authenticates the WebSocket connect; Glific issues no token
-  of its own. Before it expires the client sends a fresh NGO token as a `renew_token` message on the
-  socket, which must resolve to the same contact; the expiry is updated in memory. A background sweep
-  closes any socket whose token has expired. Reissuing tokens is the NGO's job.
-- Glific's own web channel (phone + OTP) keeps its platform-issued token and `renew-token`.
+- No session layer for NGO users: the NGO token itself authenticates the WebSocket connect; Glific
+  issues no token of its own. Before it expires the client sends a fresh NGO token as a `renew_token`
+  message on the socket, which must resolve to the same contact; the expiry is updated in memory. A
+  background sweep closes any socket whose token has expired. Reissuing tokens is the NGO's job.
+- Glific's own web channel (phone + OTP) signs its tokens with **the same organization secret**
+  (#5909): `sub` is the phone (its `(web, <phone>)` identity), plus `jti` and `sst`. They last 48 h
+  and `renew-token` extends them until 7 days after sign-in (#6239). A token carrying those session
+  claims only resolves an existing contact; an NGO token may create one. One verifier,
+  `GlificWeb.WebChannel.Token`, handles both, on the socket and on `upload-url`.
 - A contact is created on the first connect with a new username (`Contacts.maybe_create_contact(claims, :web, username)`), or
   ahead of time by staff through the GraphQL `createContact` mutation with `channel: WEB` and an `identifier`, or by
   adding a username to an existing contact with `addContactIdentity(contactId, channel: WEB, identifier)`. There is no REST
@@ -175,9 +198,16 @@ A reply goes out on the channel the conversation/flow came in on (already built 
 | State | Lives on |
 |---|---|
 | name, language, fields, status, `last_communication_at` | `contacts` |
-| WhatsApp opt-in, `bsp_status`, `last_message_at` | `contacts` **for now** |
-| New channel state (web consent, Telegram opt-in…) | **`contact_channels`**: one row per `(contact_id, channel)` |
-| Moving WhatsApp state (`bsp_status`, `last_message_at`, opt-in) off `contacts` | Into `contact_channels`, with #5765; needs a backfill |
+| WhatsApp opt-in, `bsp_status`, `last_message_at` | `contacts` (still the source of truth) **and** the WhatsApp identity, dual-written (#5913) and backfilled (#6061). Switching reads, then dropping the `contacts` columns (#5893), are the remaining steps |
+| Web consent | The web identity only (#5913). Sending on web requires an opted-in web identity |
+| Other new channel state (Telegram opt-in…) | That channel's identity row |
+
+*This table first put channel state in a separate `contact_channels` table, unique on
+`(contact_id, channel)`. #5913 put it on `contact_identities` instead, so no extra table, join or
+backfill target was needed. The cost is the one the rule below names: a contact can hold several
+identities on one channel, so "this contact's state on channel X" is not one row. The web send check
+answers it as "any web identity opted in"; the general rule (including web `last_message_at`) is to
+be written down before WhatsApp reads switch to identities.*
 
 **Contact variables (`contacts.fields`, `@contact.fields.*`, name, language) stay on `contacts`.**
 They describe the person, so a linked contact shares one set across channels, and a flow on any
@@ -185,9 +215,9 @@ channel reads the same values. Unlinked contacts have separate variables because
 contacts. Several people on one phone is a `profiles` concern, not an identity one.
 
 Rule: the same value for this person on every channel → `contacts`. Only meaningful for one
-channel (consent, reachability, session) → `contact_channels`. `contact_identities` holds login
-credentials only: a contact can have several identities on one channel, so no unique
-`(contact_id, channel)` can exist there, and state needs exactly one row per channel.
+channel (consent, reachability, session) → that channel's identity. A contact can have several
+identities on one channel, so no unique `(contact_id, channel)` exists there; readers must say how
+they combine them.
 
 `@contact.phone` is blank for web-only contacts. Document this for NGOs (webhooks, client modules).
 
@@ -203,9 +233,11 @@ A phone-less contact still runs through code that reads `contact.phone`. Make it
 - OTP key refuses nil
 
 ## 8. Console / admin
-- **Inbox:** `contact_type in [...] OR EXISTS (identity for c.id)`
+- **Inbox:** `contact_type in [...] OR c.id IN (web identities of this org)` — a web identity, not
+  any identity, since every phone contact now has a WhatsApp one; an org-scoped subquery rather than
+  a correlated `EXISTS`, which hashed every org's identities (#5878)
 - **Contact:** `identities` field, hidden from `:staff` like `phone`
-- **JWT signature secret:** set and rotated on the Web Channel settings page (the `web_channel` credential); no separate key management
+- **JWT signature secret:** generated by Glific, shown and replaced on the Web Channel settings page (the `web_channel` credential); no separate key management
 - **Move identity** (optional follow-up instead of merge): re-point one identity row to another contact; history stays where it is
 
 ## 9. Not doing
@@ -287,6 +319,10 @@ Enums: `status` = blocked / failed / invalid / processing / valid ·
 
 ### 12.3 Where per-channel state goes: `contact_channels` (next PR, not #5703)
 
+> **Superseded by #5913.** The columns below went onto `contact_identities` instead of a new
+> `contact_channels` table (no `delivery_status` or `metadata` yet); see §6. The trigger and
+> `set_session_status` update the WhatsApp identity alongside `contacts`. Kept as the proposal record.
+
 ```
 contact_channels                                  unique (contact_id, channel)
   id, contact_id, organization_id, channel, inserted_at, updated_at
@@ -312,8 +348,8 @@ state" in one indexed lookup. `contact_identities` stays credentials only.
 Plus `set_session_status` from Elixir on every WA inbound (`bsp_status`).
 
 Implications:
-- Moving `last_message_at` / `bsp_status` to `contact_channels` means the trigger / `set_session_status`
-  update that row instead, through its unique `(contact_id, channel)` index.
+- Moving `last_message_at` / `bsp_status` onto the WhatsApp identity means the trigger /
+  `set_session_status` update that row too — shipped as a dual-write in #5913.
 - The goal from the meeting ("message insert should be simple, derived fields in background") is
   the separate perf ticket covering `is_*`, `last_message_number` and `updated_at`. Not #5703.
 
