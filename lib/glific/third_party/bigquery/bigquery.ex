@@ -469,22 +469,33 @@ defmodule Glific.BigQuery do
           Task.async(fn ->
             Repo.put_process_state(organization_id)
 
-            apply(Schema, schema_fn, [])
+            Schema
+            |> apply(schema_fn, [])
             |> alter_table(%{
               conn: conn,
               dataset_id: dataset_id,
               project_id: project_id,
               table_id: table_id
             })
+            |> log_schema_update_error(organization_id, table_id)
           end)
         end)
 
-      {:error, _} ->
-        nil
+      {:error, error} ->
+        log_schema_update_error({:error, error}, organization_id, "dataset #{dataset_id}")
     end
 
     :ok
   end
+
+  @spec log_schema_update_error(tuple(), non_neg_integer(), String.t()) :: any()
+  defp log_schema_update_error({:error, error}, organization_id, target) do
+    Glific.log_error(
+      "BigQuery schema update failed for org_id: #{organization_id}, #{target}, #{bigquery_error_summary(error)}"
+    )
+  end
+
+  defp log_schema_update_error(result, _organization_id, _target), do: result
 
   @doc """
   Format dates for the bigquery.
@@ -694,7 +705,7 @@ defmodule Glific.BigQuery do
         {:error,
          "Service account does not have permission to #{operation}. " <>
            "Please ensure the service account has the BigQuery Data Editor and BigQuery Job User roles. " <>
-           "See: https://glific.github.io/docs/docs/Product%20Features/Others/Bigquery/"}
+           "See: https://glific.github.io/docs/docs/Product%20Features/Reporting%20&%20Dashboard/BigQuery%20Setup%20and%20link%20with%20Glific/"}
 
       {:ok, %{"error" => %{"code" => code, "status" => status}}} ->
         {:error, "BigQuery validation failed at #{operation} with error #{code}: #{status}"}
@@ -1034,16 +1045,24 @@ defmodule Glific.BigQuery do
     end
   end
 
-  ## Two constraints shape this. The body is inspected rather than interpolated, because
-  ## BigQuery's JSON is pretty-printed and a raw newline ends the log entry (the Logger format
-  ## ends with `$message`). And the two fields that name the failure are lifted to the front,
-  ## because they sit behind a long `message` in the response and would otherwise be lost to
-  ## `inspect/1`'s 4096-char `:printable_limit`. The body still follows in full.
+  ## BigQuery pretty-prints its JSON. Re-encoding it compactly keeps the body whole and on one
+  ## line: inspecting it instead escapes the newlines to `\n`, which the log pipeline into
+  ## AppSignal splits on, and clips it at `inspect/1`'s 4096-char `:printable_limit`.
   @spec bigquery_error_summary(any()) :: String.t()
   defp bigquery_error_summary(%Tesla.Env{status: status, body: body}),
-    do: "http_status=#{status} #{bigquery_error_fields(body)}body=#{safe_inspect(body)}"
+    do: "http_status=#{status} #{bigquery_error_fields(body)}body=#{loggable_body(body)}"
 
   defp bigquery_error_summary(error), do: safe_inspect(error)
+
+  @spec loggable_body(any()) :: String.t()
+  defp loggable_body(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, decoded} -> Jason.encode!(decoded)
+      {:error, _} -> safe_inspect(body)
+    end
+  end
+
+  defp loggable_body(body), do: safe_inspect(body)
 
   @spec bigquery_error_fields(any()) :: String.t()
   defp bigquery_error_fields(body) when is_binary(body) do

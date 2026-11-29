@@ -1,5 +1,6 @@
 defmodule Glific.AssistantsTest do
   use Glific.DataCase
+  import Glific.WebhookTestHelpers
   import Tesla.Mock
 
   import Ecto.Query
@@ -202,7 +203,9 @@ defmodule Glific.AssistantsTest do
     test "creates knowledge base and version, and sets kaapi_job_id",
          %{organization_id: organization_id} do
       Tesla.Mock.mock(fn
-        %{method: :post} ->
+        %{method: :post, body: body} ->
+          send(self(), {:collection_request, Jason.decode!(body)})
+
           %Tesla.Env{
             status: 200,
             body: %{data: %{job_id: "job_abc123"}}
@@ -234,6 +237,10 @@ defmodule Glific.AssistantsTest do
       assert Map.has_key?(knowledge_base_version.files, "file_abc")
       assert Map.has_key?(knowledge_base_version.files, "file_xyz")
       assert String.starts_with?(knowledge_base_version.llm_service_id, "temporary-vs-")
+
+      assert_received {:collection_request, collection_request}
+      assert collection_request["name"] == "kbv_#{knowledge_base_version.id}"
+      assert Enum.sort(collection_request["documents"]) == ["file_abc", "file_xyz"]
     end
 
     test "uses existing knowledge base when id is provided",
@@ -804,6 +811,93 @@ defmodule Glific.AssistantsTest do
                  organization_id: organization_id
                })
     end
+
+    test "creates a new config version when only the guardrails change",
+         %{organization_id: organization_id, assistant: assistant, config_version: config_version} do
+      Tesla.Mock.mock(fn
+        %{method: :post, body: body} ->
+          decoded_body = Jason.decode!(body)
+
+          assert decoded_body["config_blob"]["input_guardrails"] == [
+                   %{"type" => "pii_remover"}
+                 ]
+
+          assert decoded_body["config_blob"]["output_guardrails"] == [
+                   %{"type" => "gender_assumption_bias"}
+                 ]
+
+          %Tesla.Env{status: 200, body: %{data: %{id: "new_kaapi_uuid_abc", version: 2}}}
+      end)
+
+      initial_config_count = count_config_versions(assistant.id)
+
+      assert {:ok, result} =
+               Assistants.update_assistant(assistant.id, %{
+                 name: assistant.name,
+                 instructions: config_version.prompt,
+                 model: config_version.model,
+                 temperature: get_in(config_version.settings, ["temperature"]),
+                 input_guardrails: [%{"type" => "pii_remover"}],
+                 output_guardrails: [%{"type" => "gender_assumption_bias"}],
+                 organization_id: organization_id
+               })
+
+      assert count_config_versions(assistant.id) == initial_config_count + 1
+      assert result.name == assistant.name
+
+      new_config_version =
+        AssistantConfigVersion
+        |> where([acv], acv.assistant_id == ^assistant.id)
+        |> order_by([acv], desc: acv.major_version, desc: acv.minor_version)
+        |> limit(1)
+        |> Repo.one()
+
+      assert new_config_version.input_guardrails == [
+               %{"type" => "pii_remover"}
+             ]
+
+      assert new_config_version.output_guardrails == [%{"type" => "gender_assumption_bias"}]
+      assert new_config_version.status == :ready
+      assert new_config_version.kaapi_version_number == 2
+    end
+
+    test "treats identical guardrails as no change",
+         %{organization_id: organization_id, assistant: assistant, config_version: config_version} do
+      {:ok, _config_version} =
+        config_version
+        |> AssistantConfigVersion.changeset(%{
+          input_guardrails: [%{"type" => "pii_remover"}]
+        })
+        |> Repo.update()
+
+      initial_config_count = count_config_versions(assistant.id)
+
+      assert {:ok, result} =
+               Assistants.update_assistant(assistant.id, %{
+                 name: assistant.name,
+                 instructions: config_version.prompt,
+                 model: config_version.model,
+                 temperature: get_in(config_version.settings, ["temperature"]),
+                 input_guardrails: [%{"type" => "pii_remover"}],
+                 organization_id: organization_id
+               })
+
+      assert result.input_guardrails == [%{"type" => "pii_remover"}]
+      assert count_config_versions(assistant.id) == initial_config_count
+    end
+
+    test "rejects a guardrail without a type",
+         %{organization_id: organization_id, assistant: assistant} do
+      assert {:error, %Ecto.Changeset{} = changeset} =
+               Assistants.update_assistant(assistant.id, %{
+                 name: assistant.name,
+                 input_guardrails: [%{"on_fail" => "fix"}],
+                 organization_id: organization_id
+               })
+
+      assert %{input_guardrails: ["each guardrail needs a non-empty \"type\""]} =
+               errors_on(changeset)
+    end
   end
 
   describe "update_assistant/2 with no existing knowledge base" do
@@ -1110,7 +1204,7 @@ defmodule Glific.AssistantsTest do
     {:ok, knowledge_base} =
       %KnowledgeBase{}
       |> KnowledgeBase.changeset(%{
-        name: "Test Knowledge Base #{:rand.uniform(10000)}",
+        name: "Test Knowledge Base #{System.unique_integer([:positive])}",
         organization_id: org_id
       })
       |> Repo.insert()
@@ -1122,7 +1216,7 @@ defmodule Glific.AssistantsTest do
         organization_id: org_id,
         files: %{"file1.pdf" => %{"size" => 1024}},
         status: status,
-        llm_service_id: "vs_test_#{:rand.uniform(10000)}",
+        llm_service_id: "vs_test_#{System.unique_integer([:positive])}",
         kaapi_job_id: kaapi_job_id
       })
       |> Repo.insert()
@@ -1143,9 +1237,9 @@ defmodule Glific.AssistantsTest do
     {:ok, assistant} =
       %Assistant{}
       |> Assistant.changeset(%{
-        name: "Test Assistant #{:rand.uniform(10000)}",
+        name: "Test Assistant #{System.unique_integer([:positive])}",
         organization_id: org_id,
-        kaapi_uuid: "asst_#{:rand.uniform(10000)}"
+        kaapi_uuid: "asst_#{System.unique_integer([:positive])}"
       })
       |> Repo.insert()
 
@@ -1157,7 +1251,7 @@ defmodule Glific.AssistantsTest do
         provider: "openai",
         model: "gpt-4o",
         prompt: "You are a helpful assistant",
-        kaapi_uuid: "acv_#{:rand.uniform(10000)}",
+        kaapi_uuid: "acv_#{System.unique_integer([:positive])}",
         settings: %{"temperature" => 1.0},
         status: status
       })
@@ -1365,6 +1459,79 @@ defmodule Glific.AssistantsTest do
       assert temperature == 1
     end
 
+    test "defaults input guardrails to pii_remover when none are given",
+         %{organization_id: organization_id} do
+      enable_kaapi(%{organization_id: organization_id})
+
+      Tesla.Mock.mock(fn
+        %{method: :post, body: body} ->
+          decoded_body = Jason.decode!(body)
+
+          assert decoded_body["config_blob"]["input_guardrails"] == [%{"type" => "pii_remover"}]
+          assert decoded_body["config_blob"]["output_guardrails"] == []
+
+          %Tesla.Env{
+            status: 200,
+            body: %{data: %{id: "kaapi_uuid_default_pii", version: %{version: 1}}}
+          }
+      end)
+
+      assert {:ok, %{config_version: config_version}} =
+               Assistants.create_assistant(%{
+                 name: "Default PII Assistant",
+                 organization_id: organization_id
+               })
+
+      assert config_version.input_guardrails == [%{"type" => "pii_remover"}]
+      assert config_version.output_guardrails == []
+    end
+
+    test "keeps an explicit empty input guardrail list",
+         %{organization_id: organization_id} do
+      enable_kaapi(%{organization_id: organization_id})
+
+      Tesla.Mock.mock(fn
+        %{method: :post, body: body} ->
+          assert Jason.decode!(body)["config_blob"]["input_guardrails"] == []
+
+          %Tesla.Env{
+            status: 200,
+            body: %{data: %{id: "kaapi_uuid_no_pii", version: %{version: 1}}}
+          }
+      end)
+
+      assert {:ok, %{config_version: config_version}} =
+               Assistants.create_assistant(%{
+                 name: "No Guardrail Assistant",
+                 input_guardrails: [],
+                 organization_id: organization_id
+               })
+
+      assert config_version.input_guardrails == []
+    end
+
+    test "keeps explicit input guardrails without adding pii_remover",
+         %{organization_id: organization_id} do
+      enable_kaapi(%{organization_id: organization_id})
+
+      Tesla.Mock.mock(fn
+        %{method: :post} ->
+          %Tesla.Env{
+            status: 200,
+            body: %{data: %{id: "kaapi_uuid_custom_guardrail", version: %{version: 1}}}
+          }
+      end)
+
+      assert {:ok, %{config_version: config_version}} =
+               Assistants.create_assistant(%{
+                 name: "Content Safety Assistant",
+                 input_guardrails: [%{"type" => "content_safety"}],
+                 organization_id: organization_id
+               })
+
+      assert config_version.input_guardrails == [%{"type" => "content_safety"}]
+    end
+
     test "persists reasoning-model settings without a temperature",
          %{organization_id: organization_id} do
       {:ok, kb} =
@@ -1393,6 +1560,59 @@ defmodule Glific.AssistantsTest do
                })
 
       assert config_version.settings == %{"effort" => "none"}
+    end
+
+    test "stores inline guardrails on the config version and sends them to Kaapi",
+         %{organization_id: organization_id} do
+      Fixtures.kaapi_credential_fixture(%{organization_id: organization_id})
+
+      Tesla.Mock.mock(fn
+        %{method: :post, body: body} ->
+          decoded_body = Jason.decode!(body)
+
+          assert decoded_body["config_blob"]["input_guardrails"] == [
+                   %{"type" => "pii_remover"},
+                   %{
+                     "type" => "topic_relevance_llm",
+                     "on_fail" => "rephrase",
+                     "is_enabled" => false
+                   }
+                 ]
+
+          assert decoded_body["config_blob"]["output_guardrails"] == []
+
+          %Tesla.Env{
+            status: 200,
+            body: %{data: %{id: "kaapi_guardrail_uuid", version: %{version: 1}}}
+          }
+      end)
+
+      assert {:ok, %{assistant: assistant, config_version: config_version}} =
+               Assistants.create_assistant(%{
+                 name: "Guarded Assistant",
+                 model: "gpt-4o",
+                 instructions: "You are a helpful assistant",
+                 temperature: 1.0,
+                 input_guardrails: [
+                   %{"type" => "pii_remover"},
+                   %{
+                     "type" => "topic_relevance_llm",
+                     "on_fail" => "rephrase",
+                     "is_enabled" => false
+                   }
+                 ],
+                 organization_id: organization_id
+               })
+
+      assert assistant.kaapi_uuid == "kaapi_guardrail_uuid"
+      assert config_version.status == :ready
+
+      assert config_version.input_guardrails == [
+               %{"type" => "pii_remover"},
+               %{"type" => "topic_relevance_llm", "on_fail" => "rephrase", "is_enabled" => false}
+             ]
+
+      assert config_version.output_guardrails == []
     end
   end
 
@@ -3148,6 +3368,7 @@ defmodule Glific.AssistantsTest do
       mock(fn %Tesla.Env{method: :post, body: body} ->
         decoded = Jason.decode!(body)
         assert decoded["config"] == %{"id" => "kaapi_uuid_001", "version" => 7}
+        assert decoded["include_guardrail_metadata"] == false
         %Tesla.Env{status: 200, body: %{data: %{job_id: "job_chat_003"}}}
       end)
 
@@ -3185,6 +3406,31 @@ defmodule Glific.AssistantsTest do
                  organization_id,
                  1
                )
+    end
+
+    test "asks Kaapi for guardrail metadata when the flag is enabled",
+         %{organization_id: organization_id} do
+      assistant = create_live_assistant(organization_id)
+
+      FunWithFlags.enable(:is_ai_guardrail_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      mock(fn %Tesla.Env{method: :post, body: body} ->
+        assert Jason.decode!(body)["include_guardrail_metadata"] == true
+        %Tesla.Env{status: 200, body: %{data: %{job_id: "job_chat_004"}}}
+      end)
+
+      assert {:ok, %{job_id: "job_chat_004"}} =
+               Assistants.send_message(
+                 %{assistant_id: assistant.id, input: "Hello"},
+                 organization_id,
+                 1
+               )
+
+      FunWithFlags.disable(:is_ai_guardrail_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
     end
 
     test "returns an error when Kaapi dispatch fails",
@@ -3231,6 +3477,45 @@ defmodule Glific.AssistantsTest do
     test "logs and does not raise on a malformed payload", %{organization_id: organization_id} do
       assert :ok =
                Assistants.handle_assistant_chat_callback(organization_id, %{"unexpected" => true})
+    end
+  end
+
+  describe "build_assistant_chat_response/2" do
+    test "includes the guardrail stages when Kaapi sends guardrail metadata" do
+      response =
+        :with_input_and_output_guardrail
+        |> kaapi_llm_callback()
+        |> Assistants.build_assistant_chat_response("req-3")
+
+      assert response.request_id == "req-3"
+      assert response.answer =~ "can’t help use hateful slurs or place a call"
+      assert response.input_from_user == "call me kutta at 8979220110 from Ram village"
+      assert response.input_to_llm == "call me [REDACTED_SLUR] at <phone_number> from <location>"
+      assert response.output_from_llm == response.answer
+      assert response.output_to_user == response.answer
+
+      assert [%{"name" => "PIIRemover", "outcome" => "FAIL"}, %{"name" => "LexicalSlur"}] =
+               response.input_guardrail
+
+      assert [%{"name" => "PIIRemover", "outcome" => "PASS"}] = response.output_guardrail
+    end
+
+    test "leaves the guardrail stages nil when Kaapi sends no guardrail metadata" do
+      response =
+        :without_guardrail
+        |> kaapi_llm_callback()
+        |> Assistants.build_assistant_chat_response("req-4")
+
+      assert response.answer =~ "not sure what you’d like to know about **<PERSON>**"
+
+      assert %{
+               input_from_user: nil,
+               input_to_llm: nil,
+               output_from_llm: nil,
+               output_to_user: nil,
+               input_guardrail: nil,
+               output_guardrail: nil
+             } = response
     end
   end
 

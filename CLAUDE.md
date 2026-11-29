@@ -34,7 +34,7 @@ implementations: `Glific.Tags` / `Glific.Tags.Tag`, `GlificWeb.Resolvers.Tags`,
 ```
 glific/
 ├── .claude/             # Claude Code config (settings, skills, agents)
-├── api.docs/            # Bruno API collections
+├── api.docs/            # Bruno API collection (OpenCollection YAML) — see its README.md
 ├── assets/              # Frontend assets + assets/gql/ GraphQL operation files
 ├── config/              # Environment configs (dev, test, prod, runtime)
 ├── lib/
@@ -100,7 +100,7 @@ paths. **Oban workers and resolver by-id lookups have extra rules** — see
 
 - **Location**: `lib/glific/scripts/` — IEx console helpers, not web-facing or Oban workers
 - **Pattern**: self-contained module with `@moduledoc` showing the exact IEx invocation
-- **Naming**: `Glific.Scripts.<Domain>` (e.g., `Glific.Scripts.Evals`)
+- **Naming**: `Glific.Scripts.<Domain>` (e.g., `Glific.Scripts.BackfillWAGroupPrimary`)
 - Always call `Repo.put_organization_id/1` at the top of any function that touches org-scoped data
 
 ## Claude Code Project Configuration

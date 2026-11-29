@@ -865,22 +865,23 @@ defmodule Glific.Messages do
     if has_no_errors, do: do_create_message_media(changeset, attrs), else: {:error, changeset}
   end
 
-  # Dedup media by (url, caption, organization_id). Caption stays in the app
-  # lookup so that personalized captions on a shared media URL keep distinct
-  # rows — the caption sent to the contact is read from the media row
-  # (message.media.caption), so collapsing distinct captions would deliver the
-  # wrong one. Caption is only kept OUT of the btree index: indexing the full
-  # caption overflowed the 2704-byte row limit and crashed inbound media
-  # inserts on long captions (glific#5319).
+  # Dedup media by (url, caption, organization_id). Caption stays in the lookup
+  # so that personalized captions on a shared media URL keep distinct rows — the
+  # caption sent to the contact is read from the media row (message.media.caption),
+  # so collapsing distinct captions would deliver the wrong one. The index holds
+  # md5(caption) rather than the caption, since a full-caption btree key overflows
+  # the 2704-byte row limit on long captions (glific#5319).
   @spec do_create_message_media(Ecto.Changeset.t(), map()) ::
           {:ok, MessageMedia.t()} | {:error, Ecto.Changeset.t()}
   defp do_create_message_media(changeset, attrs) do
-    caption = Map.get(attrs, :caption, nil)
+    # read the cast value: cast stores a blank caption as nil, so matching on the raw
+    # "" never finds the stored row and every caption-less send inserts a new one
+    caption = Ecto.Changeset.get_field(changeset, :caption)
 
     message_media =
       MessageMedia
       |> where([mm], mm.url == ^attrs.url)
-      |> add_caption(caption)
+      |> where_caption(caption)
       |> where([mm], mm.organization_id == ^attrs.organization_id)
       |> limit(1)
       |> Repo.one()
@@ -891,9 +892,17 @@ defmodule Glific.Messages do
     end
   end
 
-  @spec add_caption(Ecto.Queryable.t(), String.t() | nil) :: Ecto.Queryable.t()
-  defp add_caption(query, nil), do: query
-  defp add_caption(query, caption), do: where(query, [mm], mm.caption == ^caption)
+  @spec where_caption(Ecto.Queryable.t(), String.t() | nil) :: Ecto.Queryable.t()
+  defp where_caption(query, nil),
+    do: where(query, [mm], is_nil(fragment("md5(?)", mm.caption)))
+
+  defp where_caption(query, caption) do
+    where(
+      query,
+      [mm],
+      fragment("md5(?)", mm.caption) == fragment("md5(?)", ^caption) and mm.caption == ^caption
+    )
+  end
 
   @doc """
   Updates a message media.
@@ -1194,15 +1203,18 @@ defmodule Glific.Messages do
   end
 
   @doc """
-  Delete all messages of a contact
+  Delete a contact's messages on the given channel
   """
-  @spec clear_messages(Contact.t()) :: :ok
-  def clear_messages(%Contact{} = contact) do
-    # get and delete all messages media
-    messages_media_ids =
+  @spec clear_messages(Contact.t(), atom()) :: :ok
+  def clear_messages(%Contact{} = contact, channel) do
+    messages =
       Message
       |> where([m], m.contact_id == ^contact.id)
       |> where([m], m.organization_id == ^contact.organization_id)
+      |> where([m], m.channel == ^channel)
+
+    messages_media_ids =
+      messages
       |> select([m], m.media_id)
       |> Repo.all()
 
@@ -1210,30 +1222,22 @@ defmodule Glific.Messages do
     |> where([m], m.id in ^messages_media_ids)
     |> Repo.delete_all(timeout: 900_000)
 
-    Message
-    |> where([m], m.contact_id == ^contact.id)
-    |> where([m], m.organization_id == ^contact.organization_id)
-    |> Repo.delete_all()
+    Repo.delete_all(messages)
 
-    reset_contact_fields(contact)
+    reset_contact_fields(contact, channel)
 
-    FlowContext.mark_flows_complete(contact.id, false, source: "clear_messages")
+    FlowContext.mark_flows_complete(contact.id, false, channel, source: "clear_messages")
 
     Communications.publish_data(contact, :cleared_messages, contact.organization_id)
 
     :ok
   end
 
-  @spec reset_contact_fields(Contact.t()) :: nil
-  defp reset_contact_fields(contact) do
-    simulator = Contacts.simulator_contact?(contact.phone)
+  @spec reset_contact_fields(Contact.t(), atom()) :: nil
+  defp reset_contact_fields(contact, channel) do
+    simulator = channel == :whatsapp && Contacts.simulator_contact?(contact.phone)
 
-    values = %{
-      last_message_number: 0,
-      is_org_read: true,
-      is_org_replied: true,
-      is_contact_replied: true
-    }
+    values = conversation_reset_values(contact)
 
     values =
       if simulator,
@@ -1254,6 +1258,27 @@ defmodule Glific.Messages do
       do: {:ok, _last_message} = send_default_message(contact)
 
     nil
+  end
+
+  # The message counter and the read/replied flags are shared by both channels: conversations
+  # window on the counter, and the inbox filters on the flags. While the other channel still has
+  # messages, resetting them would hide those messages or mark them read.
+  @spec conversation_reset_values(Contact.t()) :: map()
+  defp conversation_reset_values(contact) do
+    remaining? =
+      Message
+      |> where([m], m.contact_id == ^contact.id)
+      |> where([m], m.organization_id == ^contact.organization_id)
+      |> Repo.exists?()
+
+    if remaining?,
+      do: %{},
+      else: %{
+        last_message_number: 0,
+        is_org_read: true,
+        is_org_replied: true,
+        is_contact_replied: true
+      }
   end
 
   @spec send_default_message(Contact.t(), String.t()) ::

@@ -14,6 +14,8 @@ defmodule Glific.Assistants do
   alias Glific.Assistants.AssistantConfigVersion
   alias Glific.Assistants.KnowledgeBase
   alias Glific.Assistants.KnowledgeBaseVersion
+  alias Glific.Flags
+  alias Glific.LlmCalls
   alias Glific.Metrics
   alias Glific.Notifications
   alias Glific.Partners
@@ -30,6 +32,7 @@ defmodule Glific.Assistants do
   end
 
   @timeout_hours 1
+  @default_input_guardrails [%{"type" => "pii_remover"}]
 
   # https://platform.openai.com/docs/assistants/tools/file-search#supported-files
   @assistant_supported_file_extensions [
@@ -96,6 +99,8 @@ defmodule Glific.Assistants do
            model: version.model,
            prompt: version.prompt,
            settings: version.settings,
+           input_guardrails: version.input_guardrails,
+           output_guardrails: version.output_guardrails,
            status: version.status,
            is_live: version.id == assistant.active_config_version_id,
            description: version.description,
@@ -210,6 +215,8 @@ defmodule Glific.Assistants do
       model: version.model,
       provider: version.provider,
       settings: version.settings,
+      input_guardrails: version.input_guardrails,
+      output_guardrails: version.output_guardrails,
       status: version.status,
       kaapi_version_number: version.kaapi_version_number,
       bump_type: :major
@@ -332,6 +339,8 @@ defmodule Glific.Assistants do
       temperature: get_in(active_config_version.settings || %{}, ["temperature"]),
       effort: get_in(active_config_version.settings || %{}, ["effort"]),
       settings: active_config_version.settings,
+      input_guardrails: active_config_version.input_guardrails,
+      output_guardrails: active_config_version.output_guardrails,
       model: active_config_version.model,
       instructions: active_config_version.prompt,
       status: to_string(active_config_version.status),
@@ -483,6 +492,8 @@ defmodule Glific.Assistants do
   """
   @spec create_assistant(map()) :: {:ok, map()} | {:error, any()}
   def create_assistant(user_params) do
+    user_params = put_default_input_guardrails(user_params)
+
     with {:ok, knowledge_base_version} <-
            resolve_optional_knowledge_base(user_params),
          {:ok, kaapi_config} <- build_kaapi_config(user_params, knowledge_base_version),
@@ -501,6 +512,14 @@ defmodule Glific.Assistants do
       end
     end
   end
+
+  @spec put_default_input_guardrails(map()) :: map()
+  defp put_default_input_guardrails(%{input_guardrails: guardrails} = user_params)
+       when is_list(guardrails),
+       do: user_params
+
+  defp put_default_input_guardrails(user_params),
+    do: Map.put(user_params, :input_guardrails, @default_input_guardrails)
 
   @spec create_config_without_knowledge_base(Assistant.t(), AssistantConfigVersion.t(), map()) ::
           {:ok, map()} | {:error, String.t()}
@@ -731,14 +750,30 @@ defmodule Glific.Assistants do
       user_params[:instructions] == active_config.prompt and
       user_params[:model] == active_config.model and
       build_settings(user_params) == (active_config.settings || %{}) and
+      guardrails_unchanged?(user_params, active_config) and
       kb_unchanged
   end
+
+  @spec guardrails_unchanged?(map(), AssistantConfigVersion.t()) :: boolean()
+  defp guardrails_unchanged?(user_params, active_config),
+    do:
+      {user_params[:input_guardrails] || [], user_params[:output_guardrails] || []} ==
+        {active_config.input_guardrails, active_config.output_guardrails}
 
   @spec name_only_change?(map()) :: boolean()
   defp name_only_change?(user_params) do
     not is_nil(user_params[:name]) and
       not Enum.any?(
-        [:instructions, :model, :temperature, :effort, :settings, :knowledge_base_version_id],
+        [
+          :instructions,
+          :model,
+          :temperature,
+          :effort,
+          :settings,
+          :input_guardrails,
+          :output_guardrails,
+          :knowledge_base_version_id
+        ],
         &Map.has_key?(user_params, &1)
       )
   end
@@ -841,6 +876,8 @@ defmodule Glific.Assistants do
 
     config = %{
       settings: build_settings(user_params),
+      input_guardrails: user_params[:input_guardrails] || [],
+      output_guardrails: user_params[:output_guardrails] || [],
       model: user_params[:model] || Kaapi.default_model(),
       organization_id: user_params[:organization_id],
       name: generate_assistant_name(user_params[:name]),
@@ -955,6 +992,8 @@ defmodule Glific.Assistants do
       model: kaapi_config.model,
       provider: "openai",
       settings: kaapi_config.settings,
+      input_guardrails: kaapi_config.input_guardrails,
+      output_guardrails: kaapi_config.output_guardrails,
       status: :in_progress,
       organization_id: kaapi_config.organization_id
     })
@@ -976,6 +1015,8 @@ defmodule Glific.Assistants do
       model: kaapi_config.model,
       provider: "openai",
       settings: kaapi_config.settings,
+      input_guardrails: kaapi_config.input_guardrails,
+      output_guardrails: kaapi_config.output_guardrails,
       status: status,
       organization_id: kaapi_config.organization_id
     })
@@ -1296,7 +1337,9 @@ defmodule Glific.Assistants do
       query: %{input: input, conversation: build_conversation(conversation_id)},
       config: %{id: kaapi_uuid, version: kaapi_version_number},
       callback_url: build_assistant_chat_callback_url(organization_id),
-      request_metadata: %{request_id: request_id, user_id: user_id}
+      request_metadata: %{request_id: request_id, user_id: user_id},
+      include_guardrail_metadata:
+        Flags.get_flag_enabled(:is_ai_guardrail_enabled, Partners.organization(organization_id))
     }
   end
 
@@ -1340,12 +1383,14 @@ defmodule Glific.Assistants do
 
   @spec build_assistant_chat_response(map(), String.t()) :: map()
   defp build_assistant_chat_response(%{"success" => true} = params, request_id) do
-    %{
+    params
+    |> LlmCalls.guardrail_metadata()
+    |> Map.merge(%{
       request_id: request_id,
       conversation_id: get_in(params, ["data", "response", "conversation_id"]),
       answer: get_in(params, ["data", "response", "output", "content", "value"]),
       errors: []
-    }
+    })
   end
 
   defp build_assistant_chat_response(params, request_id) do
@@ -1465,6 +1510,8 @@ defmodule Glific.Assistants do
       prompt: config_version.prompt,
       description: config_version.description || "Assistant configuration",
       settings: config_version.settings || %{},
+      input_guardrails: config_version.input_guardrails,
+      output_guardrails: config_version.output_guardrails,
       knowledge_base_ids: [knowledge_base_version.llm_service_id],
       organization_id: assistant.organization_id
     }
@@ -1597,14 +1644,16 @@ defmodule Glific.Assistants do
   end
 
   @spec build_collection_params(KnowledgeBaseVersion.t(), map()) :: map()
-  defp build_collection_params(%KnowledgeBaseVersion{files: files}, params) do
+  defp build_collection_params(%KnowledgeBaseVersion{id: id, files: files}, params) do
     organization = Partners.organization(params[:organization_id])
 
     callback_url =
       Glific.api_callback_base(organization.shortcode) <>
         "/kaapi/knowledge_base_version"
 
+    # Kaapi dedupes on name, so a retried request returns the running job instead of a new collection
     %{
+      name: "kbv_#{id}",
       documents: Map.keys(files),
       callback_url: callback_url
     }

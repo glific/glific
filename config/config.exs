@@ -14,7 +14,7 @@ config :glific,
 # Configures Elixir's Logger
 config :logger, :default_formatter,
   format: "$time [$level] $metadata$message\n",
-  metadata: [:request_id, :remote_ip, :user_id, :org_id, :params]
+  metadata: [:request_id, :remote_ip, :user_agent, :user_id, :org_id, :params]
 
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
@@ -88,10 +88,10 @@ oban_queues = [
       partition: [args: :organization_id]
     ]
   ],
-  gupshup_high_tps: 10,
+  gupshup_high_tps: 20,
   clone_assistant: 5,
   gupshup_inbound: [
-    local_limit: 30,
+    local_limit: 40,
     global_limit: [
       allowed: 10,
       burst: false,
@@ -107,7 +107,6 @@ oban_crontab = [
   {"*/2 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :bigquery}},
   {"*/1 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :triggers_and_broadcast}},
   {"*/1 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :check_user_job_status}},
-  {"*/1 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :poll_ai_evaluations}},
   {"0 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :stats}},
   {"1 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :hourly_tasks}},
   {"2 * * * *", Glific.Jobs.MinuteWorker, args: %{job: :delete_tasks}},
@@ -118,6 +117,8 @@ oban_crontab = [
   # 21:00 Sat UTC is  02:30 SAT IST, running the msg purging a day before other DB purges
   # to test this in isolation
   {"0 21 * * FRI", Glific.Jobs.MinuteWorker, args: %{job: :weekly_message_purge}},
+  # 21:30 Fri UTC is 03:00 Sat IST, a day ahead of the versions VACUUM in :weekly_tasks
+  {"30 21 * * FRI", Glific.Jobs.MinuteWorker, args: %{job: :weekly_version_purge}},
   # 21:00 Sat UTC is  02:30 Sun IST and hence low traffic
   {"0 21 * * SAT", Glific.Jobs.MinuteWorker, args: %{job: :weekly_tasks}},
   # We are sending report of previous week(MON to SUN)
@@ -146,6 +147,11 @@ config :glific, Oban,
   queues: oban_queues,
   plugins: oban_plugins,
   shutdown_grace_period: :timer.seconds(60)
+
+# Smart engine fetches only local_limit * multiplier partition keys per refresh; orgs beyond that
+# wait a full cache cycle, so the multiplier must cover every org with queued jobs.
+# An org whose jobs become available after a refresh waits up to keys_cache_ttl to be fetched.
+config :oban_pro, Oban.Pro.Partition, keys_limit_multiplier: 7, keys_cache_ttl: 1_000
 
 # Adding ssl_options to fix #3037. However I dont understand this or the implications
 # We will revisit it once we build a better understanding
@@ -263,6 +269,12 @@ config :glific, Glific.AI.Agent,
   max_run_steps: 12,
   max_run_cost_usd: "0.50",
   max_run_duration_ms: 120_000
+
+# The documentation search. These must match what `mix glific.docs.index` last
+# wrote, or the stored vectors rank at random.
+config :glific, Glific.Docs,
+  embedding_model: "openai:text-embedding-3-small",
+  embedding_dimensions: 256
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.

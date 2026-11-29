@@ -41,7 +41,7 @@ jobs:
       # The checked-out repo IS the backend (glific). It is used directly as
       # the backend under test; the frontend is cloned into ./glific-frontend.
       - name: Checkout backend
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -70,7 +70,7 @@ jobs:
           node-version: "22.21.1"
 
       - name: Setup elixir
-        uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
@@ -96,51 +96,9 @@ jobs:
           sudo sysctl -p
           cat /proc/sys/fs/inotify/max_user_watches
           yarn setup
-
-      - name: Download ngrok
-        run: |
-          wget -q -O ngrok.tgz https://bin.ngrok.com/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz
-          tar -xzvf ngrok.tgz
-          chmod +x ngrok
-          sudo mv ngrok /usr/local/bin/
-
-      - name: Start ngrok tunnel
-        run: |
-          ngrok config add-authtoken "${{ secrets.NGROK_AUTHTOKEN }}"
-          nohup ngrok http 4000 --pooling-enabled --host-header=glific.test:4000 --log=stdout > ngrok.log 2>&1 &
-          # Wait for ngrok to initialize and fetch tunnel URL
-          sleep 5
-          tail ngrok.log
-
-      - name: Set GLIFIC_API_HOST_OVERRIDE env
-        run: |
-          # Get public URL from ngrok API
-          NGROK_API_URL="http://127.0.0.1:4040/api/tunnels"
-          count=0
-          until curl -s "${NGROK_API_URL}" | grep -q '"public_url"' || [ $count -eq 10 ]; do
-            echo "ngrok public_url not ready"
-            sleep 2
-            count=$((count+1))
-          done
-          API_URL=$(curl -s ${NGROK_API_URL} | jq -r '.tunnels[] | select(.proto=="https") | .public_url')
-          # Fall back to http if https not available
-          if [ -z "$API_URL" ]; then
-            API_URL=$(curl -s ${NGROK_API_URL} | jq -r '.tunnels[] | select(.proto=="http") | .public_url')
-          fi
-
-          if [ -z "$API_URL" ]; then
-            echo "ERROR: Failed to resolve ngrok API_URL from ${NGROK_API_URL}" >&2
-            exit 1
-          fi
-
-          if ! printf '%s' "$API_URL" | grep -Eq '^https?://[^[:space:]]+$'; then
-            echo "ERROR: Resolved API_URL is not a valid URL: ${API_URL}" >&2
-            exit 1
-          fi
-
-          if [ -n "$API_URL" ]; then
-            echo "GLIFIC_API_HOST_OVERRIDE=${API_URL}" >> $GITHUB_ENV
-          fi
+          # vite-plugin-mkcert otherwise downloads mkcert from the GitHub API on every
+          # dev-server start; when that call is rate-limited the server never comes up.
+          sudo apt-get install -y mkcert
 
       - name: Cache Elixir deps and build
         uses: actions/cache@v4
@@ -174,7 +132,7 @@ jobs:
       - name: Run glific frontend
         run: |
           cd glific-frontend
-          yarn dev &
+          yarn dev > ../frontend-server.log 2>&1 &
 
       - name: Run glific backend
         run: |
@@ -187,24 +145,32 @@ jobs:
           resource: https-get://glific.test:4001
           timeout: 180000
 
+      - name: Wait for frontend to be ready
+        uses: iFaxity/wait-on-action@a7d13170ec542bdca4ef8ac4b15e9c6aa00a6866 # v1.2.1
+        with:
+          resource: https-get://glific.test:3000
+          timeout: 180000
+
+      # No public tunnel here: Kaapi callback specs (AssistantEndToEnd) run in glific-frontend's
+      # label-gated e2e-tests-slow.yml, so this run excludes them.
       - name: Cypress run (shard ${{ matrix.shard }}/3)
         run: |
           cd glific-frontend
           yarn run cypress run \
-            --config '{"excludeSpecPattern":["cypress/e2e/filesearch/Filesearch.spec.ts","cypress/e2e/smoke.spec.ts"]}' \
+            --config '{"excludeSpecPattern":["cypress/e2e/aiAssistant/AssistantEndToEnd.spec.ts","cypress/e2e/smoke.spec.ts"]}' \
             --record \
             --key ${{ secrets.CYPRESS_DASHBOARD_KEY }}
         env:
           SPLIT: 3
           SPLIT_INDEX: ${{ matrix.shard }}
 
-      - name: Upload Phoenix server & ngrok logs (shard ${{ matrix.shard }})
+      - name: Upload Phoenix server & frontend logs (shard ${{ matrix.shard }})
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: phoenix-server-log-shard-${{ matrix.shard }}
           path: |
             phoenix-server.log
-            ngrok.log
+            frontend-server.log
           if-no-files-found: warn
           retention-days: 7

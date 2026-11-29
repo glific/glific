@@ -11,41 +11,12 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
     AIEvaluations.AIEvaluation,
     AIEvaluations.GoldenQA,
     Assistants.AssistantConfigVersion,
-    Flags,
+    CSV.Encoding,
     Metrics,
     Partners,
     Repo,
     ThirdParty.Kaapi
   }
-
-  @doc """
-  Request access to the AI Evaluations feature for the current user's organization.
-  Idempotent: repeated calls return success regardless of existing request state.
-  """
-  @spec request_ai_evaluation_access(map(), map(), map()) ::
-          {:ok, %{status: String.t()}} | {:error, Ecto.Changeset.t()}
-  def request_ai_evaluation_access(_, _, %{context: %{current_user: user}}) do
-    case AIEvaluations.request_eval_access(user.organization_id) do
-      {:ok, _request} ->
-        {:ok, %{status: "requested"}}
-
-      {:error, changeset} ->
-        {:error, changeset}
-    end
-  end
-
-  @doc """
-  Returns the organization's eval access request status, or nil if no request has been made.
-  Used by the frontend to disable the "Request Access" button when a request already exists.
-  """
-  @spec get_org_eval_access_request(map(), map(), map()) ::
-          {:ok, %{status: String.t()} | nil}
-  def get_org_eval_access_request(_, _, %{context: %{current_user: user}}) do
-    case AIEvaluations.get_eval_access_request(user.organization_id) do
-      {:ok, request} -> {:ok, %{status: request.status}}
-      {:error, _} -> {:ok, nil}
-    end
-  end
 
   @doc """
   List active Kaapi models available to the organization.
@@ -118,6 +89,7 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
     with :ok <- validate_golden_qa_name(name),
          :ok <- validate_duplication_factor(factor),
          :ok <- validate_golden_qa_file_size(file, user),
+         :ok <- normalize_csv_encoding(file),
          {:ok, row_count} <- validate_csv_structure(file),
          :ok <- validate_golden_qa_question_limit(row_count),
          {:ok, kaapi_dataset} <- upload_dataset(dataset, user.organization_id) do
@@ -152,15 +124,8 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
   end
 
   @spec upload_dataset(map(), non_neg_integer()) :: {:ok, map()} | {:error, any()}
-  defp upload_dataset(dataset, organization_id) do
-    organization = Partners.organization(organization_id)
-
-    if Flags.get_flag_enabled(:is_ai_evaluation_enabled, organization) do
-      Kaapi.upload_evaluation_dataset_v2(dataset, organization.id)
-    else
-      Kaapi.upload_evaluation_dataset(dataset, organization.id)
-    end
-  end
+  defp upload_dataset(dataset, organization_id),
+    do: Kaapi.upload_evaluation_dataset_v2(dataset, organization_id)
 
   @spec create_golden_qa_record(
           map(),
@@ -221,6 +186,20 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
   end
 
   @golden_qa_csv_escape_max_lines 1000
+
+  # Kaapi is handed these bytes straight off disk, so the BOM has to go from the
+  # file itself and not just from the stream we validate.
+  @spec normalize_csv_encoding(struct()) :: :ok | {:error, String.t()}
+  defp normalize_csv_encoding(%{path: path}) do
+    with {:ok, contents} <- File.read(path),
+         :ok <- Encoding.validate(contents),
+         :ok <- File.write(path, String.replace_prefix(contents, "\uFEFF", "")) do
+      :ok
+    else
+      {:error, posix} when is_atom(posix) -> {:error, "Unable to parse the uploaded CSV file"}
+      error -> error
+    end
+  end
 
   @spec validate_csv_structure(struct()) :: {:ok, non_neg_integer()} | {:error, String.t()}
   defp validate_csv_structure(%{path: path}) do
@@ -500,17 +479,12 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
           {:ok, map()} | {:error, any()}
   defp run_kaapi_evaluation(kaapi_input, duplication_factor, organization_id) do
     organization = Partners.organization(organization_id)
+    callback_url = Glific.api_callback_base(organization.shortcode) <> "/kaapi/evaluation_run"
 
-    if Flags.get_flag_enabled(:is_ai_evaluation_enabled, organization) do
-      callback_url = Glific.api_callback_base(organization.shortcode) <> "/kaapi/evaluation_run"
-
-      kaapi_input
-      |> Map.put(:callback_url, callback_url)
-      |> Map.put(:duplication_factor, duplication_factor)
-      |> Kaapi.create_evaluation_v2(organization_id)
-    else
-      Kaapi.create_evaluation(kaapi_input, organization_id)
-    end
+    kaapi_input
+    |> Map.put(:callback_url, callback_url)
+    |> Map.put(:duplication_factor, duplication_factor)
+    |> Kaapi.create_evaluation_v2(organization_id)
   end
 
   @spec parse_ai_evaluation_status(String.t()) :: {:ok, atom()} | {:error, String.t()}
