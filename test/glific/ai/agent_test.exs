@@ -149,6 +149,65 @@ defmodule Glific.AI.AgentTest do
     assert steps == Enum.uniq(steps)
   end
 
+  test "an empty completion is a failure, not a blank answer", %{user: user} do
+    FakeProvider.script([FakeProvider.answer("")])
+
+    {_conversation, request} = ask("why did my flow stop?", user)
+
+    assert {:error, reason} = Agent.run(request, user, skill: "knowledge")
+    assert reason =~ "could not put together an answer"
+
+    request = Repo.reload!(request)
+    assert request.status == :failed
+  end
+
+  test "a completion that is only an empty object is also a failure", %{user: user} do
+    FakeProvider.script([FakeProvider.answer("{}")])
+
+    {_conversation, request} = ask("pull all flows", user)
+
+    assert {:error, _reason} = Agent.run(request, user, skill: "knowledge")
+    assert Repo.reload!(request).status == :failed
+  end
+
+  test "the pages a search returned are linked under the answer", %{user: user} do
+    Glific.Docs.warm()
+
+    FakeProvider.script([
+      FakeProvider.tool_use("search_documentation", %{"query" => "google sheet not syncing"}),
+      FakeProvider.answer("Check the sync status on the sheet.")
+    ])
+
+    {_conversation, request} = ask("why is my sheet not syncing?", user)
+
+    assert {:ok, answer, _meta} = Agent.run(request, user, skill: "knowledge")
+
+    assert answer =~ "Check the sync status on the sheet."
+    assert [_ | _] = links = Regex.scan(~r/📖 \[([^\]]+)\]\((https?:[^)]+)\)/, answer)
+
+    # Every link is a page the corpus records, not one the model composed.
+    for [_whole, title, url] <- links do
+      assert Glific.Docs.source(title) == url or
+               Enum.any?(Glific.Docs.entries(), &(&1.section.source_url == url))
+    end
+
+    stored =
+      Event
+      |> where([e], e.message_id == ^request.id and e.type == :assistant)
+      |> Repo.one()
+
+    assert stored.content == answer
+  end
+
+  test "an answer with no documentation search carries no links", %{user: user} do
+    FakeProvider.script([FakeProvider.answer("Glific questions are what I can help with.")])
+
+    {_conversation, request} = ask("what is the weather?", user)
+
+    assert {:ok, answer, _meta} = Agent.run(request, user, skill: "knowledge")
+    refute answer =~ "📖"
+  end
+
   test "cost and outcome are recorded on the request", %{user: user} do
     FakeProvider.script([FakeProvider.answer("a short answer")])
 

@@ -31,7 +31,8 @@ defmodule Glific.AI.Tools.Documentation do
         a question is both, which support questions usually are. Search with
         the words the person used; the index handles their phrasing.
 
-        Each section carries the page it came from, so an answer can link it.
+        Each section carries the title of the page it came from, so an answer
+        can say where it got something.
         """,
         parameters: [
           query: [
@@ -58,14 +59,22 @@ defmodule Glific.AI.Tools.Documentation do
   # Capped so one long section cannot crowd out the others.
   @max_body 2_000
 
+  # No URL, here or in the body. A model given one writes a neighbouring one
+  # when it has no page to hand — a real host and a path that resolves to
+  # nothing — and the reader cannot tell the two apart. Naming the page is
+  # something it can only get right or leave out.
   defp as_result(section) do
     %{
       title: Docs.title(section),
       section: section.heading_path,
-      body: truncate(section.body),
-      source: section.source_url
+      body: section.body |> without_source() |> truncate()
     }
   end
+
+  @source_line ~r/^\s*📖 Source:.*$\n?/mu
+
+  @spec without_source(String.t()) :: String.t()
+  defp without_source(body), do: body |> String.replace(@source_line, "") |> String.trim()
 
   defp truncate(body) when byte_size(body) <= @max_body, do: body
 

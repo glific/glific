@@ -20,6 +20,7 @@ defmodule Glific.AI.Agent do
     AI,
     AI.ChatMessage,
     AI.Event,
+    Docs,
     AI.Instrumentation,
     AI.Langfuse,
     AI.Message,
@@ -32,6 +33,14 @@ defmodule Glific.AI.Agent do
   }
 
   @zero_usage %{input_tokens: 0, output_tokens: 0, cost: 0}
+
+  @no_answer "The assistant could not put together an answer. Please try asking again."
+
+  @documentation_tool "search_documentation"
+
+  # Enough to show where an answer came from without turning it into a reading
+  # list; a search returns up to ten sections and several may share a page.
+  @most_cited_pages 3
 
   @typedoc "One `(message_id, step, type, content)` row of a conversation."
   @type row() :: {non_neg_integer(), pos_integer(), atom(), String.t() | nil}
@@ -48,6 +57,7 @@ defmodule Glific.AI.Agent do
           last_call: Provider.usage(),
           step: pos_integer(),
           steps: non_neg_integer(),
+          pages: [%{title: String.t(), url: String.t()}],
           answer_event_id: non_neg_integer() | nil
         }
 
@@ -193,12 +203,18 @@ defmodule Glific.AI.Agent do
           map()
         ) :: outcome()
   defp handle_reply(message, _user, _messages, %ChatMessage{tool_calls: []} = reply, run, _ctx) do
-    event =
-      run
-      |> turn_usage()
-      |> then(&append(message, :assistant, reply.content, &1, nil, run.step))
+    answer = cite(reply.content, run.pages)
 
-    {:ok, reply.content || "", %{run | answer_event_id: event.id}}
+    if blank?(answer) do
+      {:stopped, @no_answer, run}
+    else
+      event =
+        run
+        |> turn_usage()
+        |> then(&append(message, :assistant, answer, &1, nil, run.step))
+
+      {:ok, answer, %{run | answer_event_id: event.id}}
+    end
   end
 
   defp handle_reply(message, user, messages, reply, run, ctx) do
@@ -206,6 +222,26 @@ defmodule Glific.AI.Agent do
 
     loop(message, user, messages ++ [reply | results], run, ctx)
   end
+
+  @spec cite(String.t() | nil, [%{title: String.t(), url: String.t()}]) :: String.t() | nil
+  defp cite(nil, _pages), do: nil
+  defp cite(answer, []), do: answer
+
+  defp cite(answer, pages) do
+    links =
+      pages
+      |> Enum.take(@most_cited_pages)
+      |> Enum.map_join("\n", &"📖 [#{&1.title}](#{&1.url})")
+
+    String.trim_trailing(answer) <> "\n\n" <> links
+  end
+
+  # A turn that asks for no tool and says nothing has failed, however the
+  # provider framed it. Returning it as success hands the person a blank reply
+  # and records the run as succeeded, so nothing afterwards knows it went wrong.
+  @spec blank?(String.t() | nil) :: boolean()
+  defp blank?(nil), do: true
+  defp blank?(answer), do: String.trim(answer) in ["", "{}", "[]", "null"]
 
   @spec run_tools(Message.t(), User.t(), [ChatMessage.tool_call()], run(), [module()]) ::
           {[ChatMessage.t()], run()}
@@ -241,8 +277,38 @@ defmodule Glific.AI.Agent do
 
     steps = if skipped == [], do: run.steps + taken, else: limits()[:max_run_steps]
 
-    {results ++ Enum.map(skipped, &out_of_steps/1), %{run | step: run.step + taken, steps: steps}}
+    run = %{
+      run
+      | step: run.step + taken,
+        steps: steps,
+        pages: Enum.uniq_by(run.pages ++ pages(results), & &1.url)
+    }
+
+    {results ++ Enum.map(skipped, &out_of_steps/1), run}
   end
+
+  @spec pages([ChatMessage.t()]) :: [%{title: String.t(), url: String.t()}]
+  defp pages(results) do
+    results
+    |> Enum.filter(&(&1.tool_name == @documentation_tool))
+    |> Enum.flat_map(&sections/1)
+    |> Enum.flat_map(fn section ->
+      case Docs.source(section["section"]) do
+        nil -> []
+        url -> [%{title: section["title"], url: url}]
+      end
+    end)
+  end
+
+  @spec sections(ChatMessage.t()) :: [map()]
+  defp sections(%ChatMessage{content: content}) when is_binary(content) do
+    case Jason.decode(content) do
+      {:ok, sections} when is_list(sections) -> sections
+      _other -> []
+    end
+  end
+
+  defp sections(_result), do: []
 
   @spec affordable(run()) :: non_neg_integer()
   defp affordable(run) do
@@ -373,7 +439,14 @@ defmodule Glific.AI.Agent do
     mine = Enum.filter(thread, fn {message_id, _, _, _} -> message_id == message.id end)
     highest = mine |> Enum.map(fn {_, step, _, _} -> step end) |> Enum.max(fn -> 0 end)
 
-    %{usage: usage, last_call: @zero_usage, step: highest + 1, steps: 0, answer_event_id: nil}
+    %{
+      usage: usage,
+      last_call: @zero_usage,
+      step: highest + 1,
+      steps: 0,
+      pages: [],
+      answer_event_id: nil
+    }
   end
 
   @spec append(Message.t(), atom(), String.t() | nil, map(), String.t() | nil, pos_integer()) ::

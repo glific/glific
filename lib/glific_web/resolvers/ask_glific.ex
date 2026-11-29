@@ -33,7 +33,7 @@ defmodule GlificWeb.Resolvers.AskGlific do
           Absinthe.Subscription.publish(
             GlificWeb.Endpoint,
             %{
-              answer: nil,
+              answer: reason,
               conversation_id: nil,
               request_id: request_id,
               errors: [%{key: "error", message: reason}]
