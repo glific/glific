@@ -7,32 +7,30 @@
 > is described by:
 >
 > - the Bruno collection's web channel docs, `api.docs/glific_api/web-channel/folder.yml` (the NGO
->   contract: token claims, socket, events). It replaced `api.docs/includes/_web_channel.md`, which
->   #6192 removed when the collection moved to OpenCollection YAML;
-> - `plans/contact-identities-design.md` (identities, linking, the NGO token). Its §5 still
->   describes two rotating secrets and a 24 h cap; on that point the code and the Bruno docs are
->   current (#5909, #6239).
+>   contract: token claims, socket, events). It replaced `api.docs/includes/_web_channel.md`, removed when the
+>   collection moved to OpenCollection YAML;
+> - `plans/contact-identities-design.md` (identities, linking, the NGO token).
 >
-> The normative sections below (§2, §3, §4, §6, §7) have been corrected to match `master`. Where a
+> The normative sections below (§2, §3, §4, §6) have been corrected to match `master`. Where a
 > choice was overruled, the original reasoning is kept in a sentence or two and marked
 > **Overruled**. §10 is the August 2026 review, kept as written, with resolved findings marked.
 >
-> | Designed here | Shipped | PR |
-> |---|---|---|
-> | Per-org `web_channel_signing_keys` table, `kid` header, up to 5 keys, revoke one key (§4.1) | **One secret per organization**, in the `web_channel` credential's encrypted `secrets` (`jwt_signature_secrets`, one entry), auto-generated, ≥ 32 chars, replace-only. No table, no `kid`, no JWKS. Rotation = replace, which signs everyone out | #5864, #5909 |
-> | Glific's own (OTP) token signed with a `secret_key_base`-derived key, carrying `org_id` (§2.6) | Signed with the **same org secret** as NGO tokens, verified by the same code (`GlificWeb.WebChannel.Token`). No `org_id` claim; the org is always the request host's | #5909 |
-> | 1 h tokens, 24 h session, NGO tokens capped at 1 h (later 24 h) | Glific token **48 h**, session renewable to **7 days** after login, any token `exp - iat` ≤ **7 days** | #6239 |
-> | `kid`-org ↔ Host-org cross-check (§2.2 rule 6) | No `kid`; org taken from the host only | #5864 |
-> | Mandatory `jti`; one session per contact, a new login evicts the old (§2.6, tech-design §4.5) | Glific session tokens carry `jti` + `sst`; NGO tokens carry neither. **Eviction is not built**: tabs and devices coexist | #5909 |
-> | `profile_id` claim / per-session profile (§10.3) | Not built. Several usernames sharing a WhatsApp-confirmed phone all link to the same contact | #5864 |
-> | `contact_identities.verified_at` (§3.3) | Not built. Identities instead carry consent/session copies (`optin_*`, `optout_*`, `bsp_status`, `last_message_at`) | #5849, #5913 |
-> | `phone` claim as `+919876543210` | Digits with country code, no `+` (a `+` is accepted and stripped by `Contacts.parse_phone_number/1`); an invalid phone is ignored | #5864 |
-> | Joinable topic `web_channel:<contact_id>` + `GET /api/v1/web_channel/me` (§6, §10.1) | Joinable topic is **`web_channel:conversation`**; join reply carries `contact_id`. `web_channel:<contact_id>` is internal PubSub only. No `/me` | #5864 |
-> | `POST /logout` + `contacts.tokens_valid_after` (§4.2) | Not built. No per-contact revocation; replacing the org secret is the only lever | — |
-> | `messages.web_message_id` idempotency key (§6) | Not built | — |
-> | `contacts.channels` array + GIN index for the inbox (§3.3) | Not built. Inbox shows `contact_type in ["WABA","WABA+WA"]` **or** a web identity (org-scoped `IN` subquery) | #5878 |
-> | 34 phone-keyed lookups audited "later" (§3.6) | Done: `Contacts.fetch_by_identity/2`, `Contacts.whatsapp_phone/1`, and Credo check `GlificCredo.Checks.ContactPhoneLookup` forbidding ad-hoc phone lookups | #5842, #5864 |
-> | — (absent) | **Web opt-in**: `optin` boolean claim on NGO tokens, `optin` on `verify-otp`, recorded on the web identity only. Sending on web requires it | #5913 |
+> | Designed here | Shipped |
+> |---|---|
+> | Per-org `web_channel_signing_keys` table, `kid` header, up to 5 keys, revoke one key (§4.1) | **One secret per organization**, in the `web_channel` credential's encrypted `secrets` (`jwt_signature_secrets`, one entry), auto-generated, ≥ 32 chars, replace-only. No table, no `kid`, no JWKS. Rotation = replace, which signs everyone out |
+> | Glific's own (OTP) token signed with a `secret_key_base`-derived key, carrying `org_id` (§2.6) | Signed with the **same org secret** as NGO tokens, verified by the same code (`GlificWeb.WebChannel.Token`). No `org_id` claim; the org is always the request host's |
+> | 1 h tokens, 24 h session, NGO tokens capped at 1 h (later 24 h) | Glific token **48 h**, session renewable to **7 days** after login, any token `exp - iat` ≤ **7 days** |
+> | `kid`-org ↔ Host-org cross-check (§2.2 rule 6) | No `kid`; org taken from the host only |
+> | Mandatory `jti`; one session per contact, a new login evicts the old (§2.6, tech-design §4.5) | Glific session tokens carry `jti` + `sst`; NGO tokens carry neither. **Eviction is not built**: tabs and devices coexist |
+> | `profile_id` claim / per-session profile (§10.3) | Not built. Several usernames sharing a WhatsApp-confirmed phone all link to the same contact |
+> | `contact_identities.verified_at` (§3.3) | Not built. Identities instead carry consent/session copies (`optin_*`, `optout_*`, `bsp_status`, `last_message_at`) |
+> | `phone` claim as `+919876543210` | Digits with country code, no `+` (a `+` is accepted and stripped by `Contacts.parse_phone_number/1`); an invalid phone is ignored |
+> | Joinable topic `web_channel:<contact_id>` + `GET /api/v1/web_channel/me` (§6, §10.1) | Joinable topic is **`web_channel:conversation`**; join reply carries `contact_id`. `web_channel:<contact_id>` is internal PubSub only. No `/me` |
+> | `POST /logout` + `contacts.tokens_valid_after` (§4.2) | Not built. No per-contact revocation; replacing the org secret is the only lever |
+> | `messages.web_message_id` idempotency key (§6) | Not built |
+> | `contacts.channels` array + GIN index for the inbox (§3.3) | Not built. Inbox shows `contact_type in ["WABA","WABA+WA"]` **or** a web identity (org-scoped `IN` subquery) |
+> | 34 phone-keyed lookups audited "later" (§3.6) | Done: `Contacts.fetch_by_identity/2`, `Contacts.whatsapp_phone/1`, and Credo check `GlificCredo.Checks.ContactPhoneLookup` forbidding ad-hoc phone lookups |
+> | — (absent) | **Web opt-in**: `optin` boolean claim on NGO tokens, `optin` on `verify-otp`, recorded on the web identity only. Sending on web requires it |
 >
 > ## First-draft changelog (historical)
 >
@@ -75,7 +73,7 @@ socket.
   never sees the token before it is used.
 
 **Overruled:** the draft made mode a per-organization configuration choice, so that Glific could
-never silently downgrade to a weaker mode when a credential was missing. Shipped (#5909), there is
+never silently downgrade to a weaker mode when a credential was missing. Shipped, there is
 **one verification path** for both modes and no per-org mode switch, so there is nothing to
 downgrade to: every token is verified against the host organization's single secret, and an
 organization with no secret refuses every token (fail closed). The modes differ only after
@@ -128,7 +126,7 @@ This is what `GlificWeb.WebChannel.Token` accepts on `master`. Notes against the
   contain only letters, digits, `_`, `@` and `.` (`ContactIdentity` changeset). Phone + OTP logins
   write the phone as a web identifier too, so web usernames and OTP phones share one namespace: an
   NGO `sub` equal to someone's phone reaches that person's contact. The NGO contract forbids it.
-- **`optin` is new** (#5913). Any non-boolean value makes the token invalid. `true` records consent
+- **`optin` is new**. Any non-boolean value makes the token invalid. `true` records consent
   on the contact's **web identity** when the socket connects; `false` or absent records nothing.
   A failure to record is logged and does not refuse the connection.
 - **`email` is not a claim.** Unknown claims are ignored.
@@ -164,11 +162,11 @@ Each rule maps to a known failure mode. As shipped in `Token.verify/3`:
 
 **Overruled:** the draft resolved the secret strictly by `kid` against a per-org key table, rejected
 a revoked key, capped TTL at one hour, and cross-checked the `kid`'s org against the host's org.
-#5864 dropped `kid` for named secrets in the `web_channel` credential, and #5909 reduced those to
+The design first dropped `kid` for named secrets in the `web_channel` credential, then reduced those to
 one secret: multiple secrets existed for rotation, but signing only ever used one key, so they
 added nothing. With the org taken only from the host there is no second org value to cross-check —
-§10.1 had already found that check was not a security control. The TTL cap moved to 24 h (#5864)
-and then 7 days (#6239), see §2.4.
+§10.1 had already found that check was not a security control. The TTL cap moved to 24 h
+and then 7 days, see §2.4.
 
 ### 2.3 The `phone` claim is the sharpest risk here
 
@@ -191,7 +189,7 @@ workable flow for the target population, so the first-link OTP was dropped. Veri
 `allow_jwt_phone_binding` was proposed as a default-off org gate and **not adopted**; it remains the
 cheapest available backstop if this is revisited.
 
-The draft specified two containments. What shipped (#5864, `Contacts.maybe_create_contact(claims,
+The draft specified two containments. What shipped (`Contacts.maybe_create_contact(claims,
 :web, sub)`):
 
 1. **Web history is channel-scoped — shipped as designed.** `Messages.list_conversation_messages/3`
@@ -223,7 +221,7 @@ There is no industry consensus on TTL — Zendesk recommends "a few minutes", Tw
 with a 24h cap and warns that under 300s is unreliable, Sendbird defaults to 7 days, Stream and
 Intercom default to *no expiry at all*.
 
-**Shipped (#6239):**
+**Shipped:**
 
 | | Lifetime |
 |---|---|
@@ -233,7 +231,7 @@ Intercom default to *no expiry at all*.
 | Clock leeway | 60 s on `iat`, `exp` and `sst` |
 
 **Overruled:** the draft kept the TTL **short** and capped it at one hour, with a 24-hour ceiling
-on the Glific session (#5710), and NGO tokens later at 24 hours (#5864). #6239 moved to 48 h / 7
+on the Glific session, and NGO tokens later at 24 hours. It moved to 48 h / 7
 days so that a beneficiary who closes the tab and comes back within 48 hours still holds a live
 token and is not sent through a new OTP; while the widget is open it keeps renewing, up to 7 days
 after login. The same 7-day bound applies to NGO tokens deliberately. The cost is that a leaked
@@ -312,16 +310,16 @@ after coming back online.
 code.
 
 An earlier reading of this document took "Glific mints the token" to leave the format open, and the
-prototype used an opaque `Phoenix.Token`. #5662 made it a JWT. The reason is not tidiness:
+prototype used an opaque `Phoenix.Token`. It became a JWT. The reason is not tidiness:
 
 1. **One shape at the socket.** §1 settled that there is no token exchange endpoint. If both
    credentials are JWTs, the difference collapses to at most *which key verifies this*, rather than
-   two parsers, two failure vocabularies and two expiry models. #5909 took this to its end: the key
+   two parsers, two failure vocabularies and two expiry models. The shipped design takes this to its end: the key
    is the same too.
 2. **A session identifier for the OTP path.** The technical design's one-session-per-contact rule
    (its §4.5) needed one; a JWT carries it as `jti`.
 
-As shipped (`Token.generate/2`, #5909):
+As shipped (`Token.generate/2`):
 
 ```
 Header   { "alg": "HS256", "typ": "JWT" }
@@ -348,9 +346,9 @@ a token **with** session claims resolves only an **existing** contact
 (`maybe_create_contact`). Otherwise a still-valid OTP session for an erased contact would recreate
 a contact holding that phone's web identity and block the real person's next sign-in.
 
-**Overruled:** the draft (and #5662) signed this token with a single global key derived from
+**Overruled:** the draft (and the first implementation) signed this token with a single global key derived from
 `secret_key_base` through `Plug.Crypto.KeyGenerator`, and carried `org_id` as a claim because with
-no `kid` there was nothing else to derive the organization from. #5909 removed both. Two
+no `kid` there was nothing else to derive the organization from. Both were removed. Two
 verification paths had already drifted — the upload endpoint understood only Glific's token, so a
 user signed in with an NGO token got `401` and could not send files — and a global key meant one
 rotation signed out every organization at once. With the org secret, the org comes from the host
@@ -365,7 +363,7 @@ date a token forward and give it an unbounded life while every individual claim 
 > own header and is the more natural-looking call. That is `alg: none` and HS/RS confusion, and it
 > is the single mistake most likely to be made when this code is next touched.
 
-**TTL is 48 hours, renewable for 7 days** (#6239; see §2.4 for the history from one hour / 24
+**TTL is 48 hours, renewable for 7 days** (see §2.4 for the history from one hour / 24
 hours). `jti` and `sst` carry over on renewal: a new `jti` would make every refresh look like a
 second login, and a new `sst` would make renewal unbounded.
 
@@ -409,7 +407,7 @@ own unique index and its own branch in every lookup.
 
 ### 3.3 The model
 
-As shipped (#5849, consent/session columns #5913):
+As shipped, with the consent/session columns:
 
 ```sql
 CREATE TABLE contact_identities (
@@ -419,7 +417,7 @@ CREATE TABLE contact_identities (
   channel         message_channel_enum NOT NULL,   -- 'whatsapp' | 'web' (later 'telegram', …)
   identifier      varchar(255) NOT NULL,           -- WhatsApp: the phone as stored
                                                    -- web: a-z 0-9 _ @ ., stored lowercase
-  -- per-channel consent and session state (#5913)
+  -- per-channel consent and session state
   optin_time      timestamp,
   optin_status    boolean NOT NULL DEFAULT false,
   optin_method    varchar,
@@ -434,7 +432,7 @@ CREATE TABLE contact_identities (
 CREATE UNIQUE INDEX contact_identities_organization_id_channel_identifier_index
   ON contact_identities (organization_id, channel, identifier);
 CREATE INDEX contact_identities_contact_id_index ON contact_identities (contact_id);
--- prefix search on usernames (#5878)
+-- prefix search on usernames
 CREATE INDEX … ON contact_identities (organization_id, channel, identifier varchar_pattern_ops);
 ```
 
@@ -447,8 +445,8 @@ on `contact_id` and `messages.channel`.
 proven (first-link OTP versus NGO assertion). It was not built: the first-link OTP was dropped
 (changelog #3), so nothing would have written it. The columns that did land on the identity are
 the per-channel consent and session copies above. For WhatsApp they are dual-written alongside
-`contacts`, which is still the source of truth (backfilled by #6061; switching reads and dropping
-the `contacts` columns are later PRs, #5893). For web, consent lives **only** on the web identity
+`contacts`, which is still the source of truth (existing contacts backfilled; switching reads and dropping
+the `contacts` columns are still to come). For web, consent lives **only** on the web identity
 (§3.9).
 
 Three deliberate choices around it:
@@ -458,10 +456,10 @@ path, opt-in/opt-out, exports, reports and the BigQuery schema all want "how do 
 on WhatsApp", and that is a different question from "who is this". This is the same split described
 in §3.6 — enforced by *which function you call* (`Contacts.fetch_by_identity/2` versus
 `Contacts.whatsapp_phone/1`) and by a Credo check, rather than by discipline across 34 call sites.
-`phone` is nullable (#5849), but never synthetic.
+`phone` is nullable, but never synthetic.
 
 **Overruled: `contacts.channels`.** The draft carried a denormalized `{:array, :string}` channel set
-with a GIN index for the staff inbox filter. It was not built (#5878): the inbox instead shows a
+with a GIN index for the staff inbox filter. It was not built: the inbox instead shows a
 contact when `contact_type in ["WABA","WABA+WA"]` **or** it has a **web** identity, via an
 organization-scoped `IN` subquery on `contact_identities` — 2–9 ms over the old filter on 1M
 contacts, against ~30 ms for a correlated `EXISTS`. It checks `channel = 'web'` rather than "any
@@ -496,8 +494,8 @@ OTP-proven links from NGO-asserted ones. Not built (§3.3); the provenance that 
 Note this cost belongs to **supporting non-phone contacts at all**, not to any particular schema
 choice: a web-only contact has no phone under any of the three models above.
 
-**Shipped:** the fixes below landed in #5842 (nil-phone safety) before #5849 dropped `NOT NULL`,
-and the inbox fix in #5878. The table is the audit as written; line numbers are from August 2026.
+**Shipped:** the nil-phone fixes below landed before `NOT NULL` was dropped, and the inbox fix
+with identities. The table is the audit as written; line numbers are from August 2026.
 
 | Location | Break | Fix |
 |---|---|---|
@@ -524,13 +522,13 @@ deleting by phone are the first. A mechanical substitution produces code that co
 **Shipped — the audit is done**, not future work. Each site was classified and moved onto one of
 two functions:
 
-- *"who is this"* → `Contacts.fetch_by_identity(:whatsapp | :web, identifier)` (#5864). The
+- *"who is this"* → `Contacts.fetch_by_identity(:whatsapp | :web, identifier)`. The
   WhatsApp clause reads `contacts.phone`; a nil or empty identifier is `{:error, :no_identifier}`,
   never a query.
-- *"how do I reach them on WhatsApp"* → `Contacts.whatsapp_phone/1` (#5842), which returns
+- *"how do I reach them on WhatsApp"* → `Contacts.whatsapp_phone/1`, which returns
   `{:error, :no_phone}` for a phone-less contact instead of a nil that leaks into a BSP call.
 
-A custom Credo check, `GlificCredo.Checks.ContactPhoneLookup` (`.credo/checks/`, #5842), forbids
+A custom Credo check, `GlificCredo.Checks.ContactPhoneLookup` (`.credo/checks/`), forbids
 new ad-hoc phone lookups, so the split is enforced rather than remembered.
 
 Identity-specific consequences beyond that audit, as they landed:
@@ -555,7 +553,7 @@ tables accumulate orphaned history.
 
 **Shipped answer: forbidden, for now.** `addContactIdentity` refuses a username another contact
 holds and never moves it; `updateContact` refuses identity fields; changing an NGO username is
-deferred (#5864). An NGO that reassigns a `sub` reaches the original contact.
+deferred. An NGO that reassigns a `sub` reaches the original contact.
 
 ### 3.8 Prior art in the codebase
 
@@ -569,7 +567,7 @@ deferred (#5864). An NGO that reassigns a `sub` reaches the original contact.
 
 ### 3.9 Web opt-in (shipped, not in the original design)
 
-The draft did not cover consent. #5913 added it, and it changes what an identity is for: web
+The draft did not cover consent. It was added later, and it changes what an identity is for: web
 consent is recorded **only on the web identity** (`optin_status`, `optin_time`, `optin_method`),
 never on `contacts.optin_*`, which means WhatsApp consent and drives BSP and template checks.
 
@@ -592,7 +590,7 @@ applies to flow replies, staff replies and API sends. HSM templates are refused 
 
 ### 4.1 The organization's signing secret
 
-**As shipped (#5864, #5909):** each organization has **one** signing secret, used for every web
+**As shipped:** each organization has **one** signing secret, used for every web
 channel token of that organization — NGO-minted and Glific's own.
 
 - **Where:** the `web_channel` provider credential's encrypted `secrets` (Cloak, via the existing
@@ -602,7 +600,7 @@ channel token of that organization — NGO-minted and Glific's own.
   `web_channel` credential active and has none; kept if the channel is later switched off.
 - **Checked on save** (`JwtSecret.validate_new_secret/2`): more than one entry, a secret under 32
   characters, or removing a saved secret are refused at save time, not at the next login.
-- **Who sees it:** the organization's web channel settings page (glific-frontend#4208), which shows
+- **Who sees it:** the organization's web channel settings page, which shows
   one "Signing secret" field that can be replaced, with confirmation, but not removed.
 - **Rotation = replace.** Replacing the secret invalidates every token of that organization —
   every NGO user and every OTP session. It takes effect immediately on the node that handled the
@@ -613,8 +611,8 @@ channel token of that organization — NGO-minted and Glific's own.
 **Overruled — the draft's `web_channel_signing_keys` table**, kept below for the record. The draft
 wanted a `kid` per key so rotation could be zero-downtime (add a new key, migrate the NGO's minting,
 revoke the old one), explicitly rejecting Stream's one-secret model as "unacceptable when the secret
-lives on a partner's server". #5864 replaced the table with named secrets in the existing
-credential (no `kid`; any listed secret verified), and #5909 cut that to one secret: signing only
+lives on a partner's server". The shipped design replaced the table with named secrets in the existing
+credential (no `kid`; any listed secret verified), then cut that to one secret: signing only
 ever used one key, the second entry added nothing but a way to leave an old secret live, and one
 verifier for both token kinds removed the drift that had broken NGO uploads. The accepted cost is
 exactly the one the draft named: rotating signs everyone out at once. No table, no `kid`, no JWKS,
@@ -738,16 +736,15 @@ That line needs a comment saying so.
 What is on `master`, with the draft items that were not built listed at the end of each group.
 
 **Migrations**
-- `contact_identities` (§3.3, #5849); username prefix index (#5878); consent/session columns
-  (#5913). Backfill of WhatsApp identities and their state: an IEx-driven Oban chain (#6061)
-- `contacts.phone` drops `NOT NULL` (#5849); the existing unique index `(phone, organization_id)`
+- `contact_identities` (§3.3); username prefix index; consent/session columns. Backfill of WhatsApp identities and their state: an IEx-driven Oban chain
+- `contacts.phone` drops `NOT NULL`; the existing unique index `(phone, organization_id)`
   is kept, since NULLs don't collide. BigQuery's ten phone columns made nullable
 - *Not built:* `web_channel_signing_keys` (§4.1), `contacts.channels` (§3.3),
   `contacts.tokens_valid_after` (§4.2), `organizations.web_tokens_valid_after`,
   `messages.web_message_id`, `contact_identities.verified_at`
 
-**Nil-phone fixes** — shipped first, in #5842: `simulator_contact?(nil)`, `populate_masked_phone/1`,
-`Contacts.whatsapp_phone/1`, the `ContactPhoneLookup` Credo check; the inbox filter in #5878 (§3.5).
+**Nil-phone fixes** — shipped first: `simulator_contact?(nil)`, `populate_masked_phone/1`,
+`Contacts.whatsapp_phone/1`, the `ContactPhoneLookup` Credo check; the inbox filter (§3.5).
 
 **Modules**
 - `GlificWeb.WebChannel.Token` — the only token module: `verify/3`, `sign/2`, `generate/2`,
@@ -788,7 +785,7 @@ What is on `master`, with the draft items that were not built listed at the end 
 **Overruled: the per-contact join topic and `GET /me`.** The draft kept the joinable topic as
 `web_channel:<contact_id>` and added `GET /api/v1/web_channel/me` so a client that knew only `sub`
 could build it — the review's fix for `web_channel:me`, which would have put every tenant on one
-PubSub topic (§10.1). #5864 took the review's alternative instead: a constant client-facing topic
+PubSub topic (§10.1). The shipped design took the review's alternative instead: a constant client-facing topic
 with a private per-contact PubSub subscription. One less endpoint and round trip, and the join no
 longer depends on the client knowing its id; the PubSub topic stays per-contact, so the cross-tenant
 leak cannot occur.
@@ -823,9 +820,9 @@ leak cannot occur.
   `iat`/`exp`, expired, skew in and out of leeway, lifetime over the cap — covered in
   `token_test.exs` and `web_channel_socket_test.exs`. Unknown/revoked/cross-org `kid` cases are moot
 - Identity: same identifier on two channels, `(org, channel, identifier)` unique, two phone-less
-  contacts coexist, a web-only contact appears in the inbox, cascades — covered (#5849, #5864, #5878)
+  contacts coexist, a web-only contact appears in the inbox, cascades — covered
 - **Renewal: a valid token for a *different* contact is rejected and does not swap
-  `current_contact`**; an unknown `sub` creates nothing — covered (#5864)
+  `current_contact`**; an unknown `sub` creates nothing — covered
 - **Channel scoping: only `channel = "web"` rows are replayed** — covered at the query level
   (`messages_test.exs`, `list_conversation_messages/3`)
 - *Moot:* the logout same-second boundary, `web_message_id` idempotency, and "a phone whose contact
@@ -835,21 +832,8 @@ leak cannot occur.
 
 ## 7. Phasing
 
-As it actually landed. The draft's ordering is kept in the right-hand column for comparison.
-
-| Draft phase | Draft scope | What happened |
-|---|---|---|
-| **0a** | Nil-safety fixes (§3.5) + widen `searches.ex` | Nil safety shipped in #5842; the inbox widening came with identities in #5878 |
-| **0b** | Create `contact_identities`, backfill `('whatsapp', phone)` | Table in #5849; WhatsApp identities written on every create/update from #5864; state backfill #6061 |
-| **0c** | Dual-read with fallback to `contacts.phone` | `fetch_by_identity(:whatsapp, …)` reads `contacts.phone`; switching consent/session reads to identities is a later PR (#5913's PR 3) |
-| **0d** | Drop `NOT NULL` on `phone`; `contacts.channels`; web-only contacts | `NOT NULL` dropped in #5849; `contacts.channels` not built |
-| **1** | `web_channel_signing_keys`, 5-key cap, show-once | Not built. One org secret in the `web_channel` credential (#5864, #5909) |
-| **2** | JWT verifier, pipeline, `/me`, socket/join verification, sweep, `token_expiring` + `renew_token` | Shipped (#5864, #5909) without `/me`; topic `web_channel:conversation`. Lifetimes 48 h / 7 days (#6239) |
-| **3** | Logout, `tokens_valid_after`, live socket disconnect | Not built |
-| **3b** | `web_message_id` idempotency + media serializer fields | Not built |
-| **4** | Real OTP for Mode A | Shipped: the code goes over WhatsApp; the `"9999"` bypass is gone |
-| **—** | — | Web opt-in and the web send gate (#5913) |
-| **5** | Origin allowlist + embeddable widget (§8) | Not built |
+The draft's phase plan (0a–5) was a delivery schedule, not a design decision, and has been removed.
+References to "phase 0c" or "Phase 4" in §3.7 and §10 point at that draft ordering.
 
 ---
 
@@ -928,7 +912,7 @@ review (§10.2). **Read this triage first.**
 | 7 | **Confirm the Gigalixir/GCP ingress WebSocket max connection duration** | §10.2 | If it is near GCP's 30s default, every socket dies every 30s and much of this design is moot. One support ticket, do it first |
 
 As of 2026-11-29: **#1 Resolved** differently — topic `web_channel:conversation` with a private
-per-contact PubSub subscription (#5864); `/me` was never built. **#3 Resolved:** the `update_name`
+per-contact PubSub subscription; `/me` was never built. **#3 Resolved:** the `update_name`
 handler is gone. **#4 Moot:** `web_message_id` was not built. **#6 Resolved:** delivery broadcasts
 unconditionally and marks `:sent`, never `:delivered`. #2, #5 and #7 are still open (no clustering
 on `master`; no `allow_jwt_phone_binding` or link audit event).
@@ -984,7 +968,7 @@ one saved request — not recommended.
 **Either way: add a regression test asserting two contacts in two organizations never observe each
 other's presence diffs.** The NGO doc (§3.2, §6) must be corrected before it is acted on.
 
-**Resolved (#5864), by the alternative rather than `/me`:** clients join the constant topic
+**Resolved, by the alternative rather than `/me`:** clients join the constant topic
 `web_channel:conversation`; `join/3` subscribes to the private PubSub topic `web_channel:<contact_id>`
 and relays, and nothing broadcasts to the shared topic. Presence is tracked per org via
 `Presence.track_contact/3`, not on the joined topic. A test covers two contacts isolated.
@@ -1228,7 +1212,7 @@ actually run.
   node-local. On multi-node, revoking on one node leaves others accepting the key until TTL — while
   NGO §1.6 promises "immediate". Invalidate via PubSub, cap TTL ≤60s, and state the real window.
   **Moot as written** (no `kid`), but the same gap applies to replacing the org secret: other nodes
-  keep the old one until their organization cache expires (≤ 24 h). Documented in #5909, not fixed.
+  keep the old one until their organization cache expires (≤ 24 h). Documented, not fixed.
 - **Phone format is unspecified, and one range collides with the simulator.** Glific stores E.164
   **without** `+` (Gupshup's `wa_id`); the documented example `"+9198…"` therefore matches nothing and
   silently creates a duplicate — permanently, per §2.3. Worse, `@simulator_phone_prefix` is
@@ -1507,7 +1491,7 @@ with several web identities. Per-person flow state on a shared phone remains uns
 are unlinked. For the population this API is aimed at — students using a parent's handset, or a
 shared classroom device — that is the common case, not the edge case.
 
-**Glific already has the mechanism.** `profiles` is live and maintained (commits through #5460), and
+**Glific already has the mechanism.** `profiles` is live and maintained, and
 `lib/glific/clients/bandhu.ex` runs exactly this flow in production: `fetch_user_profiles` builds a
 numbered menu of the people on a phone, the user picks one, `set_contact_profile` → `switch_profile`.
 It is not a name label — `Profiles.switch_profile/2` swaps `contact.fields` to `profile.fields` and

@@ -1,11 +1,11 @@
 # Glific Web Channel — Custom UI Messages
 
-**Status:** Draft for review · **Author:** Vignesh Rajasekaran · **Not built** (#5704) — nothing
+**Status:** Draft for review · **Author:** Vignesh Rajasekaran · **Not built** — nothing
 here is on `master` or the widget's `main`
 
 > **Aligned with `master` on 2026-11-29.** One premise of this draft was overruled after it was
 > written: flows are **not** omni-channel by default. `flows.channel` is chosen by the author at
-> creation and is immutable (#5781), and publishing a web flow is *blocked* — not warned — when it
+> creation and is immutable, and publishing a web flow is *blocked* — not warned — when it
 > carries WhatsApp-only work, through `Glific.Flows.Channels`. §3, §5 and §9 are corrected below; the
 > envelope, the blocks and the authoring model are unaffected. See
 > [tech-design §2.2](./tech-design.md#a-flow-declares-its-channel-when-it-is-created).
@@ -215,10 +215,9 @@ exists.
 
 **A flow declares its channel; content must fit it.** *(Revised 2026-11-29 — this paragraph
 originally argued that flows are omni-channel by default and that content narrows them, with a
-publish-time warning. That model was overruled by #5781.)* Every flow has one `flows.channel`,
+publish-time warning. That model was overruled.)* Every flow has one `flows.channel`,
 picked in the create-flow dialog and fixed for life. Entry points already respect it: keywords only
-match on their flow's channel, default flows are WhatsApp-only, and triggers cannot start a web flow
-(#6107, #6240). So a Custom UI node belongs in a **web** flow, and:
+match on their flow's channel, default flows are WhatsApp-only, and triggers cannot start a web flow. So a Custom UI node belongs in a **web** flow, and:
 
 - the editor offers Custom UI templates only in web flows;
 - publishing refuses a *WhatsApp* flow that carries one, as a blocking channel error, through a
@@ -351,7 +350,7 @@ the simplest shape that fits single-valued flow results: a flat envelope and sin
 - **Single Responded exit** — *Alternatives:* routing on a summary-as-body string (rejected in
   favour of the whatsapp-form precedent; `summary` still gives inbox readability); new JSON case
   operators (rejected: fork UI + router surface for power split-by-expression already has).
-- **~~Flows are omni-channel by default; content narrows them, loudly~~ — overruled by #5781.**
+- **~~Flows are omni-channel by default; content narrows them, loudly~~ — overruled.**
   This draft derived a flow's channel from its nodes at publish and warned when a web-only template
   narrowed it, and rejected "making authors declare channels up front". The codebase went the other
   way: the flow editor filters its node palette by channel, so the channel has to exist before

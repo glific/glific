@@ -1,13 +1,11 @@
 # Contact identities — end-to-end design
 
-Issue #5703 · Epic #5702 · Tickets: #5836 (nil-phone safety), #5837 (schema), #5838 (username login), #5839 (inbox + console)
-
 > **Updated 2026-11-29 to match `master`.** Three decisions changed after this was written:
-> - **One signing secret per organization** (#5909), not up to two rotating ones. It also signs
+> - **One signing secret per organization**, not up to two rotating ones. It also signs
 >   Glific's own phone + OTP tokens, and the organization comes from the host for every token (§5).
-> - **Token lifetimes** (#6239): any token may live up to 7 days (was 24 h); Glific's own token
+> - **Token lifetimes**: any token may live up to 7 days (was 24 h); Glific's own token
 >   lasts 48 h and renews up to 7 days after sign-in.
-> - **Per-channel state is on `contact_identities`** (#5913, #6061), not in a separate
+> - **Per-channel state is on `contact_identities`**, not in a separate
 >   `contact_channels` table (§1, §6, §12.3).
 >
 > The overall web channel design is [`web-channel/tech-design.md`](./web-channel/tech-design.md).
@@ -18,7 +16,7 @@ Issue #5703 · Epic #5702 · Tickets: #5836 (nil-phone safety), #5837 (schema), 
   and (for now) WhatsApp state. **`phone` becomes nullable.**
 - **`contact_identities`** = how that person is identified on a channel (a WhatsApp phone, an NGO
   username or OTP phone on the web, later a Telegram chat id). One row per login, so a contact can
-  have several. Since #5913 each row also carries that channel's consent and session state (§6).
+  have several. Each row also carries that channel's consent and session state (§6).
 - Everything else (messages, flow contexts, flow results, tags, groups, tickets) stays keyed on
   `contact_id`. Nothing else changes.
 
@@ -58,8 +56,8 @@ ALTER TABLE contacts ALTER COLUMN phone DROP NOT NULL;           -- catalog-only
 Not added: `contacts.channels`, per-channel username columns. No backfill. `contact_type` is left alone.
 
 Added later on `contact_identities`: `optin_time`, `optin_status`, `optin_method`, `optout_time`,
-`optout_method`, `bsp_status`, `last_message_at` (#5913), and a prefix-search index on
-`(organization_id, channel, identifier varchar_pattern_ops)` (#5878).
+`optout_method`, `bsp_status`, `last_message_at`, and a prefix-search index on
+`(organization_id, channel, identifier varchar_pattern_ops)`.
 
 ## 3. Rules
 
@@ -79,7 +77,7 @@ Gupshup/Maytapi webhook {phone}
 → contact
 ```
 The contact's `(whatsapp, phone, <phone>)` identity is written when it's created (or on its first
-lookup, so existing contacts keep working until the WhatsApp identities are backfilled in the next PR).
+lookup, so existing contacts keep working until the WhatsApp identities are backfilled).
 Every channel creates a contact through `Contacts.create_contact(attrs, channel \\ :whatsapp, identifier \\ nil)`
 (the identifier defaults to the phone), which inserts the contact and its identity in one transaction: a contact never exists
 without its identity.
@@ -155,10 +153,10 @@ again by phone.
 | whatsapp | BSP | `contacts.phone`; refuse if NULL |
 | web | Socket broadcast | `contact_id` only |
 
-A reply goes out on the channel the conversation/flow came in on (already built in #5660).
+A reply goes out on the channel the conversation/flow came in on.
 
 ## 5. Token verification (NGO-signed)
-- Signed with the organization's **one** JWT signature secret (#5909). It is kept in the org's
+- Signed with the organization's **one** JWT signature secret. It is kept in the org's
   `web_channel` credential as `jwt_signature_secrets` — a list, but a second entry is refused. Glific
   generates it (32 random bytes) when the credential is saved active and has none. It must be at least
   32 characters and can be replaced but not removed; both are checked when the credential is saved.
@@ -169,17 +167,16 @@ A reply goes out on the channel the conversation/flow came in on (already built 
   so the second added nothing.)*
 - Algorithm pinned to HS256; the token's own `alg` is never trusted. Valid signature.
 - A `phone` claim is trusted as the user's own (see §4.4): the NGO must only send verified phones.
-- `sub`, `channel = "web"`, `iat`, `exp` required. `exp - iat ≤ 7 days` (#6239; was 24 h — the NGO
+- `sub`, `channel = "web"`, `iat`, `exp` required. `exp - iat ≤ 7 days` (was 24 h — the NGO
   may issue shorter tokens). ≤ 60s clock leeway. `sub` ≤ 255. Optional `name`, `phone` and `optin`
-  (a boolean; `true` records web consent, #5913).
+  (a boolean; `true` records web consent).
 - Any failure refuses the connection the same way.
 - No session layer for NGO users: the NGO token itself authenticates the WebSocket connect; Glific
   issues no token of its own. Before it expires the client sends a fresh NGO token as a `renew_token`
   message on the socket, which must resolve to the same contact; the expiry is updated in memory. A
   background sweep closes any socket whose token has expired. Reissuing tokens is the NGO's job.
-- Glific's own web channel (phone + OTP) signs its tokens with **the same organization secret**
-  (#5909): `sub` is the phone (its `(web, <phone>)` identity), plus `jti` and `sst`. They last 48 h
-  and `renew-token` extends them until 7 days after sign-in (#6239). A token carrying those session
+- Glific's own web channel (phone + OTP) signs its tokens with **the same organization secret**: `sub` is the phone (its `(web, <phone>)` identity), plus `jti` and `sst`. They last 48 h
+  and `renew-token` extends them until 7 days after sign-in. A token carrying those session
   claims only resolves an existing contact; an NGO token may create one. One verifier,
   `GlificWeb.WebChannel.Token`, handles both, on the socket and on `upload-url`.
 - A contact is created on the first connect with a new username (`Contacts.maybe_create_contact(claims, :web, username)`), or
@@ -198,12 +195,12 @@ A reply goes out on the channel the conversation/flow came in on (already built 
 | State | Lives on |
 |---|---|
 | name, language, fields, status, `last_communication_at` | `contacts` |
-| WhatsApp opt-in, `bsp_status`, `last_message_at` | `contacts` (still the source of truth) **and** the WhatsApp identity, dual-written (#5913) and backfilled (#6061). Switching reads, then dropping the `contacts` columns (#5893), are the remaining steps |
-| Web consent | The web identity only (#5913). Sending on web requires an opted-in web identity |
+| WhatsApp opt-in, `bsp_status`, `last_message_at` | `contacts` (still the source of truth) **and** the WhatsApp identity, dual-written and backfilled. Switching reads, then dropping the `contacts` columns, are the remaining steps |
+| Web consent | The web identity only. Sending on web requires an opted-in web identity |
 | Other new channel state (Telegram opt-in…) | That channel's identity row |
 
 *This table first put channel state in a separate `contact_channels` table, unique on
-`(contact_id, channel)`. #5913 put it on `contact_identities` instead, so no extra table, join or
+`(contact_id, channel)`. It went on `contact_identities` instead, so no extra table, join or
 backfill target was needed. The cost is the one the rule below names: a contact can hold several
 identities on one channel, so "this contact's state on channel X" is not one row. The web send check
 answers it as "any web identity opted in"; the general rule (including web `last_message_at`) is to
@@ -235,29 +232,20 @@ A phone-less contact still runs through code that reads `contact.phone`. Make it
 ## 8. Console / admin
 - **Inbox:** `contact_type in [...] OR c.id IN (web identities of this org)` — a web identity, not
   any identity, since every phone contact now has a WhatsApp one; an org-scoped subquery rather than
-  a correlated `EXISTS`, which hashed every org's identities (#5878)
+  a correlated `EXISTS`, which hashed every org's identities
 - **Contact:** `identities` field, hidden from `:staff` like `phone`
 - **JWT signature secret:** generated by Glific, shown and replaced on the Web Channel settings page (the `web_channel` credential); no separate key management
 - **Move identity** (optional follow-up instead of merge): re-point one identity row to another contact; history stays where it is
 
 ## 9. Not doing
-- Merge contacts (the issue forbids it)
+- Merge contacts (ruled out: destructive, and where comparable products had cross-account bugs)
 - `contacts.channels` or per-channel username columns
-- Backfilling WhatsApp identity rows in this PR (done in the next PR with web opt-in)
-- BigQuery export of identities (phone-less rows must not break REQUIRED phone columns; handle in #5759)
+- BigQuery export of identities (phone-less rows must not break REQUIRED phone columns)
 - CSV import by username
 - Dropping `contact_type`
 
-## 10. Delivery
-| PR | Content |
-|---|---|
-| 1 | Nil-phone safety (§7) |
-| 2 | Migrations + schemas (§2) |
-| 3 | JWT signature secret, verifier, WebSocket connect + renewal with the NGO token, find-or-create (§4.3–4.4, §5), WhatsApp identities written on create and phone change, with a lookup fallback to `contacts.phone` |
-| 4 | Inbox + GraphQL (§8) |
-
 ## 11. Open
-1. Can the NGO rename or reassign a username? Deferred until after these PRs: either the NGO's backend calls the existing GraphQL API, or a username change is sent over the WebSocket.
+1. Can the NGO rename or reassign a username? Deferred: either the NGO's backend calls the existing GraphQL API, or a username change is sent over the WebSocket.
 2. Display name for a username-only contact: take a `name` claim, or leave blank?
 3. Per-user logout (`tokens_valid_after`): now or later?
 4. Acceptance criterion "unknown username is rejected" must be reworded. Unknown + validly signed means create.
@@ -268,8 +256,8 @@ A phone-less contact still runs through code that reads `contact.phone`. Make it
 
 For each column: what it does, whether it's written on every message (hot path), whether it
 belongs to the **person** or to a **channel**, and what to do with it.
-"Move" means to `contact_identities`. **Nothing moves in #5703.** Moves happen in the next PR
-(opt-in migration), which also backfills the WhatsApp identities. That backfill must skip contacts
+"Move" means to `contact_identities`. Moving happens with the opt-in migration, which also
+backfills the WhatsApp identities. That backfill must skip contacts
 whose phone came from an NGO token (they have a web identity and no WhatsApp activity), or it would
 undo §4.4's rule; and the `contacts.phone` fallback in `fetch_by_identity` stays permanent for them.
 
@@ -283,12 +271,12 @@ Enums: `status` = blocked / failed / invalid / processing / valid ·
 | `id` | PK; everything (messages, flows, results, histories, socket topic) points at it | — | Person | **Keep** |
 | `organization_id` | Tenant | — | Person | **Keep** (also on identities) |
 | `name` | Display name. **Overwritten by the WhatsApp push-name** on inbound when it changes (`contacts.ex:1076-1100`); flows/GraphQL also set it. Web never writes it | WA inbound, on change | Person (but WA-sourced) | **Keep.** Later, optionally a per-login display name on the identity so WA push-name changes don't clobber a web name |
-| `phone` | WhatsApp number; unique per org; lookup key for every WA inbound and the web OTP; BSP send destination; BQ `REQUIRED` + dedupe key | read on every WA inbound | **Channel identifier (WhatsApp)** | **#5703: keep, make nullable.** Next PR: becomes `(whatsapp, phone)` identity rows (backfill); decide then whether `contacts.phone` is dropped or kept as a cached copy |
+| `phone` | WhatsApp number; unique per org; lookup key for every WA inbound and the web OTP; BSP send destination; BQ `REQUIRED` + dedupe key | read on every WA inbound | **Channel identifier (WhatsApp)** | **Keep, make nullable.** Then becomes `(whatsapp, phone)` identity rows (backfill); decide then whether `contacts.phone` is dropped or kept as a cached copy |
 | `contact_type` | `WABA` (business number, Gupshup) / `WA` (Maytapi groups) / `WABA+WA`. Inbox shows only WABA/WABA+WA (`searches.ex:179,259`) | WA inbound, on change | Channel (WhatsApp sub-route) | **Keep untouched** (meeting decision). Username contacts: NULL, visible via the inbox `EXISTS`. Retire later in favour of whatsapp identity + provider metadata |
 | `status` | Only 3 values are ever set: `valid` (opt-in, `contacts.ex:512`), `invalid` (**every opt-out** and BSP "number does not exist", both via `opted_out_attrs`, `contacts.ex:571,614`), `blocked` (staff). `failed`/`processing` are never set on contacts. WhatsApp sends require `valid` (`can_send_message_to?`); web checks only `blocked`. Group broadcasts filter `status == :valid` (`groups.ex:358`), so a WA opt-out also excludes the contact from web broadcasts | no | **Mixed** | **Split later:** `blocked` stays on contacts (person); `valid`/`invalid` becomes the WhatsApp identity's reachability (cause in `optout_method`) |
 | `bsp_status` | WA reachability (session / hsm / both / none). Set on every WA inbound (`set_session_status`), reset by cron after 24h. Gates `can_send_message_to?`. Web never writes it and bypasses it | **yes** (WA inbound, Elixir) | Channel (WhatsApp) | **Move** → whatsapp identity |
 | `language_id` | Preferred language; flow localization, templates, `@contact.language`. Overridden by the active profile | no | Person | **Keep** |
-| `optin_time` | When WhatsApp consent was given. HSM gate (`contacts.ex:644`), session status, stats, reports | no | Channel (WA consent, #5713) | **Move** → whatsapp identity |
+| `optin_time` | When WhatsApp consent was given. HSM gate (`contacts.ex:644`), session status, stats, reports | no | Channel (WA consent) | **Move** → whatsapp identity |
 | `optin_status` | "Currently opted in"; inbox Optin tab, collection counts | no | Channel (WA) | **Move, or retire**: derivable from `optin_time` vs `optout_time` |
 | `optin_method` | BSP / WA / Import / registration / Glific Flows… | no | Channel (WA) | **Move** |
 | `optin_message_id` | BSP message id that triggered opt-in; only used in history meta; not in BQ/GraphQL | no | Channel (WA/BSP) | **Retire** (history already records it) |
@@ -297,10 +285,10 @@ Enums: `status` = blocked / failed / invalid / processing / valid ·
 | `last_message_at` | Last **WhatsApp** inbound = 24h session window. Trigger already skips web (migration `20260910000000_scope_last_message_at_to_whatsapp`). Also used for stats "daily active" and search ordering | **yes** (trigger) | Channel (WhatsApp) | **Move** → whatsapp identity. Web needs no window |
 | `last_communication_at` | Last message any direction, any channel → **inbox ordering** (indexed) | **yes** (trigger) | Person | **Keep** (derivable, but it's the inbox sort key) |
 | `is_org_read` | Staff read the latest inbound; "Unread" tab. Staff action, not derivable | **yes** (trigger) | Person (inbox) | **Keep** |
-| `is_org_replied` | Last message was outbound; "Not replied" tab | **yes** (trigger) | Person (inbox) | **Keep for now** (combined view); per-channel for channel views, see §12.7; retire candidate in a perf ticket |
-| `is_contact_replied` | Last message was inbound; "Not Responded" tab. Effectively `!is_org_replied` | **yes** (trigger) | Person (inbox) | **Keep for now** (combined view); per-channel for channel views, see §12.7; retire candidate in a perf ticket |
+| `is_org_replied` | Last message was outbound; "Not replied" tab | **yes** (trigger) | Person (inbox) | **Keep for now** (combined view); per-channel for channel views, see §12.7; retire candidate for write-path performance work |
+| `is_contact_replied` | Last message was inbound; "Not Responded" tab. Effectively `!is_org_replied` | **yes** (trigger) | Person (inbox) | **Keep for now** (combined view); per-channel for channel views, see §12.7; retire candidate for write-path performance work |
 | `first_message_number` | Lowest retained message number after pruning; only used by `Erase` | no | Person | **Retire** (derive `min(message_number)`) |
-| `last_message_number` | Per-contact message counter **shared across channels**; trigger stamps `messages.message_number`; conversation pagination windows (`conversations.ex:83-84`) | **yes** (trigger, row lock) | Person (sequence) | **Keep.** Changing it is #5708 territory |
+| `last_message_number` | Per-contact message counter **shared across channels**; trigger stamps `messages.message_number`; conversation pagination windows (`conversations.ex:83-84`) | **yes** (trigger, row lock) | Person (sequence) | **Keep.** Changing it belongs with the per-channel conversation read |
 | `settings` | jsonb; only `"preferences"` (flow-set booleans). BQ exports nil | no | Person | **Keep**; low use, fold into `fields` someday |
 | `fields` | Custom contact variables (`@contact.fields.*`); mirrored to the active profile | only when flows set fields | Person | **Keep**: shared across channels (§6) |
 | `active_profile_id` | Which profile (person behind a shared number) is acting; trigger stamps `profile_id` on messages, flow contexts, results, histories | read on every message | Person (sub-person) | **Keep for now.** Open: two people on two devices at once need it per session/identity (design §10.3) |
@@ -312,14 +300,14 @@ Enums: `status` = blocked / failed / invalid / processing / valid ·
 | Bucket | Columns |
 |---|---|
 | **Keep on `contacts` (person)** | id, organization_id, name, language_id, fields, settings, active_profile_id, last_communication_at, is_org_read, last_message_number, inserted_at, updated_at |
-| **Move to `contact_identities` (next PR)** | bsp_status, optin_time, optin_method, optout_time, optout_method, last_message_at, `status` valid/invalid part |
-| **Becomes the WhatsApp identifier (next PR)** | phone |
+| **Move to `contact_identities`** | bsp_status, optin_time, optin_method, optout_time, optout_method, last_message_at, `status` valid/invalid part |
+| **Becomes the WhatsApp identifier** | phone |
 | **Retire / derive** | optin_status, optin_message_id, first_message_number, is_contact_replied (later is_org_replied) |
 | **Leave untouched, retire later** | contact_type |
 
-### 12.3 Where per-channel state goes: `contact_channels` (next PR, not #5703)
+### 12.3 Where per-channel state goes: `contact_channels` (proposal)
 
-> **Superseded by #5913.** The columns below went onto `contact_identities` instead of a new
+> **Superseded.** The columns below went onto `contact_identities` instead of a new
 > `contact_channels` table (no `delivery_status` or `metadata` yet); see §6. The trigger and
 > `set_session_status` update the WhatsApp identity alongside `contacts`. Kept as the proposal record.
 
@@ -327,12 +315,12 @@ Enums: `status` = blocked / failed / invalid / processing / valid ·
 contact_channels                                  unique (contact_id, channel)
   id, contact_id, organization_id, channel, inserted_at, updated_at
   optin_time, optin_method, optout_time, optout_method      ← consent (web first, in the opt-in work)
-  bsp_status, delivery_status (valid/invalid)               ← reachability (#5765)
-  last_message_at                                           ← session window (#5765)
+  bsp_status, delivery_status (valid/invalid)               ← reachability
+  last_message_at                                           ← session window
   metadata jsonb   (e.g. provider: gupshup / maytapi = today's WABA / WA)
 ```
-The web opt-in work creates it (for web consent); #5765 moves WhatsApp's `bsp_status`,
-`last_message_at` and opt-in onto the `(contact, whatsapp)` row with a backfill. The unique
+The web opt-in work would create it (for web consent), and WhatsApp's `bsp_status`,
+`last_message_at` and opt-in would move onto the `(contact, whatsapp)` row with a backfill. The unique
 `(contact_id, channel)` lets the trigger and `can_send_message_to?` find "this contact's WhatsApp
 state" in one indexed lookup. `contact_identities` stays credentials only.
 
@@ -349,18 +337,18 @@ Plus `set_session_status` from Elixir on every WA inbound (`bsp_status`).
 
 Implications:
 - Moving `last_message_at` / `bsp_status` onto the WhatsApp identity means the trigger /
-  `set_session_status` update that row too — shipped as a dual-write in #5913.
+  `set_session_status` update that row too — shipped as a dual-write.
 - The goal from the meeting ("message insert should be simple, derived fields in background") is
-  the separate perf ticket covering `is_*`, `last_message_number` and `updated_at`. Not #5703.
+  separate write-path performance work covering `is_*`, `last_message_number` and `updated_at`.
 
-### 12.5 Things the analysis found (outside #5703, worth tickets)
+### 12.5 Things the analysis found (outside identities)
 
 | Finding | Where | Impact |
 |---|---|---|
 | **Web inbound skips the blocked check.** WhatsApp inbound calls `contact_blocked?`; `WebMessage.receive_message` doesn't | `communications/message.ex:218` vs `web_message.ex` | A blocked contact can still send over the web |
 | **A WhatsApp optout blocks web group broadcasts** | `groups.ex:388` `is_nil(optout_time)` | Fixed by moving consent to identities |
 | **`session_uuid` is effectively always new.** `var_message_at` is declared but never assigned, so `current_diff` is NULL | `message_after_insert_callback`, `structure.sql` | Message sessions never group (pre-existing bug) |
-| **`structure.sql` is stale**: no `contact_type`, `first_message_number`, `messages.channel` | `priv/repo/structure.sql` | Regenerate in PR 2 |
+| **`structure.sql` is stale**: no `contact_type`, `first_message_number`, `messages.channel` | `priv/repo/structure.sql` | Regenerate it |
 | `update_profile_id_*` triggers exist only in `structure.sql`, not in any migration | `structure.sql:680-730` | A DB built from migrations alone may lack them; check |
 | `last_message_at` now means "last WhatsApp activity", but stats "daily active" and search ordering still read it as general activity | `stats.ex:365`, `searches.ex:542,556` | Web-only users don't count as active |
 | WhatsApp push-name overwrites `name` | `contacts.ex:1076-1100` | A linked person's web name can be replaced by their WA name |
@@ -368,11 +356,10 @@ Implications:
 ### 12.6 BigQuery (option B: keep the schema, fill it internally)
 - After the move, the contacts row builder (`bigquery_worker.ex:~989`) reads consent / bsp_status /
   last_message_at from the whatsapp identity and writes the same BQ columns, so there's no downstream change.
-- **`phone` (and `status`, `provider_status`) are `REQUIRED` in BQ.** Phone-less contacts exist from
-  #5703 on, so relax `phone` to `NULLABLE` (BigQuery allows REQUIRED → NULLABLE) before the first one,
-  or skip phone-less rows. Decide in #5703.
+- **`phone` (and `status`, `provider_status`) are `REQUIRED` in BQ.** Phone-less contacts can exist, so relax `phone` to `NULLABLE` (BigQuery allows REQUIRED → NULLABLE) before the first one,
+  or skip phone-less rows. *(Decided: relaxed to `NULLABLE` and pushed to every org first.)*
 
-### 12.7 Inbox "Not Responded" / "Not replied" per channel (with #5708, not #5703)
+### 12.7 Inbox "Not Responded" / "Not replied" per channel
 
 When the inbox gets WhatsApp-only and web-only views, each view uses only that channel's messages:
 
@@ -386,11 +373,10 @@ Example: NGO messages Asha on WhatsApp, she replies on web → combined view: re
 view: not responded · web view: replied.
 
 Per-channel is **added on top of** the contact-level flags, not a replacement. Two ways to get it,
-decided in #5708:
+not yet decided:
 
 | Option | How | Cost |
 |---|---|---|
 | Store | Per-channel flags on the channel state row; the trigger updates them on every message | One more write per message (hot path) |
-| Compute | "Latest message on this channel for this contact is inbound/outbound" from `messages` | Heavier inbox query; needs index `(contact_id, channel, message_number)` (#5660 deferred it to the ticket that adds the query) |
+| Compute | "Latest message on this channel for this contact is inbound/outbound" from `messages` | Heavier inbox query; needs index `(contact_id, channel, message_number)` (deferred until a query needs it) |
 
-No change in #5703.
