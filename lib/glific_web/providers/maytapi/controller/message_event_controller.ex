@@ -48,7 +48,7 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
   def reaction(conn, params) do
     organization_id = conn.assigns.organization_id
 
-    Task.Supervisor.start_child(Glific.TaskSupervisor, fn ->
+    Glific.Task.Supervisor.start_child(fn ->
       Repo.put_process_state(organization_id)
 
       params
