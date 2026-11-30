@@ -14,9 +14,11 @@ defmodule Glific.Communications.GroupMessage do
     Groups.WAGroupPhone,
     Groups.WAGroups,
     Messages,
+    Providers.Maytapi.ApiClient,
     Providers.Maytapi.Instrumentation,
     Repo,
     WAGroup.PendingReactionWorker,
+    WAGroup.PollVoteRefreshWorker,
     WAGroup.WAMessage,
     WAGroup.WaReaction,
     WAManagedPhones,
@@ -559,21 +561,137 @@ defmodule Glific.Communications.GroupMessage do
   defp reactor_phone(_reactor_id), do: {:error, :unresolved_reactor}
 
   @doc """
-  Callback to update the poll response for a message
+  Sets the vote count a Maytapi poll vote reports, publishes the poll and schedules a full refresh
   """
-  @spec update_poll_content(String.t(), map(), non_neg_integer()) :: any()
-  def update_poll_content(bsp_message_id, poll_content, org_id) do
-    WAMessage
-    |> where([wa_msg], wa_msg.bsp_id == ^bsp_message_id and wa_msg.organization_id == ^org_id)
-    |> Repo.update_all(set: [poll_content: poll_content, updated_at: DateTime.utc_now()])
+  @spec receive_poll_vote(map(), non_neg_integer()) ::
+          {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
+  def receive_poll_vote(params, org_id) do
+    with {:ok, option} <- vote_option(params["option"]),
+         {:ok, poll} <- fetch_by_whatsapp_id(params["msgId"], org_id),
+         {:ok, _job} <- PollVoteRefreshWorker.enqueue(poll.id, org_id),
+         {:ok, poll} <- set_option_votes(poll.id, option) do
+      publish_message_status(poll)
+      {:ok, poll}
+    else
+      {:error, reason} = error ->
+        Instrumentation.track_action("receive_poll_vote", :failure, org_id)
 
-    fetch_and_publish_message_status(bsp_message_id)
+        Logger.info(
+          "Skipping Maytapi poll vote for org #{org_id}: #{Glific.SafeLog.safe_inspect(reason)}"
+        )
+
+        error
+    end
   end
 
-  @spec fetch_and_publish_message_status(String.t()) :: any()
-  defp fetch_and_publish_message_status(bsp_message_id) do
-    with {:ok, message} <- Repo.fetch_by(WAMessage, %{bsp_id: bsp_message_id}) do
-      publish_message_status(message)
+  @spec vote_option(any()) :: {:ok, map()} | {:error, :missing_vote_option}
+  defp vote_option(%{"name" => name, "votes" => votes} = option)
+       when is_binary(name) and is_integer(votes),
+       do: {:ok, option}
+
+  defp vote_option(_option), do: {:error, :missing_vote_option}
+
+  @spec set_option_votes(non_neg_integer(), map()) ::
+          {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
+  defp set_option_votes(poll_id, option),
+    do: update_locked_poll(poll_id, &put_option_votes(&1, option))
+
+  # vote events and refreshes for the same poll can run at once, so the row is locked to keep
+  # one from overwriting the other's change
+  @spec update_locked_poll(non_neg_integer(), (map() | nil -> {:ok, map()} | {:error, atom()})) ::
+          {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
+  defp update_locked_poll(poll_id, update_content) do
+    Repo.transaction(fn ->
+      poll =
+        WAMessage
+        |> where([wa_msg], wa_msg.id == ^poll_id)
+        |> lock("FOR UPDATE")
+        |> Repo.one()
+
+      with {:ok, poll_content} <- update_content.(poll.poll_content),
+           {:ok, poll} <- WAMessages.update_message(poll, %{poll_content: poll_content}) do
+        poll
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  @doc """
+  Replaces a poll's options with the options, vote counts and voters Maytapi currently reports
+  """
+  @spec refresh_poll(non_neg_integer(), non_neg_integer()) ::
+          {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom() | String.t()}
+  def refresh_poll(poll_id, org_id) do
+    with {:ok, poll} <- Repo.fetch_by(WAMessage, %{id: poll_id, organization_id: org_id}),
+         {:ok, phone_id} <- poll_phone_id(poll),
+         {:ok, message} <- ApiClient.get_message(org_id, phone_id, poll.bsp_id),
+         {:ok, options} <- poll_options(message),
+         {:ok, poll} <-
+           update_locked_poll(poll.id, &{:ok, Map.put(&1 || %{}, "options", options)}) do
+      publish_message_status(poll)
+      {:ok, poll}
+    else
+      {:error, reason} = error ->
+        Instrumentation.track_action("refresh_poll", :failure, org_id)
+
+        Logger.info(
+          "Could not refresh Maytapi poll #{poll_id} for org #{org_id}: #{Glific.SafeLog.safe_inspect(reason)}"
+        )
+
+        error
+    end
+  end
+
+  @spec poll_phone_id(WAMessage.t()) ::
+          {:ok, non_neg_integer()} | {:error, :missing_managed_phone}
+  defp poll_phone_id(poll) do
+    case Repo.preload(poll, :wa_managed_phone).wa_managed_phone do
+      %{phone_id: phone_id} when is_integer(phone_id) -> {:ok, phone_id}
+      _ -> {:error, :missing_managed_phone}
+    end
+  end
+
+  # an empty option list would wipe the stored result, so it is treated as a failed fetch
+  @spec poll_options(map()) :: {:ok, [map()]} | {:error, :missing_poll_options}
+  defp poll_options(%{"options" => [_ | _] = options}) do
+    {:ok,
+     Enum.map(options, fn option ->
+       %{
+         "id" => option["id"],
+         "name" => option["name"],
+         "votes" => option["votes"] || 0,
+         "voters" => Enum.map(option["voters"] || [], &voter_phone/1)
+       }
+     end)}
+  end
+
+  defp poll_options(_message), do: {:error, :missing_poll_options}
+
+  # voters arrive as "<phone>@c.us"; a voter WhatsApp did not share a number for keeps its @lid id
+  @spec voter_phone(String.t()) :: String.t()
+  defp voter_phone(voter) do
+    case String.split(voter, "@") do
+      [phone, "c.us"] -> phone
+      _ -> voter
+    end
+  end
+
+  # options are matched by name because poll option names are unique within a poll
+  @spec put_option_votes(map() | nil, map()) :: {:ok, map()} | {:error, :unknown_poll_option}
+  defp put_option_votes(poll_content, %{"name" => name, "votes" => votes}) do
+    options = (poll_content || %{})["options"] || []
+
+    if Enum.any?(options, &(&1["name"] == name)) do
+      options =
+        Enum.map(options, fn
+          %{"name" => ^name} = stored_option -> Map.put(stored_option, "votes", votes)
+          stored_option -> stored_option
+        end)
+
+      {:ok, Map.put(poll_content, "options", options)}
+    else
+      {:error, :unknown_poll_option}
     end
   end
 
