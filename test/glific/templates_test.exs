@@ -13,7 +13,6 @@ defmodule Glific.TemplatesTest do
     Notifications.Notification,
     Partners,
     Providers.Gupshup,
-    Providers.Gupshup.PartnerAPI,
     Providers.GupshupEnterprise.Template,
     Seeds.SeedsDev,
     Seeds.SeedsMigration,
@@ -923,6 +922,52 @@ defmodule Glific.TemplatesTest do
 
       assert {:error, ["BSP", "Couldn't submit for approval: Template media not found"]} =
                Templates.create_session_template(attrs)
+    end
+
+    test "TemplateWorker cancels the job and notifies the org when a bulk-applied template fails",
+         attrs do
+      Tesla.Mock.mock(fn
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"token" => %{"token" => "Fake Token"}})
+          }
+      end)
+
+      language = language_fixture()
+
+      template = %{
+        "body" => "Your train ticket no. {{1}}",
+        "label" => "New Label",
+        "language_id" => language.id,
+        "is_hsm" => true,
+        "type" => "image",
+        "shortcode" => "ticket_update_status",
+        "category" => "ACCOUNT_UPDATE",
+        "example" => "Your train ticket no. [1234]",
+        "organization_id" => attrs.organization_id,
+        "message_media_id" => 0
+      }
+
+      job = %Oban.Job{
+        args: %{
+          "title" => "ticket_update_status",
+          "organization_id" => attrs.organization_id,
+          "template" => template
+        }
+      }
+
+      message =
+        "Failed to apply template ticket_update_status: Couldn't submit for approval: Template media not found"
+
+      assert {:cancel, ^message} = TemplateWorker.perform(job)
+
+      assert Repo.exists?(
+               from n in Notification,
+                 where:
+                   n.organization_id == ^attrs.organization_id and
+                     n.category == "HSM template" and n.message == ^message
+             )
     end
 
     test "create_session_template/1 for HSM button template should submit it for approval",

@@ -92,16 +92,17 @@ defmodule Glific do
     end
   end
 
+  @percent_escape ~r/%[0-9A-Fa-f]{2}/
+
   @spec encode_path_segment(String.t()) :: String.t()
   defp encode_path_segment(segment) do
-    decoded =
-      try do
-        URI.decode(segment)
-      rescue
-        ArgumentError -> segment
-      end
-
-    URI.encode(decoded, &path_segment_char?/1)
+    @percent_escape
+    |> Regex.split(segment, include_captures: true)
+    |> Enum.map_join(fn piece ->
+      if Regex.match?(~r/\A%[0-9A-Fa-f]{2}\z/, piece),
+        do: piece,
+        else: URI.encode(piece, &path_segment_char?/1)
+    end)
   end
 
   @spec path_segment_char?(char()) :: boolean()

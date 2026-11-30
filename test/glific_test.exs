@@ -114,6 +114,14 @@ defmodule GlificTest do
       url = "https://example.com/a+b(1).jpg?token=abc&x=1"
       assert Glific.encode_url_path(url) == url
     end
+
+    test "keeps existing escapes exactly as they are, so a signed URL is not altered" do
+      url = "https://storage.googleapis.com/b/a%2Bb%2fc%20d.mp4?X-Goog-Signature=abc"
+      assert Glific.encode_url_path(url) == url
+
+      assert Glific.encode_url_path("https://example.com/a%2Bb c.mp4") ==
+               "https://example.com/a%2Bb%20c.mp4"
+    end
   end
 
   describe "mask_phone_number/1" do
