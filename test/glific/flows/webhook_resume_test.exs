@@ -80,6 +80,50 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.aggregate(LlmCall, :count) == 1
   end
 
+  test "a delivery that read the context before another resumed it cannot claim it", %{
+    organization_id: organization_id
+  } do
+    flow = async_then_wait_for_result_flow(organization_id)
+    {contact, webhook_log, flow} = build_await_context(organization_id, flow)
+
+    stale_read = FlowContext.await_webhook_context(contact.id, flow.id, webhook_log.id)
+    Webhook.resume(organization_id, %{"success" => true}, callback(contact, flow, webhook_log))
+
+    context = Repo.get!(FlowContext, stale_read.id)
+    assert context.is_await_result
+    assert context.node_uuid == wait_for_result_node_uuid()
+
+    assert FlowContext.claim_await_result(stale_read, webhook_log.id) == nil
+    assert Repo.get!(FlowContext, stale_read.id).is_await_result
+  end
+
+  test "a delivery that read the context cannot claim it once re-parked on a newer call", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+
+    stale_read = FlowContext.await_webhook_context(contact.id, flow.id, webhook_log.id)
+    Webhook.resume(organization_id, %{"success" => true}, callback(contact, flow, webhook_log))
+
+    # the same flow parks again on a fresh async call at the same node
+    {:ok, _context} =
+      FlowContext
+      |> Repo.get!(stale_read.id)
+      |> FlowContext.update_flow_context(%{
+        node_uuid: stale_read.node_uuid,
+        is_await_result: true,
+        completed_at: nil
+      })
+
+    Fixtures.webhook_log_fixture(%{
+      organization_id: organization_id,
+      flow_context_id: stale_read.id
+    })
+
+    assert FlowContext.claim_await_result(stale_read, webhook_log.id) == nil
+    assert Repo.get!(FlowContext, stale_read.id).is_await_result
+  end
+
   test "a duplicate callback does not resume the flow that moved on to wait_for_result", %{
     organization_id: organization_id
   } do

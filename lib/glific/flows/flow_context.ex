@@ -1017,40 +1017,43 @@ defmodule Glific.Flows.FlowContext do
     |> Repo.one()
   end
 
-  @doc "Claim the contact's context parked on the given async webhook call, or nil if another delivery has it."
-  @spec claim_webhook_context(non_neg_integer, non_neg_integer, non_neg_integer) ::
+  @doc "Return the contact's context still parked on the given async webhook call, or nil."
+  @spec await_webhook_context(non_neg_integer, non_neg_integer, non_neg_integer) ::
           FlowContext.t() | nil
-  def claim_webhook_context(contact_id, flow_id, webhook_log_id) do
-    latest_webhook_log =
-      WebhookLog
-      |> where([w], w.flow_context_id == parent_as(:context).id)
-      |> order_by([w], desc: w.inserted_at, desc: w.id)
-      |> limit(1)
-      |> select([w], w.id)
-
+  def await_webhook_context(contact_id, flow_id, webhook_log_id) do
     contact_id
     |> await_context_query(flow_id)
-    |> where([fc], ^webhook_log_id in subquery(latest_webhook_log))
+    |> where([fc], ^webhook_log_id in subquery(latest_webhook_log_query()))
     |> Repo.one()
     |> parked_at_async_webhook()
-    |> claim_await_result()
   end
 
-  # Overlapping deliveries of one callback can both read the context as awaiting; only the one
-  # whose conditional update clears is_await_result may resume it. wakeup_at stays set so the
-  # timeout still fails the flow if the resume crashes before wakeup_one.
-  @spec claim_await_result(FlowContext.t() | nil) :: FlowContext.t() | nil
-  defp claim_await_result(nil), do: nil
-
-  defp claim_await_result(context) do
+  @doc "Claim a context read by await_webhook_context/3 for resuming, or nil if it has changed since."
+  @spec claim_await_result(FlowContext.t(), non_neg_integer) :: FlowContext.t() | nil
+  def claim_await_result(context, webhook_log_id) do
+    # Overlapping deliveries of one callback can both read the context. Matching the node and
+    # newest log as well as the flag stops a late one claiming it after the first delivery has
+    # re-parked it on wait_for_result or a newer call. wakeup_at stays set so the timeout still
+    # fails the flow if the resume crashes before wakeup_one.
     FlowContext
-    |> where([fc], fc.id == ^context.id and fc.is_await_result == true)
-    |> where([fc], is_nil(fc.completed_at))
+    |> from(as: :context)
+    |> where([fc], fc.id == ^context.id and fc.node_uuid == ^context.node_uuid)
+    |> where([fc], fc.is_await_result == true and is_nil(fc.completed_at))
+    |> where([fc], ^webhook_log_id in subquery(latest_webhook_log_query()))
     |> Repo.update_all(set: [is_await_result: false])
     |> case do
       {1, _} -> %{context | is_await_result: false}
       _ -> nil
     end
+  end
+
+  @spec latest_webhook_log_query() :: Ecto.Query.t()
+  defp latest_webhook_log_query do
+    WebhookLog
+    |> where([w], w.flow_context_id == parent_as(:context).id)
+    |> order_by([w], desc: w.inserted_at, desc: w.id)
+    |> limit(1)
+    |> select([w], w.id)
   end
 
   # wait_for_result also sets is_await_result without writing a webhook log, so a context that
