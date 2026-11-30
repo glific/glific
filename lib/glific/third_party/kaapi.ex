@@ -914,16 +914,13 @@ defmodule Glific.ThirdParty.Kaapi do
     end
   end
 
-  @recommended_models [
-    {"gpt-5.6-luna", "Best value"},
-    {"gpt-5-nano", "Fastest"},
-    {"gpt-5-mini", "Budget"},
-    {"gpt-5.6-terra", "All-rounder"},
-    {"gpt-5.4", "All-rounder"}
-  ]
-  @to_be_deprecated_models ~w(gpt-4o gpt-4o-mini)
+  @recommended_models [{"gpt-6-luna", "Best value"}]
+  @deprecated_models ~w(
+    gpt-4o gpt-4o-mini gpt-4.1 gpt-4.1-mini gpt-4.1-nano
+    gpt-5 gpt-5-mini gpt-5-nano gpt-5.1 gpt-5.4-nano
+  )
 
-  # Deliberately still gpt-4o. Moving the default to gpt-5.6-luna changes the model every
+  # Deliberately still gpt-4o. Moving the default to gpt-6-luna changes the model every
   # assistant created without an explicit one is persisted with, so it is held back from
   # the dropdown categorisation change.
   @default_model "gpt-4o"
@@ -951,8 +948,8 @@ defmodule Glific.ThirdParty.Kaapi do
         entry = List.keyfind(@recommended_models, model_name, 0) ->
           %{category: "recommended", badge: elem(entry, 1)}
 
-        model_name in @to_be_deprecated_models ->
-          %{category: "to_be_deprecated", badge: "Deprecating"}
+        model_name in @deprecated_models ->
+          %{category: "deprecated", badge: "Deprecated"}
 
         true ->
           %{category: "all", badge: nil}
