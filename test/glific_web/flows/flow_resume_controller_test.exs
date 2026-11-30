@@ -1,6 +1,7 @@
 defmodule GlificWeb.Flows.FlowResumeControllerTest do
   use GlificWeb.ConnCase
   use Publicist
+  import Glific.WebhookTestHelpers, only: [create_await_context: 2]
   import Mock
 
   alias Glific.{
@@ -77,7 +78,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       wait_time = 60
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -169,7 +170,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       wait_time = 60
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -237,7 +238,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -302,7 +303,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -439,7 +440,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -499,7 +500,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -554,9 +555,10 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       assert json_response(conn, 200) == ""
     end
 
-    test "resumes flow with No Response when success: true but no webhook_log_id", %{
-      conn: %{assigns: %{organization_id: organization_id}} = conn
-    } do
+    test "a signed callback without a webhook_log_id does not resume a flow waiting on an async call",
+         %{
+           conn: %{assigns: %{organization_id: organization_id}} = conn
+         } do
       contact = Fixtures.contact_fixture()
       timestamp = DateTime.utc_now() |> DateTime.to_unix(:microsecond)
 
@@ -595,7 +597,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "success" => true
       }
 
-      {:ok, _context} =
+      {:ok, context} =
         FlowContext.create_flow_context(%{
           contact_id: contact.id,
           flow_id: flow.id,
@@ -609,6 +611,9 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
 
       conn = post(conn, "/webhook/flow_resume", params)
       assert json_response(conn, 200) == ""
+
+      await_supervised_tasks()
+      assert Repo.get!(FlowContext, context.id).is_await_result
     end
 
     test "voice_flow_resume resumes the flow after voice post-processing", %{
@@ -660,7 +665,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -754,7 +759,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -812,7 +817,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -896,7 +901,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
@@ -967,6 +972,19 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       }
 
       signature = Glific.signature(organization_id, Jason.encode!(signature_payload), timestamp)
+      [node | _tail] = flow.nodes
+
+      {:ok, _context} =
+        create_await_context(webhook_log, %{
+          contact_id: contact.id,
+          flow_id: flow.id,
+          flow_uuid: flow.uuid,
+          uuid_map: %{},
+          organization_id: organization_id,
+          wakeup_at: DateTime.add(DateTime.utc_now(), 60),
+          is_await_result: true,
+          node_uuid: node.uuid
+        })
 
       # The shape maybe_upload_tts_audio/1 produces after a failed GCS upload.
       response = %{
@@ -1080,6 +1098,20 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       contact = Fixtures.contact_fixture()
       timestamp = DateTime.utc_now() |> DateTime.to_unix(:microsecond)
       flow = Flow.get_loaded_flow(organization_id, "published", %{keyword: "call_and_wait"})
+      [node | _tail] = flow.nodes
+      webhook_log = Fixtures.webhook_log_fixture(%{organization_id: organization_id})
+
+      {:ok, _context} =
+        create_await_context(webhook_log, %{
+          contact_id: contact.id,
+          flow_id: flow.id,
+          flow_uuid: flow.uuid,
+          uuid_map: %{},
+          organization_id: organization_id,
+          wakeup_at: DateTime.add(DateTime.utc_now(), 60),
+          is_await_result: true,
+          node_uuid: node.uuid
+        })
 
       signature_payload = %{
         "organization_id" => organization_id,
@@ -1097,6 +1129,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "contact_id" => contact.id,
         "signature" => signature,
         "timestamp" => timestamp,
+        "webhook_log_id" => webhook_log.id,
         "result_name" => "response"
       }
 
@@ -1208,7 +1241,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       [node | _tail] = flow.nodes
 
       {:ok, _context} =
-        FlowContext.create_flow_context(%{
+        create_await_context(webhook_log, %{
           contact_id: contact.id,
           flow_id: flow.id,
           flow_uuid: flow.uuid,
