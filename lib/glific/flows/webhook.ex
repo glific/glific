@@ -536,14 +536,21 @@ defmodule Glific.Flows.Webhook do
   defp resume(organization_id, result, response, contact) do
     webhook_log_id = response["webhook_log_id"]
 
-    case FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
+    awaiting = fn ->
+      FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id)
+    end
+
+    # Looked up again after the upload: it is a GCS round trip, and the timeout may wake the
+    # flow meanwhile.
+    with %FlowContext{} <- awaiting.(),
+         response = maybe_upload_tts_audio(response),
+         %FlowContext{} = context <- awaiting.() do
+      resume_flow(organization_id, result, response, contact, context)
+    else
       nil ->
         Logger.info(
           "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
         )
-
-      context ->
-        resume_flow(organization_id, result, response, contact, context)
     end
 
     :ok
@@ -551,7 +558,6 @@ defmodule Glific.Flows.Webhook do
 
   @spec resume_flow(non_neg_integer(), map(), map(), Contact.t(), FlowContext.t()) :: :ok
   defp resume_flow(organization_id, result, response, contact, context) do
-    response = maybe_upload_tts_audio(response)
     update_log(response["webhook_log_id"], callback_log_message(result, response))
 
     shaped = Dispatcher.callback(response["webhook_name"], result, response)
@@ -663,7 +669,7 @@ defmodule Glific.Flows.Webhook do
 
   @doc """
   Upload base64 TTS audio (when present) to GCS, replacing the inline payload
-  with the media URL. Called only for a callback that resumes its flow.
+  with the media URL. Called only for a callback whose flow is still waiting on it.
   """
   @spec maybe_upload_tts_audio(map()) :: map()
   def maybe_upload_tts_audio(%{"output_type" => "audio", "message" => base64_audio} = response) do

@@ -79,6 +79,34 @@ defmodule Glific.Flows.WebhookResumeTest do
     end
   end
 
+  test "a TTS callback whose flow timed out during the upload is dropped", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+    context_id = webhook_log.flow_context_id
+
+    tts_callback =
+      contact
+      |> callback(flow, webhook_log, Base.encode64("audio bytes"))
+      |> Map.merge(%{"output_type" => "audio", "organization_id" => organization_id})
+
+    time_out_during_upload = fn _local, _remote, _organization_id ->
+      FlowContext
+      |> Repo.get!(context_id)
+      |> Repo.preload(:flow)
+      |> FlowContext.wakeup_one()
+
+      {:ok, %{url: "https://audio.mp3"}}
+    end
+
+    with_mock GcsWorker, [:passthrough], upload_media: time_out_during_upload do
+      Webhook.resume(organization_id, %{"success" => true}, tts_callback)
+    end
+
+    refute Map.has_key?(Repo.get!(FlowContext, context_id).results, "answer")
+    assert Repo.aggregate(LlmCall, :count) == 0
+  end
+
   test "a duplicate callback does not resume the flow that moved on to wait_for_result", %{
     organization_id: organization_id
   } do
