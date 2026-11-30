@@ -536,7 +536,7 @@ defmodule Glific.Flows.Webhook do
   defp resume(organization_id, result, response, contact) do
     webhook_log_id = response["webhook_log_id"]
 
-    case FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
+    case FlowContext.claim_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
       nil ->
         Logger.info(
           "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"

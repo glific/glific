@@ -58,6 +58,28 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.aggregate(LlmCall, :count) == 1
   end
 
+  test "overlapping deliveries of one callback resume the flow once", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+
+    1..5
+    |> Enum.map(fn n ->
+      Task.async(fn ->
+        Repo.put_process_state(organization_id)
+
+        Webhook.resume(
+          organization_id,
+          %{"success" => true},
+          callback(contact, flow, webhook_log, "answer #{n}")
+        )
+      end)
+    end)
+    |> Task.await_many()
+
+    assert Repo.aggregate(LlmCall, :count) == 1
+  end
+
   test "a duplicate callback does not resume the flow that moved on to wait_for_result", %{
     organization_id: organization_id
   } do
