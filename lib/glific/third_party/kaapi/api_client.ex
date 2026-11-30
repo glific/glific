@@ -82,9 +82,7 @@ defmodule Glific.ThirdParty.Kaapi.ApiClient do
     |> parse_kaapi_response()
   end
 
-  @doc """
-  Starts the async speech-to-speech chain (STT -> RAG -> TTS) in Kaapi.
-  """
+  @doc "Starts the async speech-to-speech chain (STT -> RAG -> TTS) in Kaapi."
   @spec call_sts(map(), binary()) :: {:ok, any()} | {:error, any()}
   def call_sts(payload, org_api_key) do
     opts = [adapter: [recv_timeout: 60_000]]

@@ -116,10 +116,7 @@ defmodule Glific.Flows.Webhooks.Kaapi do
     end
   end
 
-  @doc """
-  Dispatches the async speech-to-speech chain (`/api/v1/llm/chain/sts`): STT, RAG against the
-  assistant's stored config, and TTS in one call. Kaapi POSTs one callback per block.
-  """
+  @doc "Dispatches the async Kaapi speech-to-speech chain (STT -> LLM -> TTS) for a voice note."
   @spec call_sts(map(), list(), String.t(), map(), map()) :: map()
   def call_sts(fields, headers, callback_url, request_metadata, audio) do
     {_, org_api_key} = Enum.find(headers, {nil, nil}, fn {key, _v} -> key == "X-API-KEY" end)

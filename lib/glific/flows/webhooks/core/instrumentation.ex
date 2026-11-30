@@ -280,11 +280,7 @@ defmodule Glific.Flows.Webhooks.Instrumentation do
       :ok
   end
 
-  @doc """
-  Emit the gap between consecutive callbacks of a Kaapi chain call as the `kaapi_chain_latency`
-  distribution, tagged by chain (the call type), block component and status. Observational — an
-  emit failure is logged, never raised.
-  """
+  @doc "Emits a Kaapi chain block's latency as `kaapi_chain_latency`; an emit failure is only logged."
   @spec track_chain_block(number(), map()) :: :ok
   def track_chain_block(duration_ms, tags) do
     Appsignal.add_distribution_value("kaapi_chain_latency", duration_ms, %{

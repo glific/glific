@@ -300,11 +300,11 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
         2_000_000
       )
 
-      %{base: base, ctx: %{organization_id: organization_id}}
+      %{base: base, callback_context: %{organization_id: organization_id}}
     end
 
     test "a successful final callback carries the answer, transcript, audio and conversation",
-         %{base: base, ctx: ctx} do
+         %{base: base, callback_context: callback_context} do
       response = Map.put(base, "message", "https://x/a.ogg")
 
       assert %{
@@ -313,11 +313,11 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
                "transcript" => "hello",
                "media_url" => "https://x/a.ogg",
                "thread_id" => "conv_9"
-             } = VoiceSts.handle_callback(%{"success" => true}, response, ctx)
+             } = VoiceSts.handle_callback(%{"success" => true}, response, callback_context)
     end
 
     test "the answer comes from the LLM block even when the transcript is logged after it",
-         %{ctx: ctx, organization_id: organization_id} do
+         %{callback_context: callback_context, organization_id: organization_id} do
       log = Fixtures.webhook_log_fixture(%{organization_id: organization_id})
 
       block = %{
@@ -343,10 +343,13 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
       response = %{"webhook_log_id" => log.id, "message" => "https://x/a.ogg"}
 
       assert %{"message" => "the answer", "transcript" => "hello"} =
-               VoiceSts.handle_callback(%{"success" => true}, response, ctx)
+               VoiceSts.handle_callback(%{"success" => true}, response, callback_context)
     end
 
-    test "a degraded chain resumes with the text answer and no audio", %{base: base, ctx: ctx} do
+    test "a degraded chain resumes with the text answer and no audio", %{
+      base: base,
+      callback_context: callback_context
+    } do
       response = Map.merge(base, %{"chain_degraded" => true, "success" => true})
 
       assert %{
@@ -354,27 +357,34 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
                "transcript" => "hello",
                "media_url" => nil,
                "tts_failed" => true
-             } = VoiceSts.handle_callback(%{"success" => false}, response, ctx)
+             } = VoiceSts.handle_callback(%{"success" => false}, response, callback_context)
     end
 
     test "a failed audio upload passes the failure and its reason through",
-         %{base: base, ctx: ctx} do
+         %{base: base, callback_context: callback_context} do
       response = Map.merge(base, %{"success" => false, "reason" => "GCS upload failed"})
-      assert VoiceSts.handle_callback(%{"success" => true}, response, ctx) == response
+
+      assert VoiceSts.handle_callback(%{"success" => true}, response, callback_context) ==
+               response
     end
 
-    test "a failed chain passes through untouched", %{base: base, ctx: ctx} do
+    test "a failed chain passes through untouched", %{
+      base: base,
+      callback_context: callback_context
+    } do
       response = Map.put(base, "reason", "boom")
-      assert VoiceSts.handle_callback(%{"success" => false}, response, ctx) == response
+
+      assert VoiceSts.handle_callback(%{"success" => false}, response, callback_context) ==
+               response
     end
 
     test "a final callback with no logged answer resumes with an empty message",
-         %{ctx: ctx, organization_id: organization_id} do
+         %{callback_context: callback_context, organization_id: organization_id} do
       empty_log = Fixtures.webhook_log_fixture(%{organization_id: organization_id})
       response = %{"webhook_log_id" => empty_log.id, "message" => "https://x/a.ogg"}
 
       assert %{"message" => "", "media_url" => "https://x/a.ogg"} =
-               VoiceSts.handle_callback(%{"success" => true}, response, ctx)
+               VoiceSts.handle_callback(%{"success" => true}, response, callback_context)
     end
   end
 

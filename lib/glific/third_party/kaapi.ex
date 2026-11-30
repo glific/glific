@@ -618,10 +618,7 @@ defmodule Glific.ThirdParty.Kaapi do
   defp tts_model("google", _model), do: model_config(:tts_model)
   defp tts_model(_provider, model), do: model || ""
 
-  @doc """
-  TTS step for the speech-to-speech chain: Gemini flash-lite TTS with the voice the
-  `text_to_speech` node uses (the node's `voice`, else the Google default), as WhatsApp-ready ogg.
-  """
+  @doc "Gemini TTS step for the speech-to-speech chain: the node's voice (or the default), as ogg."
   @spec sts_tts_step(String.t() | nil) :: map()
   def sts_tts_step(voice) do
     %{
