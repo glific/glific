@@ -554,9 +554,10 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       assert json_response(conn, 200) == ""
     end
 
-    test "a signed callback without a webhook_log_id is rejected without resuming", %{
-      conn: %{assigns: %{organization_id: organization_id}} = conn
-    } do
+    test "a signed callback without a webhook_log_id does not resume a flow waiting on an async call",
+         %{
+           conn: %{assigns: %{organization_id: organization_id}} = conn
+         } do
       contact = Fixtures.contact_fixture()
       timestamp = DateTime.utc_now() |> DateTime.to_unix(:microsecond)
 

@@ -1025,7 +1025,15 @@ defmodule Glific.Flows.FlowContext do
     |> await_context_query(flow_id)
     |> where([fc], ^webhook_log_id in subquery(latest_webhook_log_query()))
     |> Repo.one()
-    |> parked_at_async_webhook()
+    |> keep_if(&at_async_webhook_node?/1)
+  end
+
+  @doc "Return the contact's context awaiting a result anywhere but an async webhook node, or nil."
+  @spec await_result_context(non_neg_integer, non_neg_integer) :: FlowContext.t() | nil
+  def await_result_context(contact_id, flow_id) do
+    contact_id
+    |> await_context(flow_id)
+    |> keep_if(&(not at_async_webhook_node?(&1)))
   end
 
   @spec latest_webhook_log_query() :: Ecto.Query.t()
@@ -1037,21 +1045,20 @@ defmodule Glific.Flows.FlowContext do
     |> select([w], w.id)
   end
 
+  @spec keep_if(FlowContext.t() | nil, (FlowContext.t() -> boolean())) :: FlowContext.t() | nil
+  defp keep_if(nil, _keep?), do: nil
+  defp keep_if(context, keep?), do: if(keep?.(context), do: context)
+
   # wait_for_result also sets is_await_result without writing a webhook log, so a context that
   # moved on to one still has the earlier call as its latest log.
-  @spec parked_at_async_webhook(FlowContext.t() | nil) :: FlowContext.t() | nil
-  defp parked_at_async_webhook(nil), do: nil
-
-  defp parked_at_async_webhook(context) do
-    with {:ok, %Flow{} = flow} <-
-           Flows.get_cached_flow(
-             context.organization_id,
-             {:flow_uuid, context.flow_uuid, context.status}
-           ),
-         true <- current_node_async_webhook?(flow, context) do
-      context
-    else
-      _ -> nil
+  @spec at_async_webhook_node?(FlowContext.t()) :: boolean()
+  defp at_async_webhook_node?(context) do
+    case Flows.get_cached_flow(
+           context.organization_id,
+           {:flow_uuid, context.flow_uuid, context.status}
+         ) do
+      {:ok, %Flow{} = flow} -> current_node_async_webhook?(flow, context)
+      _ -> false
     end
   end
 

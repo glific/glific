@@ -150,7 +150,7 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.aggregate(LlmCall, :count) == 1
   end
 
-  test "a signed callback without a webhook log id is rejected", %{
+  test "a signed callback validates without a webhook log id", %{
     organization_id: organization_id
   } do
     {contact, webhook_log, flow} = build_await_context(organization_id)
@@ -164,10 +164,61 @@ defmodule Glific.Flows.WebhookResumeTest do
 
     assert Webhook.valid_callback?(organization_id, callback_metadata)
 
-    refute Webhook.valid_callback?(
+    assert Webhook.valid_callback?(
              organization_id,
              Map.delete(callback_metadata, "webhook_log_id")
            )
+  end
+
+  test "a callback without a webhook log id resumes a flow waiting at wait_for_result", %{
+    organization_id: organization_id
+  } do
+    flow = async_then_wait_for_result_flow(organization_id)
+    contact = Fixtures.contact_fixture(%{organization_id: organization_id})
+
+    {:ok, context} =
+      FlowContext.create_flow_context(%{
+        contact_id: contact.id,
+        flow_id: flow.id,
+        flow_uuid: flow.uuid,
+        uuid_map: %{},
+        organization_id: organization_id,
+        is_await_result: true,
+        wakeup_at: DateTime.add(DateTime.utc_now(), 60),
+        node_uuid: wait_for_result_node_uuid()
+      })
+
+    with_mock Appsignal, [:passthrough], increment_counter: fn _, _, _ -> :ok end do
+      Webhook.resume(
+        organization_id,
+        %{"success" => true},
+        callback_without_log_id(contact, flow)
+      )
+
+      assert_called_exactly(
+        Appsignal.increment_counter("flow_webhook_callback_without_log_id", 1, %{
+          organization_id: organization_id,
+          webhook_name: "unknown"
+        }),
+        1
+      )
+    end
+
+    context = Repo.get!(FlowContext, context.id)
+    refute context.is_await_result
+    assert context.results["answer"]["message"] == "external answer"
+  end
+
+  test "a callback without a webhook log id does not resume a flow waiting on an async call", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+
+    Webhook.resume(organization_id, %{"success" => true}, callback_without_log_id(contact, flow))
+
+    assert Repo.get!(FlowContext, webhook_log.flow_context_id).is_await_result
+    assert Repo.get!(WebhookLog, webhook_log.id).response_json == webhook_log.response_json
+    assert Repo.aggregate(LlmCall, :count) == 0
   end
 
   defp callback(contact, flow, webhook_log, message \\ "first answer") do
@@ -179,6 +230,16 @@ defmodule Glific.Flows.WebhookResumeTest do
       "call_type" => "llm",
       "success" => true,
       "message" => message
+    }
+  end
+
+  defp callback_without_log_id(contact, flow) do
+    %{
+      "contact_id" => contact.id,
+      "flow_id" => flow.id,
+      "result_name" => "answer",
+      "success" => true,
+      "message" => "external answer"
     }
   end
 end
