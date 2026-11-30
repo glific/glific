@@ -76,11 +76,6 @@ defmodule Glific.Flows.Webhook do
           {:ok, WebhookLog.t()} | {:error, Ecto.Changeset.t()}
   def mark_timeout(webhook_log_id), do: update_log(webhook_log_id, @timeout_error)
 
-  # Async callbacks without a webhook_log_id (e.g. non-Kaapi resumes) skip the log write.
-  @spec maybe_update_log(non_neg_integer() | nil, map() | binary()) :: any()
-  defp maybe_update_log(nil, _message), do: :ok
-  defp maybe_update_log(webhook_log_id, message), do: update_log(webhook_log_id, message)
-
   @doc """
   Update a webhook log with the given message.
   """
@@ -534,33 +529,29 @@ defmodule Glific.Flows.Webhook do
     :ok
   end
 
-  # A callback for a timed-out call is dropped whole: its flow already took the Failure branch,
-  # and await_context/2 matches on contact + flow only, so resuming would hand this stale result
-  # to whichever async node the contact is parked at now.
+  # A callback resumes only the context still parked on its own call. A late, duplicate or stale
+  # callback is dropped whole, or it would hand its result to whichever async call the contact's
+  # flow is parked on now.
   @spec resume(non_neg_integer(), map(), map(), Contact.t()) :: :ok
   defp resume(organization_id, result, response, contact) do
     webhook_log_id = response["webhook_log_id"]
 
-    if timed_out?(webhook_log_id) do
-      Logger.info(
-        "Dropping async webhook callback after timeout: webhook_log_id=#{webhook_log_id}"
-      )
-    else
-      resume_flow(organization_id, result, response, contact)
+    case FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
+      nil ->
+        Logger.info(
+          "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
+        )
+
+      context ->
+        resume_flow(organization_id, result, response, contact, context)
     end
 
     :ok
   end
 
-  @spec timed_out?(non_neg_integer() | nil) :: boolean()
-  defp timed_out?(nil), do: false
-
-  defp timed_out?(webhook_log_id),
-    do: Repo.get_by(WebhookLog, id: webhook_log_id, error: @timeout_error) != nil
-
-  @spec resume_flow(non_neg_integer(), map(), map(), Contact.t()) :: :ok
-  defp resume_flow(organization_id, result, response, contact) do
-    maybe_update_log(response["webhook_log_id"], callback_log_message(result, response))
+  @spec resume_flow(non_neg_integer(), map(), map(), Contact.t(), FlowContext.t()) :: :ok
+  defp resume_flow(organization_id, result, response, contact, context) do
+    update_log(response["webhook_log_id"], callback_log_message(result, response))
 
     shaped = Dispatcher.callback(response["webhook_name"], result, response)
 
@@ -568,7 +559,7 @@ defmodule Glific.Flows.Webhook do
 
     FlowContext.resume_contact_flow(
       contact,
-      response["flow_id"],
+      context,
       %{response_key => shaped},
       resume_message(result, response, organization_id)
     )
@@ -597,14 +588,13 @@ defmodule Glific.Flows.Webhook do
   defp maybe_create_llm_call(_organization_id, _result, _response), do: :ok
 
   # Route on the response-first outcome (a failed TTS upload overwrites it to success=false, so it
-  # goes to Failure even though Kaapi reported success). nil keeps compatibility with non-Kaapi
-  # webhook responses (falls back to default behavior).
+  # goes to Failure even though Kaapi reported success). A callback with no outcome resumes with
+  # no message.
   @spec resume_message(map(), map(), non_neg_integer()) :: Messages.Message.t() | nil
   defp resume_message(result, response, organization_id) do
-    case {Map.get(response, "success", result["success"]), response["webhook_log_id"]} do
-      {true, nil} -> Messages.create_temp_message(organization_id, "No Response")
-      {true, _} -> Messages.create_temp_message(organization_id, "Success")
-      {false, _} -> Messages.create_temp_message(organization_id, "Failure")
+    case Map.get(response, "success", result["success"]) do
+      true -> Messages.create_temp_message(organization_id, "Success")
+      false -> Messages.create_temp_message(organization_id, "Failure")
       _ -> nil
     end
   end
@@ -738,7 +728,7 @@ defmodule Glific.Flows.Webhook do
   @spec missing_callback_fields?(map()) :: boolean()
   defp missing_callback_fields?(fields) do
     Enum.any?(
-      ["organization_id", "flow_id", "contact_id", "timestamp", "signature"],
+      ["organization_id", "flow_id", "contact_id", "webhook_log_id", "timestamp", "signature"],
       &is_nil(Map.get(fields, &1))
     )
   end
@@ -749,6 +739,7 @@ defmodule Glific.Flows.Webhook do
       new_organization_id,
       fields["flow_id"],
       fields["contact_id"],
+      fields["webhook_log_id"],
       fields["organization_id"],
       fields["timestamp"],
       fields["signature"]
@@ -760,6 +751,7 @@ defmodule Glific.Flows.Webhook do
           non_neg_integer(),
           non_neg_integer(),
           non_neg_integer(),
+          non_neg_integer(),
           integer(),
           String.t()
         ) :: boolean()
@@ -767,6 +759,7 @@ defmodule Glific.Flows.Webhook do
          new_organization_id,
          flow_id,
          contact_id,
+         webhook_log_id,
          organization_id,
          timestamp,
          signature
@@ -775,6 +768,7 @@ defmodule Glific.Flows.Webhook do
       "organization_id" => organization_id,
       "flow_id" => flow_id,
       "contact_id" => contact_id,
+      "webhook_log_id" => webhook_log_id,
       "timestamp" => timestamp
     }
 

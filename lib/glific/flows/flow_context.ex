@@ -1012,13 +1012,56 @@ defmodule Glific.Flows.FlowContext do
 
   @spec await_context(non_neg_integer, non_neg_integer) :: FlowContext.t() | nil
   defp await_context(contact_id, flow_id) do
+    contact_id
+    |> await_context_query(flow_id)
+    |> Repo.one()
+  end
+
+  @doc "Return the contact's context still parked on the given async webhook call, or nil."
+  @spec await_webhook_context(non_neg_integer, non_neg_integer, non_neg_integer) ::
+          FlowContext.t() | nil
+  def await_webhook_context(contact_id, flow_id, webhook_log_id) do
+    latest_webhook_log =
+      WebhookLog
+      |> where([w], w.flow_context_id == parent_as(:context).id)
+      |> order_by([w], desc: w.inserted_at, desc: w.id)
+      |> limit(1)
+      |> select([w], w.id)
+
+    contact_id
+    |> await_context_query(flow_id)
+    |> where([fc], ^webhook_log_id in subquery(latest_webhook_log))
+    |> Repo.one()
+    |> parked_at_async_webhook()
+  end
+
+  # wait_for_result also sets is_await_result without writing a webhook log, so a context that
+  # moved on to one still has the earlier call as its latest log.
+  @spec parked_at_async_webhook(FlowContext.t() | nil) :: FlowContext.t() | nil
+  defp parked_at_async_webhook(nil), do: nil
+
+  defp parked_at_async_webhook(context) do
+    with {:ok, %Flow{} = flow} <-
+           Flows.get_cached_flow(
+             context.organization_id,
+             {:flow_uuid, context.flow_uuid, context.status}
+           ),
+         true <- current_node_async_webhook?(flow, context) do
+      context
+    else
+      _ -> nil
+    end
+  end
+
+  @spec await_context_query(non_neg_integer, non_neg_integer) :: Ecto.Query.t()
+  defp await_context_query(contact_id, flow_id) do
     FlowContext
+    |> from(as: :context)
     |> where([fc], fc.contact_id == ^contact_id)
     |> where([fc], fc.flow_id == ^flow_id)
     |> where([fc], fc.is_await_result == true)
     |> where([fc], is_nil(fc.completed_at))
     |> preload(:flow)
-    |> Repo.one()
   end
 
   @doc """
@@ -1270,7 +1313,7 @@ defmodule Glific.Flows.FlowContext do
   defp fetch_latest_webhook_log_id(context) do
     WebhookLog
     |> where([w], w.flow_context_id == ^context.id)
-    |> order_by([w], desc: w.inserted_at)
+    |> order_by([w], desc: w.inserted_at, desc: w.id)
     |> limit(1)
     |> select([w], w.id)
     |> Repo.one()

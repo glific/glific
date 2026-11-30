@@ -4,6 +4,7 @@ defmodule Glific.WebhookTestHelpers do
   alias Glific.{
     Contacts.Contact,
     Fixtures,
+    Flows,
     Flows.Flow,
     Flows.FlowContext,
     Flows.WebhookLog,
@@ -41,18 +42,22 @@ defmodule Glific.WebhookTestHelpers do
   end
 
   @doc """
-  Build a FlowContext parked in await state at the first node of the call_and_wait flow.
+  Build a FlowContext parked in await state at the first node of `flow` (default call_and_wait).
   Returns {contact, webhook_log, flow}.
   """
-  @spec build_await_context(non_neg_integer()) :: {Contact.t(), WebhookLog.t(), Flow.t()}
-  def build_await_context(organization_id) do
+  @spec build_await_context(non_neg_integer(), Flow.t() | nil) ::
+          {Contact.t(), WebhookLog.t(), Flow.t()}
+  def build_await_context(organization_id, flow \\ nil) do
     contact = Fixtures.contact_fixture(%{organization_id: organization_id})
     webhook_log = Fixtures.webhook_log_fixture(%{organization_id: organization_id})
-    flow = Flow.get_loaded_flow(organization_id, "published", %{keyword: "call_and_wait"})
+
+    flow =
+      flow || Flow.get_loaded_flow(organization_id, "published", %{keyword: "call_and_wait"})
+
     [node | _] = flow.nodes
 
-    {:ok, _context} =
-      FlowContext.create_flow_context(%{
+    {:ok, context} =
+      create_await_context(webhook_log, %{
         contact_id: contact.id,
         flow_id: flow.id,
         flow_uuid: flow.uuid,
@@ -63,7 +68,70 @@ defmodule Glific.WebhookTestHelpers do
         node_uuid: node.uuid
       })
 
-    {contact, webhook_log, flow}
+    {contact, Repo.get_by!(WebhookLog, flow_context_id: context.id), flow}
+  end
+
+  @wait_for_result_node_uuid "601e9bfe-0a2d-4ba5-8548-a09e212ade8f"
+
+  @doc "UUID of the wait_for_result node in `async_then_wait_for_result_flow/1`."
+  @spec wait_for_result_node_uuid() :: Ecto.UUID.t()
+  def wait_for_result_node_uuid, do: @wait_for_result_node_uuid
+
+  @doc """
+  Publish the seeded call_and_wait flow with both its Success and Failure branches leading on to
+  the seeded wait_for_result node instead of ending the flow.
+  """
+  @spec async_then_wait_for_result_flow(non_neg_integer()) :: Flow.t()
+  def async_then_wait_for_result_flow(organization_id) do
+    call_and_wait = read_flow_definition("call_and_wait.json")
+    [wait_node | _] = read_flow_definition("wait_for_result.json")["nodes"]
+    [wait_exit] = wait_node["exits"]
+    wait_node = %{wait_node | "exits" => [%{wait_exit | "destination_uuid" => nil}]}
+    [async_node | branch_nodes] = call_and_wait["nodes"]
+
+    branch_nodes =
+      Enum.map(branch_nodes, fn %{"exits" => [exit]} = node ->
+        %{node | "exits" => [%{exit | "destination_uuid" => @wait_for_result_node_uuid}]}
+      end)
+
+    flow =
+      Fixtures.flow_fixture(%{
+        name: "Async then wait for result",
+        keywords: ["asyncthenwait"],
+        organization_id: organization_id
+      })
+
+    definition =
+      call_and_wait
+      |> Map.merge(%{"uuid" => flow.uuid, "nodes" => [async_node | branch_nodes] ++ [wait_node]})
+      |> put_in(["_ui", "nodes", @wait_for_result_node_uuid], %{
+        "type" => "wait_for_result",
+        "position" => %{"top" => 600, "left" => 840}
+      })
+
+    user = Repo.get_current_user()
+    Flows.create_flow_revision(definition, user.id)
+    {:ok, _flow} = Flows.publish_flow(flow, user.id)
+
+    Flow.get_loaded_flow(organization_id, "published", %{id: flow.id})
+  end
+
+  defp read_flow_definition(file_name) do
+    [:code.priv_dir(:glific), "data", "flows", file_name]
+    |> Path.join()
+    |> File.read!()
+    |> Jason.decode!()
+  end
+
+  @doc "Create a FlowContext parked on the given webhook log's async call."
+  @spec create_await_context(WebhookLog.t(), map()) :: {:ok, FlowContext.t()}
+  def create_await_context(webhook_log, attrs) do
+    {:ok, context} = FlowContext.create_flow_context(attrs)
+
+    {:ok, _webhook_log} =
+      WebhookLog.update_webhook_log(webhook_log, %{flow_context_id: context.id})
+
+    {:ok, context}
   end
 
   @doc """
@@ -118,6 +186,7 @@ defmodule Glific.WebhookTestHelpers do
       "organization_id" => organization_id,
       "flow_id" => flow_id,
       "contact_id" => contact_id,
+      "webhook_log_id" => webhook_log_id,
       "timestamp" => timestamp
     }
 
