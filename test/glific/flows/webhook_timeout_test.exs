@@ -8,10 +8,14 @@ defmodule Glific.Flows.WebhookTimeoutTest do
   use Glific.DataCase, async: false
 
   import Glific.WebhookTestHelpers,
-    only: [async_then_wait_for_result_flow: 1, wait_for_result_node_uuid: 0]
+    only: [
+      async_then_wait_for_result_flow: 1,
+      build_await_context: 2,
+      wait_for_result_node_uuid: 0
+    ]
 
   alias Glific.Fixtures
-  alias Glific.Flows.{Flow, FlowContext, Webhook, WebhookLog}
+  alias Glific.Flows.{Flow, FlowContext, WakeupWorker, Webhook, WebhookLog}
   alias Glific.LlmCalls.LlmCall
   alias Glific.Repo
 
@@ -134,6 +138,48 @@ defmodule Glific.Flows.WebhookTimeoutTest do
     refute Map.has_key?(context.results, "late_answer")
     assert Repo.get!(WebhookLog, webhook_log.id).error == @timeout_error
     assert Repo.aggregate(LlmCall, :count) == 0
+  end
+
+  test "the timeout worker fails a parked async call and a later callback is dropped", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id, nil)
+
+    {:ok, _context} =
+      FlowContext
+      |> Repo.get!(webhook_log.flow_context_id)
+      |> FlowContext.update_flow_context(%{wakeup_at: DateTime.add(DateTime.utc_now(), -1)})
+
+    WakeupWorker.perform(%Oban.Job{args: %{"organization_id" => organization_id}})
+    assert Repo.get!(WebhookLog, webhook_log.id).error == @timeout_error
+
+    Webhook.resume(
+      organization_id,
+      %{"success" => true},
+      late_callback(contact, flow, webhook_log)
+    )
+
+    assert Repo.get!(WebhookLog, webhook_log.id).error == @timeout_error
+    assert Repo.aggregate(LlmCall, :count) == 0
+  end
+
+  test "the timeout cannot claim a context a callback resumed after the worker loaded it", %{
+    organization_id: organization_id
+  } do
+    flow = async_then_wait_for_result_flow(organization_id)
+    {contact, webhook_log, flow} = build_await_context(organization_id, flow)
+    loaded_by_worker = Repo.get!(FlowContext, webhook_log.flow_context_id)
+
+    Webhook.resume(
+      organization_id,
+      %{"success" => true},
+      late_callback(contact, flow, webhook_log)
+    )
+
+    assert Repo.get!(FlowContext, loaded_by_worker.id).node_uuid == wait_for_result_node_uuid()
+
+    assert FlowContext.claim_wakeup(loaded_by_worker) == nil
+    refute Repo.get!(WebhookLog, webhook_log.id).error == @timeout_error
   end
 
   defp late_callback(contact, flow, webhook_log) do

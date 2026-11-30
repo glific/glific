@@ -38,7 +38,9 @@ defmodule Glific.Flows.WakeupWorker do
     |> limit(@wake_up_flow_limit)
     |> Repo.all()
     |> Enum.each(fn context ->
-      context |> Repo.preload(:flow) |> FlowContext.wakeup_one()
+      with %FlowContext{} = context <- FlowContext.claim_wakeup(context) do
+        context |> Repo.preload(:flow) |> FlowContext.wakeup_one()
+      end
     end)
 
     :ok

@@ -1047,6 +1047,21 @@ defmodule Glific.Flows.FlowContext do
     end
   end
 
+  @doc "Claim a context loaded for its timeout, or nil if a callback or message moved it on since."
+  @spec claim_wakeup(FlowContext.t()) :: FlowContext.t() | nil
+  def claim_wakeup(context) do
+    # Clearing is_await_result too makes a callback arriving after this claim fail its own.
+    FlowContext
+    |> where([fc], fc.id == ^context.id and fc.node_uuid == ^context.node_uuid)
+    |> where([fc], fc.wakeup_at == ^context.wakeup_at and is_nil(fc.completed_at))
+    |> where([fc], fc.is_await_result == ^context.is_await_result)
+    |> Repo.update_all(set: [wakeup_at: nil, is_await_result: false])
+    |> case do
+      {1, _} -> %{context | wakeup_at: nil, is_await_result: false}
+      _ -> nil
+    end
+  end
+
   @spec latest_webhook_log_query() :: Ecto.Query.t()
   defp latest_webhook_log_query do
     WebhookLog
