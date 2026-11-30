@@ -34,11 +34,11 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
   the chain already ended, so a repeated or concurrent final callback is dropped, and `:error` when
   the claim could not be saved. A response that is not part of a chain is always `:ok`.
   """
-  @spec claim_final(map()) :: :ok | :duplicate | :error
-  def claim_final(%{"chain_blocks" => blocks, "webhook_log_id" => log_id} = response)
+  @spec claim_final(map(), map()) :: :ok | :duplicate | :error
+  def claim_final(result, %{"chain_blocks" => blocks, "webhook_log_id" => log_id} = response)
       when is_list(blocks) and is_integer(log_id) do
     update_steps(log_id, fn steps ->
-      index = response["block_index"] || length(steps) + 1
+      index = final_index(result, response, steps)
 
       if ended_or_logged?(steps, index) do
         :duplicate
@@ -57,7 +57,7 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
     end)
   end
 
-  def claim_final(_response), do: :ok
+  def claim_final(_result, _response), do: :ok
 
   @doc """
   Fills in the block that ended the chain (its last output, or a failure) and emits its latency
@@ -66,14 +66,19 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
   @spec record_final(map(), map()) :: :ok | :duplicate | :error
   def record_final(result, %{"chain_blocks" => blocks} = response) when is_list(blocks) do
     if result["success"] == true and response["success"] != false do
-      record_block(response, response["callback_received_ts"], status: "success", final: true)
+      record_block(response, response["callback_received_ts"],
+        status: "success",
+        final: true,
+        result: result
+      )
     else
       error = response["reason"] || result["error"] || result["reason"] || response["message"]
 
       record_block(response, response["callback_received_ts"],
         status: "failure",
         error: error,
-        final: true
+        final: true,
+        result: result
       )
     end
   end
@@ -162,10 +167,9 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
 
   defp put_output(acc, _type, _message), do: acc
 
-  # Kaapi's final and failure callbacks carry no block index: they belong to the block after the
-  # last one logged. A block claimed by `claim_final/1` is filled in place; otherwise, once the
-  # chain has ended or the block is logged, a repeated delivery is ignored (no second step or
-  # metric), so a retried index-less callback is not counted twice.
+  # A block claimed by `claim_final/2` is filled in place, keeping any earlier block that arrived
+  # after the claim. Otherwise a block already logged, or at or after the block that ended the
+  # chain, is a repeated delivery and is ignored (no second step or metric).
   @spec record_block(map(), integer() | nil, keyword()) :: :ok | :duplicate | :error
   defp record_block(%{"webhook_log_id" => log_id} = response, received_ts, opts)
        when is_integer(log_id) do
@@ -174,21 +178,36 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
     update_steps(log_id, fn steps ->
       case final? && Enum.find_index(steps, &(&1["status"] == "pending")) do
         claimed when not is_integer(claimed) ->
-          index = response["block_index"] || length(steps) + 1
+          index =
+            if final?,
+              do: final_index(opts[:result], response, steps),
+              else: response["block_index"] || length(steps) + 1
 
           if ended_or_logged?(steps, index),
             do: :duplicate,
             else: {:ok, steps ++ [build_step(response, index, steps, received_ts, opts)]}
 
         position ->
-          {before, [claimed | _rest]} = Enum.split(steps, position)
+          {before, [claimed | rest]} = Enum.split(steps, position)
           step = build_step(response, claimed["block_index"], before, received_ts, opts)
-          {:ok, before ++ [step]}
+          {:ok, before ++ [step | rest]}
       end
     end)
   end
 
   defp record_block(_response, _received_ts, _opts), do: :ok
+
+  # Kaapi's final and failure callbacks carry no block index. A successful final is the chain's
+  # last block even when an earlier block's callback has not arrived yet; a failure can only be
+  # placed after the last block logged.
+  @spec final_index(map() | nil, map(), [map()]) :: pos_integer()
+  defp final_index(_result, %{"block_index" => index}, _steps) when is_integer(index), do: index
+
+  defp final_index(%{"success" => true}, %{"chain_blocks" => blocks}, _steps)
+       when is_list(blocks) and blocks != [],
+       do: length(blocks)
+
+  defp final_index(_result, _response, steps), do: length(steps) + 1
 
   @spec build_step(map(), pos_integer(), [map()], integer() | nil, keyword()) :: map()
   defp build_step(response, index, previous_steps, received_ts, opts) do
@@ -214,7 +233,11 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
 
   @spec ended_or_logged?([map()], pos_integer()) :: boolean()
   defp ended_or_logged?(steps, index),
-    do: Enum.any?(steps, &(&1["final"] == true or &1["block_index"] == index))
+    do:
+      Enum.any?(
+        steps,
+        &(&1["block_index"] == index or (&1["final"] == true and &1["block_index"] <= index))
+      )
 
   # The row lock serialises concurrent callbacks of one chain, so two deliveries can't both read
   # the steps before either writes.

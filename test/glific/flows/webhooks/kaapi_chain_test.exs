@@ -328,8 +328,8 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
       KaapiChain.record_intermediate(callback(log, 1, "hello"), 1_500_000)
       final = callback(log, nil, nil)
 
-      assert :ok = KaapiChain.claim_final(final)
-      assert :duplicate = KaapiChain.claim_final(final)
+      assert :ok = KaapiChain.claim_final(%{"success" => false}, final)
+      assert :duplicate = KaapiChain.claim_final(%{"success" => false}, final)
 
       assert [_, %{"block_index" => 2, "component" => "llm", "status" => "pending"}] =
                steps(log)
@@ -341,7 +341,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
       KaapiChain.record_intermediate(callback(log, 2, "answer"), 2_000_000)
       final = callback(log, nil, "https://x/a.ogg", %{"callback_received_ts" => 3_000_000})
 
-      assert :ok = KaapiChain.claim_final(final)
+      assert :ok = KaapiChain.claim_final(%{"success" => true}, final)
       assert :ok = KaapiChain.record_final(%{"success" => true}, final)
       assert :duplicate = KaapiChain.record_final(%{"success" => true}, final)
 
@@ -360,13 +360,36 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
       assert tts_latency == 1000
     end
 
+    test "a successful final that beats the LLM block claims the last block, and the LLM block still lands",
+         %{log: log} do
+      KaapiChain.record_intermediate(callback(log, 1, "hello"), 1_500_000)
+
+      final =
+        callback(log, nil, "https://x/a.ogg", %{
+          "callback_received_ts" => 3_000_000,
+          "output_type" => "audio"
+        })
+
+      assert :ok = KaapiChain.claim_final(%{"success" => true}, final)
+      assert :ok = KaapiChain.record_intermediate(callback(log, 2, "answer"), 2_500_000)
+      assert :ok = KaapiChain.record_final(%{"success" => true}, final)
+
+      assert [
+               %{"block_index" => 1},
+               %{"block_index" => 3, "component" => "tts", "status" => "success"},
+               %{"block_index" => 2, "component" => "llm", "message" => "answer"}
+             ] = steps(log)
+
+      assert %{"blocks" => %{"llm" => "answer"}, "text" => "answer"} = KaapiChain.outputs(log.id)
+    end
+
     test "a claim on a missing webhook log is an error, not a go-ahead", %{log: log} do
       missing = Map.put(callback(log, nil, nil), "webhook_log_id", log.id + 1_000_000)
-      assert :error = KaapiChain.claim_final(missing)
+      assert :error = KaapiChain.claim_final(%{"success" => true}, missing)
     end
 
     test "an intermediate block after the claim does not fill the claimed block", %{log: log} do
-      KaapiChain.claim_final(callback(log, nil, nil))
+      KaapiChain.claim_final(%{"success" => false}, callback(log, nil, nil))
 
       assert :duplicate =
                KaapiChain.record_intermediate(callback(log, 2, "late answer"), 2_000_000)
@@ -376,14 +399,14 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
 
     test "a pending claim is not an output", %{log: log} do
       KaapiChain.record_intermediate(callback(log, 1, "hello"), 1_500_000)
-      KaapiChain.claim_final(callback(log, nil, nil))
+      KaapiChain.claim_final(%{"success" => false}, callback(log, nil, nil))
 
       assert %{"blocks" => %{"stt" => "hello"}} = KaapiChain.outputs(log.id)
     end
 
     test "a response that is not part of a chain is never a duplicate", %{log: log} do
-      assert :ok = KaapiChain.claim_final(%{"webhook_log_id" => log.id})
-      assert :ok = KaapiChain.claim_final(%{"webhook_log_id" => log.id})
+      assert :ok = KaapiChain.claim_final(%{"success" => true}, %{"webhook_log_id" => log.id})
+      assert :ok = KaapiChain.claim_final(%{"success" => true}, %{"webhook_log_id" => log.id})
     end
   end
 

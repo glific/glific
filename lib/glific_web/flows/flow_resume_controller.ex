@@ -38,7 +38,7 @@ defmodule GlificWeb.Flows.FlowResumeController do
 
       # Claimed before the upload and resume: a repeated final callback would upload again and
       # resume whichever node the contact is parked at now. An unsaved claim can't guard that.
-      KaapiChain.claim_final(parsed) != :ok ->
+      KaapiChain.claim_final(result, parsed) != :ok ->
         json(conn, "")
 
       true ->

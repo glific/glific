@@ -1398,7 +1398,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       chain_callback: chain_callback,
       webhook_log: webhook_log
     } do
-      KaapiChain.claim_final(%{
+      KaapiChain.claim_final(%{"success" => true}, %{
         "webhook_log_id" => webhook_log.id,
         "chain_blocks" => ["stt", "llm", "tts"]
       })
