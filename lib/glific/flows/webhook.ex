@@ -552,6 +552,7 @@ defmodule Glific.Flows.Webhook do
 
   @spec resume_flow(non_neg_integer(), map(), map(), Contact.t(), FlowContext.t()) :: :ok
   defp resume_flow(organization_id, result, response, contact, context) do
+    response = maybe_upload_tts_audio(response)
     update_log(response["webhook_log_id"], callback_log_message(result, response))
 
     shaped = Dispatcher.callback(response["webhook_name"], result, response)
@@ -663,8 +664,7 @@ defmodule Glific.Flows.Webhook do
 
   @doc """
   Upload base64 TTS audio (when present) to GCS, replacing the inline payload
-  with the media URL. Called from the request process so large binaries are not
-  copied into the supervised resume task.
+  with the media URL. Called only once a callback has claimed its flow.
   """
   @spec maybe_upload_tts_audio(map()) :: map()
   def maybe_upload_tts_audio(%{"output_type" => "audio", "message" => base64_audio} = response) do

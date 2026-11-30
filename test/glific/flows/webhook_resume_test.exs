@@ -6,6 +6,7 @@ defmodule Glific.Flows.WebhookResumeTest do
   use Glific.DataCase, async: false
 
   import Glific.WebhookTestHelpers
+  import Mock
 
   alias Glific.{
     Fixtures,
@@ -13,6 +14,7 @@ defmodule Glific.Flows.WebhookResumeTest do
     Flows.Webhook,
     Flows.WebhookLog,
     Flows.Webhooks.Kaapi,
+    GCS.GcsWorker,
     LlmCalls.LlmCall,
     Repo
   }
@@ -56,6 +58,25 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.get!(WebhookLog, webhook_log.id).response_json == answered_log.response_json
     assert Repo.get!(FlowContext, context_id).results["answer"]["message"] == "first answer"
     assert Repo.aggregate(LlmCall, :count) == 1
+  end
+
+  test "only the TTS callback that claims the flow uploads its audio", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+
+    tts_callback =
+      contact
+      |> callback(flow, webhook_log, Base.encode64("audio bytes"))
+      |> Map.merge(%{"output_type" => "audio", "organization_id" => organization_id})
+
+    with_mock GcsWorker, [:passthrough],
+      upload_media: fn _local, _remote, _organization_id -> {:ok, %{url: "https://audio.mp3"}} end do
+      Webhook.resume(organization_id, %{"success" => true}, tts_callback)
+      Webhook.resume(organization_id, %{"success" => true}, tts_callback)
+
+      assert_called_exactly(GcsWorker.upload_media(:_, :_, :_), 1)
+    end
   end
 
   test "overlapping deliveries of one callback resume the flow once", %{
