@@ -6,7 +6,6 @@ defmodule Glific.Flows.WebhookResumeTest do
   use Glific.DataCase, async: false
 
   import Glific.WebhookTestHelpers
-  import Mock
 
   alias Glific.{
     Fixtures,
@@ -14,7 +13,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     Flows.Webhook,
     Flows.WebhookLog,
     Flows.Webhooks.Kaapi,
-    GCS.GcsWorker,
     LlmCalls.LlmCall,
     Repo
   }
@@ -58,53 +56,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.get!(WebhookLog, webhook_log.id).response_json == answered_log.response_json
     assert Repo.get!(FlowContext, context_id).results["answer"]["message"] == "first answer"
     assert Repo.aggregate(LlmCall, :count) == 1
-  end
-
-  test "a dropped TTS callback does not upload its audio", %{
-    organization_id: organization_id
-  } do
-    {contact, webhook_log, flow} = build_await_context(organization_id)
-
-    tts_callback =
-      contact
-      |> callback(flow, webhook_log, Base.encode64("audio bytes"))
-      |> Map.merge(%{"output_type" => "audio", "organization_id" => organization_id})
-
-    with_mock GcsWorker, [:passthrough],
-      upload_media: fn _local, _remote, _organization_id -> {:ok, %{url: "https://audio.mp3"}} end do
-      Webhook.resume(organization_id, %{"success" => true}, tts_callback)
-      Webhook.resume(organization_id, %{"success" => true}, tts_callback)
-
-      assert_called_exactly(GcsWorker.upload_media(:_, :_, :_), 1)
-    end
-  end
-
-  test "a TTS callback whose flow timed out during the upload is dropped", %{
-    organization_id: organization_id
-  } do
-    {contact, webhook_log, flow} = build_await_context(organization_id)
-    context_id = webhook_log.flow_context_id
-
-    tts_callback =
-      contact
-      |> callback(flow, webhook_log, Base.encode64("audio bytes"))
-      |> Map.merge(%{"output_type" => "audio", "organization_id" => organization_id})
-
-    time_out_during_upload = fn _local, _remote, _organization_id ->
-      FlowContext
-      |> Repo.get!(context_id)
-      |> Repo.preload(:flow)
-      |> FlowContext.wakeup_one()
-
-      {:ok, %{url: "https://audio.mp3"}}
-    end
-
-    with_mock GcsWorker, [:passthrough], upload_media: time_out_during_upload do
-      Webhook.resume(organization_id, %{"success" => true}, tts_callback)
-    end
-
-    refute Map.has_key?(Repo.get!(FlowContext, context_id).results, "answer")
-    assert Repo.aggregate(LlmCall, :count) == 0
   end
 
   test "a duplicate callback does not resume the flow that moved on to wait_for_result", %{
@@ -176,7 +127,9 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.aggregate(LlmCall, :count) == 1
   end
 
-  test "the callback signature covers the webhook log id", %{organization_id: organization_id} do
+  test "a signed callback without a webhook log id is rejected", %{
+    organization_id: organization_id
+  } do
     {contact, webhook_log, flow} = build_await_context(organization_id)
 
     {_callback_url, metadata} =
@@ -187,11 +140,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     callback_metadata = metadata |> Jason.encode!() |> Jason.decode!()
 
     assert Webhook.valid_callback?(organization_id, callback_metadata)
-
-    refute Webhook.valid_callback?(
-             organization_id,
-             Map.put(callback_metadata, "webhook_log_id", webhook_log.id + 1)
-           )
 
     refute Webhook.valid_callback?(
              organization_id,

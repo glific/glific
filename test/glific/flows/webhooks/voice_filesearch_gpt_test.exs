@@ -118,7 +118,6 @@ defmodule Glific.Flows.Webhooks.VoiceFilesearchGptTest do
       "organization_id" => organization_id,
       "flow_id" => flow_id,
       "contact_id" => contact_id,
-      "webhook_log_id" => webhook_log_id,
       "timestamp" => timestamp
     }
 

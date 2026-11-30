@@ -536,21 +536,14 @@ defmodule Glific.Flows.Webhook do
   defp resume(organization_id, result, response, contact) do
     webhook_log_id = response["webhook_log_id"]
 
-    awaiting = fn ->
-      FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id)
-    end
-
-    # Looked up again after the upload: it is a GCS round trip, and the timeout may wake the
-    # flow meanwhile.
-    with %FlowContext{} <- awaiting.(),
-         response = maybe_upload_tts_audio(response),
-         %FlowContext{} = context <- awaiting.() do
-      resume_flow(organization_id, result, response, contact, context)
-    else
+    case FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
       nil ->
         Logger.info(
           "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
         )
+
+      context ->
+        resume_flow(organization_id, result, response, contact, context)
     end
 
     :ok
@@ -669,7 +662,8 @@ defmodule Glific.Flows.Webhook do
 
   @doc """
   Upload base64 TTS audio (when present) to GCS, replacing the inline payload
-  with the media URL. Called only for a callback whose flow is still waiting on it.
+  with the media URL. Called from the request process so large binaries are not
+  copied into the supervised resume task.
   """
   @spec maybe_upload_tts_audio(map()) :: map()
   def maybe_upload_tts_audio(%{"output_type" => "audio", "message" => base64_audio} = response) do
@@ -745,7 +739,6 @@ defmodule Glific.Flows.Webhook do
       new_organization_id,
       fields["flow_id"],
       fields["contact_id"],
-      fields["webhook_log_id"],
       fields["organization_id"],
       fields["timestamp"],
       fields["signature"]
@@ -757,7 +750,6 @@ defmodule Glific.Flows.Webhook do
           non_neg_integer(),
           non_neg_integer(),
           non_neg_integer(),
-          non_neg_integer(),
           integer(),
           String.t()
         ) :: boolean()
@@ -765,7 +757,6 @@ defmodule Glific.Flows.Webhook do
          new_organization_id,
          flow_id,
          contact_id,
-         webhook_log_id,
          organization_id,
          timestamp,
          signature
@@ -774,7 +765,6 @@ defmodule Glific.Flows.Webhook do
       "organization_id" => organization_id,
       "flow_id" => flow_id,
       "contact_id" => contact_id,
-      "webhook_log_id" => webhook_log_id,
       "timestamp" => timestamp
     }
 

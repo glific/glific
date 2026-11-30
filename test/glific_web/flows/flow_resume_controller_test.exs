@@ -43,7 +43,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -124,7 +123,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -206,7 +204,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -269,7 +266,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -416,7 +412,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -476,7 +471,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -634,7 +628,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -746,7 +739,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -798,7 +790,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -875,7 +866,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -976,7 +966,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
@@ -1126,7 +1115,6 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         "organization_id" => organization_id,
         "flow_id" => flow.id,
         "contact_id" => contact.id,
-        "webhook_log_id" => webhook_log.id,
         "timestamp" => timestamp
       }
 
