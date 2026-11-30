@@ -716,22 +716,22 @@ defmodule Glific.Flows.Webhook do
     uuid = Ecto.UUID.generate()
     extension = audio_extension(mime_type)
     remote_name = "Kaapi/outbound/#{uuid}.#{extension}"
-    mp3_file = Path.join(System.tmp_dir!(), "#{uuid}.#{extension}")
+    audio_file = Path.join(System.tmp_dir!(), "#{uuid}.#{extension}")
 
     with {:ok, decoded_audio} <- Base.decode64(base64_audio),
-         :ok <- File.write(mp3_file, decoded_audio),
-         {:ok, media_meta} <- GcsWorker.upload_media(mp3_file, remote_name, organization_id) do
-      File.rm(mp3_file)
+         :ok <- File.write(audio_file, decoded_audio),
+         {:ok, media_meta} <- GcsWorker.upload_media(audio_file, remote_name, organization_id) do
+      File.rm(audio_file)
       {:ok, media_meta.url}
     else
       # Surface the actual failure rather than assuming "GCS not enabled": Base.decode64
       # returns :error; GcsWorker.upload_media returns {:error, reason} with the real cause.
       :error ->
-        File.rm(mp3_file)
+        File.rm(audio_file)
         {:error, "TTS audio is not valid base64"}
 
       {:error, reason} ->
-        File.rm(mp3_file)
+        File.rm(audio_file)
         message = if is_binary(reason), do: reason, else: SafeLog.safe_inspect(reason)
         {:error, message}
     end
