@@ -76,6 +76,40 @@ defmodule Glific do
   end
 
   @doc """
+  Percent-encodes each path segment of a URL, keeping valid existing escapes; the query and fragment are left as is.
+  """
+  @spec encode_url_path(String.t()) :: String.t()
+  def encode_url_path(url) do
+    uri = URI.parse(url)
+
+    case uri.path do
+      nil ->
+        url
+
+      path ->
+        encoded_path = path |> String.split("/") |> Enum.map_join("/", &encode_path_segment/1)
+        URI.to_string(%{uri | path: encoded_path})
+    end
+  end
+
+  @percent_escape ~r/%[0-9A-Fa-f]{2}/
+
+  @spec encode_path_segment(String.t()) :: String.t()
+  defp encode_path_segment(segment) do
+    @percent_escape
+    |> Regex.split(segment, include_captures: true)
+    |> Enum.map_join(fn piece ->
+      if Regex.match?(~r/\A%[0-9A-Fa-f]{2}\z/, piece),
+        do: piece,
+        else: URI.encode(piece, &path_segment_char?/1)
+    end)
+  end
+
+  @spec path_segment_char?(char()) :: boolean()
+  defp path_segment_char?(char),
+    do: URI.char_unreserved?(char) or char in ~c"!$&'()*+,;=:@"
+
+  @doc """
   parse and integer and die if parse fails
   """
   @spec parse_maybe_integer!(String.t() | integer) :: integer

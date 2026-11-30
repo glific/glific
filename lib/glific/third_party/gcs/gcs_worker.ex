@@ -340,6 +340,7 @@ defmodule Glific.GCS.GcsWorker do
   defp get_public_link(response) do
     Enum.join(["https://storage.googleapis.com", response.id], "/")
     |> String.replace("/#{response.generation}", "")
+    |> Glific.encode_url_path()
   end
 
   @spec upload_file_on_gcs(map()) ::
@@ -372,6 +373,26 @@ defmodule Glific.GCS.GcsWorker do
       response ->
         {:error, %{body: response}}
     end
+  end
+
+  @doc """
+  Remote path for a file a user uploads: the ISO week, then the user's name in snake case.
+  """
+  @spec outbound_media_path(Glific.Users.User.t(), String.t(), Ecto.UUID.t()) :: String.t()
+  def outbound_media_path(user, extension, uuid \\ Ecto.UUID.generate()) do
+    {year, week} = Timex.iso_week(Timex.now())
+    "outbound/#{year}-#{week}/#{user_folder(user)}/#{uuid}.#{extension}"
+  end
+
+  @spec user_folder(Glific.Users.User.t()) :: String.t()
+  defp user_folder(user) do
+    folder =
+      (user.name || "")
+      |> String.downcase()
+      |> String.replace(~r/[^\p{L}\p{M}\p{N}]+/u, "_")
+      |> String.trim("_")
+
+    if folder == "", do: "user_#{user.id}", else: folder
   end
 
   @doc """
