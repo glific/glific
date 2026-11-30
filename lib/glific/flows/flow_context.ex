@@ -1028,40 +1028,6 @@ defmodule Glific.Flows.FlowContext do
     |> parked_at_async_webhook()
   end
 
-  @doc "Claim a context read by await_webhook_context/3 for resuming, or nil if it has changed since."
-  @spec claim_await_result(FlowContext.t(), non_neg_integer) :: FlowContext.t() | nil
-  def claim_await_result(context, webhook_log_id) do
-    # Overlapping deliveries of one callback can both read the context. Matching the node and
-    # newest log as well as the flag stops a late one claiming it after the first delivery has
-    # re-parked it on wait_for_result or a newer call. wakeup_at stays set so the timeout still
-    # fails the flow if the resume crashes before wakeup_one.
-    FlowContext
-    |> from(as: :context)
-    |> where([fc], fc.id == ^context.id and fc.node_uuid == ^context.node_uuid)
-    |> where([fc], fc.is_await_result == true and is_nil(fc.completed_at))
-    |> where([fc], ^webhook_log_id in subquery(latest_webhook_log_query()))
-    |> Repo.update_all(set: [is_await_result: false])
-    |> case do
-      {1, _} -> %{context | is_await_result: false}
-      _ -> nil
-    end
-  end
-
-  @doc "Claim a context loaded for its timeout, or nil if a callback or message moved it on since."
-  @spec claim_wakeup(FlowContext.t()) :: FlowContext.t() | nil
-  def claim_wakeup(context) do
-    # Clearing is_await_result too makes a callback arriving after this claim fail its own.
-    FlowContext
-    |> where([fc], fc.id == ^context.id and fc.node_uuid == ^context.node_uuid)
-    |> where([fc], fc.wakeup_at == ^context.wakeup_at and is_nil(fc.completed_at))
-    |> where([fc], fc.is_await_result == ^context.is_await_result)
-    |> Repo.update_all(set: [wakeup_at: nil, is_await_result: false])
-    |> case do
-      {1, _} -> %{context | wakeup_at: nil, is_await_result: false}
-      _ -> nil
-    end
-  end
-
   @spec latest_webhook_log_query() :: Ecto.Query.t()
   defp latest_webhook_log_query do
     WebhookLog

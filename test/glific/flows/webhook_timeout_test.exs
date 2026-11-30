@@ -163,25 +163,6 @@ defmodule Glific.Flows.WebhookTimeoutTest do
     assert Repo.aggregate(LlmCall, :count) == 0
   end
 
-  test "the timeout cannot claim a context a callback resumed after the worker loaded it", %{
-    organization_id: organization_id
-  } do
-    flow = async_then_wait_for_result_flow(organization_id)
-    {contact, webhook_log, flow} = build_await_context(organization_id, flow)
-    loaded_by_worker = Repo.get!(FlowContext, webhook_log.flow_context_id)
-
-    Webhook.resume(
-      organization_id,
-      %{"success" => true},
-      late_callback(contact, flow, webhook_log)
-    )
-
-    assert Repo.get!(FlowContext, loaded_by_worker.id).node_uuid == wait_for_result_node_uuid()
-
-    assert FlowContext.claim_wakeup(loaded_by_worker) == nil
-    refute Repo.get!(WebhookLog, webhook_log.id).error == @timeout_error
-  end
-
   defp late_callback(contact, flow, webhook_log) do
     %{
       "contact_id" => contact.id,

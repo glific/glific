@@ -536,22 +536,14 @@ defmodule Glific.Flows.Webhook do
   defp resume(organization_id, result, response, contact) do
     webhook_log_id = response["webhook_log_id"]
 
-    with {:awaiting, %FlowContext{} = context} <-
-           {:awaiting,
-            FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id)},
-         {:claimed, %FlowContext{} = context} <-
-           {:claimed, FlowContext.claim_await_result(context, webhook_log_id)} do
-      resume_flow(organization_id, result, response, contact, context)
-    else
-      {:awaiting, nil} ->
+    case FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
+      nil ->
         Logger.info(
           "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
         )
 
-      {:claimed, nil} ->
-        Logger.info(
-          "Dropping async webhook callback that lost its flow to another delivery: webhook_log_id=#{webhook_log_id}"
-        )
+      context ->
+        resume_flow(organization_id, result, response, contact, context)
     end
 
     :ok
@@ -671,7 +663,7 @@ defmodule Glific.Flows.Webhook do
 
   @doc """
   Upload base64 TTS audio (when present) to GCS, replacing the inline payload
-  with the media URL. Called only once a callback has claimed its flow.
+  with the media URL. Called only for a callback that resumes its flow.
   """
   @spec maybe_upload_tts_audio(map()) :: map()
   def maybe_upload_tts_audio(%{"output_type" => "audio", "message" => base64_audio} = response) do
