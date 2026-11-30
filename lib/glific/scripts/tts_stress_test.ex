@@ -123,7 +123,7 @@ defmodule Glific.Scripts.TtsStressTest do
     {micros, results} =
       :timer.tc(fn ->
         1..concurrency
-        |> Task.async_stream(
+        |> Glific.Task.Supervisor.async_stream(
           fn i ->
             text = "Parallel call #{i}. #{@medium_text}"
             {i, timed_call(org_id, text)}
