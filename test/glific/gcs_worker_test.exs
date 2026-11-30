@@ -92,6 +92,35 @@ defmodule Glific.GcsWorkerTest do
     end
   end
 
+  test "upload_media/3 returns an encoded public URL when the object name has a space", attrs do
+    with_mock(
+      Waffle.Storage.Google.CloudStorage,
+      [],
+      put: fn _, _, _ ->
+        {:ok,
+         %{
+           id: "mock-bucket/outbound/2026-48/SAAS Admin/abc.mp4/1764000000",
+           generation: "1764000000",
+           selfLink:
+             "https://www.googleapis.com/storage/v1/b/mock-bucket/o/outbound%2F2026-48%2FSAAS%20Admin%2Fabc.mp4"
+         }}
+      end
+    ) do
+      local = Path.join(System.tmp_dir!(), "abc.mp4")
+      File.write!(local, "video")
+
+      assert {:ok, %{url: url}} =
+               GcsWorker.upload_media(
+                 local,
+                 "outbound/2026-48/SAAS Admin/abc.mp4",
+                 attrs.organization_id
+               )
+
+      assert url ==
+               "https://storage.googleapis.com/mock-bucket/outbound/2026-48/SAAS%20Admin/abc.mp4"
+    end
+  end
+
   test "perform_periodic/2, queuing only media_ids not older than 7 days", attrs do
     Tesla.Mock.mock(fn %{method: :get} ->
       %Tesla.Env{status: 200, body: "fake-media-bytes"}

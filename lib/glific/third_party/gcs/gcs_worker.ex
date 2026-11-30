@@ -334,6 +334,7 @@ defmodule Glific.GCS.GcsWorker do
   defp get_public_link(response) do
     Enum.join(["https://storage.googleapis.com", response.id], "/")
     |> String.replace("/#{response.generation}", "")
+    |> Glific.encode_url_path()
   end
 
   @spec upload_file_on_gcs(map()) ::
