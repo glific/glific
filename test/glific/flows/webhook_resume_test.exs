@@ -6,6 +6,7 @@ defmodule Glific.Flows.WebhookResumeTest do
   use Glific.DataCase, async: false
 
   import Glific.WebhookTestHelpers
+  import Mock
 
   alias Glific.{
     Fixtures,
@@ -56,6 +57,28 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert Repo.get!(WebhookLog, webhook_log.id).response_json == answered_log.response_json
     assert Repo.get!(FlowContext, context_id).results["answer"]["message"] == "first answer"
     assert Repo.aggregate(LlmCall, :count) == 1
+  end
+
+  test "a dropped callback is counted in AppSignal and a resumed one is not", %{
+    organization_id: organization_id
+  } do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+    first = Map.put(callback(contact, flow, webhook_log), "webhook_name", "filesearch-gpt")
+
+    with_mock Appsignal, [:passthrough], increment_counter: fn _, _, _ -> :ok end do
+      Webhook.resume(organization_id, %{"success" => true}, first)
+
+      refute called(Appsignal.increment_counter("flow_webhook_callback_dropped", :_, :_))
+
+      Webhook.resume(organization_id, %{"success" => true}, first)
+
+      assert_called_exactly(
+        Appsignal.increment_counter("flow_webhook_callback_dropped", 1, %{
+          webhook_name: "filesearch-gpt"
+        }),
+        1
+      )
+    end
   end
 
   test "a duplicate callback does not resume the flow that moved on to wait_for_result", %{

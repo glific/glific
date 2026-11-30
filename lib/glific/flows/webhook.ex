@@ -538,6 +538,8 @@ defmodule Glific.Flows.Webhook do
 
     case FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id) do
       nil ->
+        Instrumentation.track_dropped_callback(response["webhook_name"])
+
         Logger.info(
           "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
         )
