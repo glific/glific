@@ -326,7 +326,10 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   # clause extracts the new group's data; the `:list_phones` clause returns the
   # JSON array of phones; the default clause just reports `:ok`.
   # Non-2xx / transport / unexpected → `{:error, message}`.
-  @spec handle_maytapi_response(Tesla.Env.result(), :create | :default | :list_phones) ::
+  @spec handle_maytapi_response(
+          Tesla.Env.result(),
+          :create | :default | :list_phones | :get_message
+        ) ::
           :ok | {:ok, map()} | {:ok, [map()]} | {:error, String.t()}
   defp handle_maytapi_response(response, type \\ :default)
 
