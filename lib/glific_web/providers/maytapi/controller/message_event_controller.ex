@@ -8,6 +8,7 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
   alias Glific.{
     Communications,
     Providers.Maytapi,
+    Providers.Maytapi,
     Providers.Maytapi.Instrumentation,
     Repo
   }
@@ -94,7 +95,10 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
 
         # Maytapi sends every reaction both here and as a message event; saving both copies
         # lets a late copy overwrite a newer reaction, so only the message event is saved
+        # Maytapi sends every reaction both here and as a message event; saving both copies
+        # lets a late copy overwrite a newer reaction, so only the message event is saved
         %{"reaction" => _reaction} ->
+          Instrumentation.track_receive("reaction_ack_skipped", org_id)
           Instrumentation.track_receive("reaction_ack_skipped", org_id)
 
         %{"ackType" => ack_type} ->
@@ -116,6 +120,13 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
   defp do_update_status(params, ack_type, org_id) do
     status = Map.get(@message_event_type, ack_type)
     bsp_message_id = Map.get(params, "msgId")
+
+    Communications.GroupMessage.update_bsp_status(
+      bsp_message_id,
+      status,
+      org_id,
+      params["rxid"]
+    )
 
     Communications.GroupMessage.update_bsp_status(
       bsp_message_id,

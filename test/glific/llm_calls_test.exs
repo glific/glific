@@ -129,26 +129,30 @@ defmodule Glific.LlmCallsTest do
   end
 
   test "Webhook.resume/3 records only LLM callbacks", %{organization_id: organization_id} do
-    {contact, webhook_log, flow} = build_await_context(organization_id)
-
-    response = %{
-      "contact_id" => contact.id,
-      "flow_id" => flow.id,
-      "webhook_log_id" => webhook_log.id,
-      "call_type" => "llm"
-    }
-
-    Webhook.resume(organization_id, callback(%{}), response)
+    {contact, flow} = resume_parked_call(organization_id, "llm")
 
     assert [%LlmCall{contact_id: contact_id, flow_id: flow_id}] = Repo.all(LlmCall)
     assert contact_id == contact.id
     assert flow_id == flow.id
 
-    Webhook.resume(organization_id, callback(%{}), Map.put(response, "call_type", "stt"))
+    resume_parked_call(organization_id, "stt")
     assert Repo.aggregate(LlmCall, :count) == 1
 
-    Webhook.resume(organization_id, callback(%{}), Map.put(response, "call_type", "voice_llm"))
+    resume_parked_call(organization_id, "voice_llm")
     assert Repo.aggregate(LlmCall, :count) == 1
+  end
+
+  defp resume_parked_call(organization_id, call_type) do
+    {contact, webhook_log, flow} = build_await_context(organization_id)
+
+    Webhook.resume(organization_id, callback(%{}), %{
+      "contact_id" => contact.id,
+      "flow_id" => flow.id,
+      "webhook_log_id" => webhook_log.id,
+      "call_type" => call_type
+    })
+
+    {contact, flow}
   end
 
   describe "Webhook.resume/3 with real Kaapi callbacks" do

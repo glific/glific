@@ -142,7 +142,7 @@ defmodule Glific.Templates do
 
   """
   @spec create_session_template(map()) ::
-          {:ok, SessionTemplate.t()} | {:error, Ecto.Changeset.t()}
+          {:ok, SessionTemplate.t()} | {:error, Ecto.Changeset.t() | [String.t()] | String.t()}
   def create_session_template(%{is_hsm: true} = attrs) do
     # validate HSM before calling the BSP's API
     attrs =
