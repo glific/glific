@@ -82,6 +82,7 @@ jobs:
       # ps:run lands on whichever pod is up; an old pod lacks the new migration files and
       # would report "already up", so wait until every pod runs this sha first.
       - name: Run database migrations
+        id: migrate
         timeout-minutes: 15
         run: |
           chmod +x bin/gigalixir-verify-deploy.sh
@@ -102,4 +103,24 @@ jobs:
             --ci \
             --app "${{ secrets.GIGALIXIR_APPNAME }}" \
             --sha "${{ steps.deployed.outputs.sha }}"
+
+      # A failed migrate step skips the verify step, which is what normally posts the alert.
+      - name: Notify Discord of failed migration step
+        if: failure() && steps.migrate.outcome == 'failure'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          APP: ${{ secrets.GIGALIXIR_APPNAME }}
+          SHA: ${{ steps.deployed.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "$DISCORD_WEBHOOK_URL" ] || exit 0
+          payload=$(jq -nc \
+            --arg title "🔴 ${APP} deployment failed" \
+            --arg desc "Rollout never converged or migrations failed - [workflow run](${RUN_URL})" \
+            --arg sha "${SHA:0:7}" \
+            --arg ts "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+            '{embeds:[{title: $title, description: $desc, color: 15158332, timestamp: $ts,
+                       fields: [{name: "SHA", value: $sha, inline: true}]}]}')
+          curl -fsS -m 10 -X POST "$DISCORD_WEBHOOK_URL" \
+            -H 'Content-Type: application/json' --data "$payload" >/dev/null || true
 

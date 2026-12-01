@@ -333,8 +333,9 @@ migrate() {
   # ps:run lands on whichever pod is up; an old pod lacks the new migration files and
   # would report "already up", so wait until the rollout has replaced every pod.
   log "waiting for every pod of ${APP} to run ${DEPLOY_SHA:0:7}"
-  DISCORD_WEBHOOK_URL="" "$VERIFIER" --app "$APP" --sha "$DEPLOY_SHA" \
-    --app-version "$NEW_VERSION" --stable-window 0 \
+  # Match on sha only: staging deploys reuse the app version, so a version match could
+  # pick up the previous release and pass before the new one exists.
+  DISCORD_WEBHOOK_URL="" "$VERIFIER" --app "$APP" --sha "$DEPLOY_SHA" --stable-window 0 \
     || die "${APP} never fully rolled out ${DEPLOY_SHA:0:7} - migrations NOT run"
 
   log "running pending migrations on ${APP}"
