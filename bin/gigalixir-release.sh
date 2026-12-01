@@ -6,8 +6,10 @@
 # (bump, deploy) and refuses to continue when the repo is not in a clean,
 # up-to-date state. The bump commit is pushed to master by the bump-version
 # workflow (a GitHub App on the ruleset bypass list), so no admin rights are
-# needed. Ends by handing off to gigalixir-verify-deploy.sh, so the release is
-# not "done" until the app has held the new version for five minutes.
+# needed. After the push it waits for every pod to run the new release, runs
+# pending database migrations on the app (Elixir projects only), then hands off
+# to gigalixir-verify-deploy.sh, so the release is not "done" until the app has
+# held the new version for five minutes.
 #
 # Works in both glific (mix.exs) and glific-frontend (package.json).
 #
@@ -15,6 +17,7 @@
 #   bin/gigalixir-release.sh --env staging --dry-run    # walk it, execute nothing
 #   bin/gigalixir-release.sh --env staging
 #   bin/gigalixir-release.sh --env production
+#   bin/gigalixir-release.sh --env production --skip-migrate   # deploy without migrating
 #
 # Note on staging: merging to master already triggers a CI deploy to staging, so
 # --env staging is for testing this script, not a normal path. Production is the
@@ -34,16 +37,18 @@ production|glific|production
 
 ENV_NAME="" APP="" REMOTE="" NEW_VERSION="" BUMP="" RELEASE_TITLE=""
 BASE_BRANCH="master" DRY_RUN=0 ASSUME_YES=0
-SKIP_RELEASE=0 SKIP_VERIFY=0
+SKIP_RELEASE=0 SKIP_VERIFY=0 SKIP_MIGRATE=0
 STABLE_WINDOW=300
 BUMP_TIMEOUT=600
 readonly BUMP_WORKFLOW="bump-version.yml"
+# The binary is named after the release in mix.exs (`releases: [prod: ...]`).
+readonly MIGRATE_CMD=(/app/bin/prod eval "Glific.Release.migrate()")
 
 CURRENT_VERSION="" VERSION_FILE="" VERSION_PATTERN="" PROJECT_KIND=""
 DEPLOY_SHA=""
 DISCORD_WEBHOOK=""
 
-usage() { sed -n '2,21p' "$0" | sed 's/^#\{1,2\} \{0,1\}//'; }
+usage() { sed -n '2,24p' "$0" | sed 's/^#\{1,2\} \{0,1\}//'; }
 
 die() {
   printf '\n%s\n' "error: $*" >&2
@@ -100,6 +105,7 @@ parse_args() {
       --discord-webhook) need "$@"; DISCORD_WEBHOOK="$2"; shift 2 ;;
       --skip-release) SKIP_RELEASE=1; shift ;;
       --skip-verify) SKIP_VERIFY=1; shift ;;
+      --skip-migrate) SKIP_MIGRATE=1; shift ;;
       --dry-run) DRY_RUN=1; shift ;;
       --yes) ASSUME_YES=1; shift ;;
       -h|--help) usage; exit 0 ;;
@@ -312,6 +318,30 @@ EOF
   run git push "$REMOTE" "${BASE_BRANCH}:master" || die "git push to ${REMOTE} failed - nothing was deployed"
 }
 
+migrate() {
+  [ "$SKIP_MIGRATE" -eq 1 ] && { log "skipping migrations (--skip-migrate)"; return 0; }
+  [ "$PROJECT_KIND" = "elixir" ] || return 0
+
+  step "Migrate"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] wait for every pod of ${APP} to run ${DEPLOY_SHA:0:7}"
+    log "[dry-run] gigalixir ps:run -a ${APP} -- ${MIGRATE_CMD[*]}"
+    return 0
+  fi
+
+  # ps:run lands on whichever pod is up; an old pod lacks the new migration files and
+  # would report "already up", so wait until the rollout has replaced every pod.
+  log "waiting for every pod of ${APP} to run ${DEPLOY_SHA:0:7}"
+  DISCORD_WEBHOOK_URL="" "$VERIFIER" --app "$APP" --sha "$DEPLOY_SHA" \
+    --app-version "$NEW_VERSION" --stable-window 0 \
+    || die "${APP} never fully rolled out ${DEPLOY_SHA:0:7} - migrations NOT run"
+
+  log "running pending migrations on ${APP}"
+  gigalixir ps:run -a "$APP" -- "${MIGRATE_CMD[@]}" \
+    || die "migrations failed on ${APP} - check: gigalixir logs -a ${APP}"
+}
+
 verify() {
   [ "$SKIP_VERIFY" -eq 1 ] && { log "skipping verification (--skip-verify)"; return 0; }
 
@@ -379,6 +409,7 @@ main() {
   fi
 
   deploy
+  migrate
   verify
 }
 

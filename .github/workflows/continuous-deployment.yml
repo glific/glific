@@ -43,6 +43,7 @@ jobs:
           GIGALIXIR_PASSWORD: ${{ secrets.GIGALIXIR_PASSWORD }}
           GIGALIXIR_APP: ${{ secrets.GIGALIXIR_APPNAME }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          # Migrations run in the "Run database migrations" step below instead.
           MIGRATIONS: false
 
       # Remove unattended-upgrades
@@ -68,6 +69,28 @@ jobs:
             gigalixir login -e "$GIGALIXIR_USERNAME" -p "$GIGALIXIR_PASSWORD" -y
           fi
           gigalixir account >/dev/null
+
+      - name: Install SSH key for gigalixir ps:run
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          printf 'Host *\n  StrictHostKeyChecking accept-new\n' >> ~/.ssh/config
+
+      # ps:run lands on whichever pod is up; an old pod lacks the new migration files and
+      # would report "already up", so wait until every pod runs this sha first.
+      - name: Run database migrations
+        timeout-minutes: 15
+        run: |
+          chmod +x bin/gigalixir-verify-deploy.sh
+          bin/gigalixir-verify-deploy.sh \
+            --ci \
+            --app "${{ secrets.GIGALIXIR_APPNAME }}" \
+            --sha "${{ steps.deployed.outputs.sha }}" \
+            --stable-window 0
+          gigalixir ps:run -a "${{ secrets.GIGALIXIR_APPNAME }}" -- /app/bin/prod eval "Glific.Release.migrate()"
 
       - name: Verify deploy stayed healthy
         timeout-minutes: 20
