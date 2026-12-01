@@ -577,7 +577,6 @@ defmodule Glific.Communications.GroupMessage do
       publish_message_status(poll)
       {:ok, poll}
     else
-      # the vote can arrive before its poll can be matched, so the lookup is retried
       {:error, :not_found} = error ->
         PendingPollVoteWorker.enqueue(params["msgId"], org_id)
         error
@@ -677,7 +676,6 @@ defmodule Glific.Communications.GroupMessage do
     end
   end
 
-  # an empty option list would wipe the stored result, so it is treated as a failed fetch
   @spec poll_options(map()) :: {:ok, [map()]} | {:error, :missing_poll_options}
   defp poll_options(%{"options" => [_ | _] = options}) do
     {:ok,
@@ -693,7 +691,6 @@ defmodule Glific.Communications.GroupMessage do
 
   defp poll_options(_message), do: {:error, :missing_poll_options}
 
-  # voters arrive as "<phone>@c.us"; a voter WhatsApp did not share a number for keeps its @lid id
   @spec voter_phone(String.t()) :: String.t()
   defp voter_phone(voter) do
     case String.split(voter, "@") do
