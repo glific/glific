@@ -17,6 +17,7 @@ defmodule Glific.Communications.GroupMessage do
     Providers.Maytapi.ApiClient,
     Providers.Maytapi.Instrumentation,
     Repo,
+    WAGroup.PendingPollVoteWorker,
     WAGroup.PendingReactionWorker,
     WAGroup.PollVoteRefreshWorker,
     WAGroup.WAMessage,
@@ -568,20 +569,35 @@ defmodule Glific.Communications.GroupMessage do
   def receive_poll_vote(params, org_id) do
     with {:ok, option} <- vote_option(params["option"]),
          {:ok, poll} <- fetch_by_whatsapp_id(params["msgId"], org_id),
+         vote_result = set_option_votes(poll.id, option),
+         # scheduled after the count is written, so a refresh already fetching this poll is
+         # always followed by one that sees this vote
          {:ok, _job} <- PollVoteRefreshWorker.enqueue(poll.id, org_id),
-         {:ok, poll} <- set_option_votes(poll.id, option) do
+         {:ok, poll} <- vote_result do
       publish_message_status(poll)
       {:ok, poll}
     else
+      # the vote can arrive before its poll can be matched, so the lookup is retried
+      {:error, :not_found} = error ->
+        PendingPollVoteWorker.enqueue(params["msgId"], org_id)
+        error
+
       {:error, reason} = error ->
-        Instrumentation.track_action("receive_poll_vote", :failure, org_id)
-
-        Logger.info(
-          "Skipping Maytapi poll vote for org #{org_id}: #{Glific.SafeLog.safe_inspect(reason)}"
-        )
-
+        skip_poll_vote(reason, org_id)
         error
     end
+  end
+
+  @doc """
+  Records a poll vote that could not be saved
+  """
+  @spec skip_poll_vote(any(), non_neg_integer()) :: :ok
+  def skip_poll_vote(reason, org_id) do
+    Instrumentation.track_action("receive_poll_vote", :failure, org_id)
+
+    Logger.info(
+      "Skipping Maytapi poll vote for org #{org_id}: #{Glific.SafeLog.safe_inspect(reason)}"
+    )
   end
 
   @spec vote_option(any()) :: {:ok, map()} | {:error, :missing_vote_option}
@@ -628,7 +644,7 @@ defmodule Glific.Communications.GroupMessage do
          {:ok, message} <- ApiClient.get_message(org_id, phone_id, poll.bsp_id),
          {:ok, options} <- poll_options(message),
          {:ok, poll} <-
-           update_locked_poll(poll.id, &{:ok, Map.put(&1 || %{}, "options", options)}) do
+           update_locked_poll(poll.id, &refreshed_content(&1, poll.poll_content, options)) do
       publish_message_status(poll)
       {:ok, poll}
     else
@@ -641,6 +657,15 @@ defmodule Glific.Communications.GroupMessage do
 
         error
     end
+  end
+
+  # a vote that was written while getMessage was in flight is newer than the fetched result, and
+  # the refresh that vote scheduled will store it, so this one leaves the poll as it is
+  @spec refreshed_content(map() | nil, map() | nil, [map()]) :: {:ok, map() | nil}
+  defp refreshed_content(current_content, fetched_content, options) do
+    if current_content == fetched_content,
+      do: {:ok, Map.put(current_content || %{}, "options", options)},
+      else: {:ok, current_content}
   end
 
   @spec poll_phone_id(WAMessage.t()) ::

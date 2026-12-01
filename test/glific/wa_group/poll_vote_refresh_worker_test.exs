@@ -2,6 +2,8 @@ defmodule Glific.WAGroup.PollVoteRefreshWorkerTest do
   use Glific.DataCase
   use Oban.Testing, repo: Glific.Repo, prefix: "global"
 
+  import Ecto.Query
+
   alias Glific.{
     Communications.GroupMessage,
     Fixtures,
@@ -124,6 +126,48 @@ defmodule Glific.WAGroup.PollVoteRefreshWorkerTest do
          body: Jason.encode!(%{"success" => false, "message" => "Message not found"})
        }}
     )
+
+    assert {:error, _message} = GroupMessage.refresh_poll(poll.id, organization_id)
+    assert [%{"votes" => 0}, %{"votes" => 1}] = poll_options(poll.id)
+  end
+
+  test "keeps a vote that was written while getMessage was in flight",
+       %{organization_id: organization_id, poll: poll} do
+    Tesla.Mock.mock(fn %Tesla.Env{method: :get, url: @get_message_url} ->
+      newer_vote = %{
+        "text" => "Which option do you prefer?",
+        "options" => [
+          %{"id" => 0, "name" => "Option A", "votes" => 5},
+          %{"id" => 1, "name" => "Option B", "votes" => 1}
+        ]
+      }
+
+      WAMessage
+      |> where([wa_message], wa_message.id == ^poll.id)
+      |> Repo.update_all(set: [poll_content: newer_vote])
+
+      get_message_body([
+        %{"id" => 0, "name" => "Option A", "votes" => 0, "voters" => []},
+        %{"id" => 1, "name" => "Option B", "votes" => 1, "voters" => ["905301234569@c.us"]}
+      ])
+    end)
+
+    assert {:ok, _poll} = GroupMessage.refresh_poll(poll.id, organization_id)
+    assert [%{"name" => "Option A", "votes" => 5}, _option_b] = poll_options(poll.id)
+  end
+
+  test "fails without calling Maytapi when the poll has no managed phone",
+       %{organization_id: organization_id, poll: poll} do
+    WAMessage
+    |> where([wa_message], wa_message.id == ^poll.id)
+    |> Repo.update_all(set: [wa_managed_phone_id: nil])
+
+    assert {:error, :missing_managed_phone} = GroupMessage.refresh_poll(poll.id, organization_id)
+  end
+
+  test "keeps the stored result when Maytapi returns an unreadable body",
+       %{organization_id: organization_id, poll: poll} do
+    mock_get_message({:ok, %Tesla.Env{status: 200, body: "not json"}})
 
     assert {:error, _message} = GroupMessage.refresh_poll(poll.id, organization_id)
     assert [%{"votes" => 0}, %{"votes" => 1}] = poll_options(poll.id)

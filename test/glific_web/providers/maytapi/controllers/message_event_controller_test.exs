@@ -13,6 +13,7 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
     Fixtures,
     Providers.Maytapi.Message,
     Repo,
+    WAGroup.PendingPollVoteWorker,
     WAGroup.PendingReactionWorker,
     WAGroup.PollVoteRefreshWorker,
     WAGroup.WAMessage,
@@ -502,6 +503,11 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
                |> put_in(["message", "parentMsgId"], "d0000000-0000-0000-0000-000000000000")
                |> Message.receive_poll_vote()
                |> GroupMessage.receive_poll_vote(organization_id)
+
+      assert_enqueued(
+        worker: PendingPollVoteWorker,
+        args: %{msg_id: "d0000000-0000-0000-0000-000000000000"}
+      )
 
       assert {:error, :unknown_poll_option} =
                %{"id" => 5, "name" => "Maybe", "votes" => 1}
