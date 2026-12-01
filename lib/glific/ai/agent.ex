@@ -10,6 +10,12 @@ defmodule Glific.AI.Agent do
   Three configurable limits bound a run — a step count, a cost ceiling in USD
   across every model call, and a deadline. Whichever is reached first ends the
   run and records the reason on the message.
+
+  A tool call costs two steps, the call and its result, so the step count is
+  twice the number of lookups a run is allowed. Cost and duration are what
+  bound a run's expense; the step count is only there to stop a loop, and set
+  near the number of lookups an ordinary question needs it ends that question
+  instead.
   """
 
   require Logger
@@ -20,7 +26,6 @@ defmodule Glific.AI.Agent do
     AI,
     AI.ChatMessage,
     AI.Event,
-    Docs,
     AI.Instrumentation,
     AI.Langfuse,
     AI.Message,
@@ -28,6 +33,7 @@ defmodule Glific.AI.Agent do
     AI.Router,
     AI.Skills,
     AI.Tools,
+    Docs,
     Repo,
     Users.User
   }
@@ -498,7 +504,7 @@ defmodule Glific.AI.Agent do
 
   @spec limits() :: keyword()
   defp limits do
-    defaults = [max_run_steps: 12, max_run_cost_usd: "0.50", max_run_duration_ms: 120_000]
+    defaults = [max_run_steps: 24, max_run_cost_usd: "0.50", max_run_duration_ms: 120_000]
 
     config =
       :glific
