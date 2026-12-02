@@ -286,7 +286,7 @@ defmodule Glific.GCS.GcsWorker do
     |> case do
       {:ok, response} ->
         get_public_link(response)
-        |> update_gcs_url(media["id"])
+        |> update_gcs_url(media)
 
         File.rm(local_name)
 
@@ -423,16 +423,25 @@ defmodule Glific.GCS.GcsWorker do
       {:error, "GCSWORKER: upload failed — #{Exception.message(exception)}"}
   end
 
-  @spec update_gcs_url(String.t(), integer()) ::
-          {:ok, MessageMedia.t()} | {:error, Ecto.Changeset.t()}
-  defp update_gcs_url(gcs_url, id) do
-    {:ok, message_media} =
-      RepoReplica.get(MessageMedia, id)
-      |> MessageMedia.changeset(%{gcs_url: gcs_url})
-      |> Repo.update()
+  @spec update_gcs_url(String.t(), map()) :: {:ok, MessageMedia.t()} | {:error, :url_changed}
+  defp update_gcs_url(gcs_url, %{"id" => id, "url" => url}) do
+    # match on url so a copy of a file the row no longer points at is never recorded
+    MessageMedia
+    |> where([m], m.id == ^id and m.url == ^url)
+    |> select([m], m)
+    |> Repo.update_all(set: [gcs_url: gcs_url, updated_at: DateTime.utc_now(:second)])
+    |> case do
+      {1, [message_media]} ->
+        queue_bigquery_update(message_media)
+        {:ok, message_media}
 
-    organization_id = message_media.organization_id
+      {0, _} ->
+        {:error, :url_changed}
+    end
+  end
 
+  @spec queue_bigquery_update(MessageMedia.t()) :: any()
+  defp queue_bigquery_update(%MessageMedia{organization_id: organization_id} = message_media) do
     if BigQuery.active?(organization_id) do
       BigQueryWorker.queue_message_media_data([message_media], organization_id, %{
         action: :update,
@@ -440,8 +449,6 @@ defmodule Glific.GCS.GcsWorker do
         last_updated_at: Timex.now()
       })
     end
-
-    {:ok, message_media}
   end
 
   @spec get_media_extension(String.t()) :: String.t()
