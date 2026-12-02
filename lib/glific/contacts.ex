@@ -1091,25 +1091,14 @@ defmodule Glific.Contacts do
     now = DateTime.utc_now()
     t = Glific.go_back_time(24 * 60 - 1, now, :minute)
 
-    contacts =
-      Contact
-      |> where([c], c.organization_id == ^organization_id)
-      |> select([c], c.id)
-
     # The expiry check is part of each UPDATE, re-evaluated on the locked row, so a contact whose
     # reply lands between finding the expired sessions and closing them keeps its session.
     expired =
-      contacts
+      Contact
+      |> where([c], c.organization_id == ^organization_id)
       |> where([c], c.last_message_at <= ^t)
       |> where([c], c.bsp_status in [:session, :session_and_hsm])
-
-    # Only recent messages: an inbound message and the sweep can only race at insert time, and
-    # this keeps the scan to contacts who just wrote in. An opted-out contact is never reopened.
-    closed_after_message =
-      contacts
-      |> where([c], c.last_message_at > ^Glific.go_back_time(10, now, :minute))
-      |> where([c], c.bsp_status in [:none, :hsm])
-      |> where([c], is_nil(c.optout_time))
+      |> select([c], c.id)
 
     Repo.transaction(fn ->
       {_count, none_ids} =
@@ -1126,12 +1115,7 @@ defmodule Glific.Contacts do
           skip_organization_id: true
         )
 
-      {_count, reopened_ids} =
-        closed_after_message
-        |> update([c], set: [bsp_status: session_status(c.optin_time), updated_at: ^now])
-        |> Repo.update_all([], skip_organization_id: true)
-
-      ContactIdentities.copy_bsp_status(none_ids ++ hsm_ids ++ reopened_ids, now)
+      ContactIdentities.copy_bsp_status(none_ids ++ hsm_ids, now)
     end)
 
     :ok

@@ -1618,50 +1618,6 @@ defmodule Glific.ContactsTest do
       assert whatsapp_bsp_status(opted_in) == [:hsm]
     end
 
-    test "update_contact_status reopens a session closed just after an inbound message",
-         %{organization_id: organization_id} do
-      now = DateTime.utc_now()
-      just_now = Timex.shift(now, minutes: -2)
-
-      closed =
-        contact_fixture(%{
-          organization_id: organization_id,
-          bsp_status: :hsm,
-          optin_time: Timex.shift(now, hours: -2),
-          optin_status: true,
-          last_message_at: just_now
-        })
-
-      # a BSP opt-out carries Gupshup's timestamp, which can be earlier than our message insert
-      opted_out =
-        contact_fixture(%{
-          organization_id: organization_id,
-          phone: Phone.EnUs.phone(),
-          bsp_status: :none,
-          optin_time: nil,
-          optin_status: false,
-          optout_time: Timex.shift(just_now, seconds: -5),
-          last_message_at: just_now
-        })
-
-      older =
-        contact_fixture(%{
-          organization_id: organization_id,
-          phone: Phone.EnUs.phone(),
-          bsp_status: :hsm,
-          optin_time: Timex.shift(now, hours: -2),
-          optin_status: true,
-          last_message_at: Timex.shift(now, hours: -1)
-        })
-
-      Contacts.update_contact_status(organization_id, nil)
-
-      assert Contacts.get_contact!(closed.id).bsp_status == :session_and_hsm
-      assert whatsapp_bsp_status(closed) == [:session_and_hsm]
-      assert Contacts.get_contact!(opted_out.id).bsp_status == :none
-      assert Contacts.get_contact!(older.id).bsp_status == :hsm
-    end
-
     test "set_session_status/2 reopens a session closed after the contact was loaded",
          %{organization_id: organization_id} do
       contact =
