@@ -1103,12 +1103,13 @@ defmodule Glific.Contacts do
       |> where([c], c.last_message_at <= ^t)
       |> where([c], c.bsp_status in [:session, :session_and_hsm])
 
-    # A contact who opted out after their last message keeps the opt-out.
-    closed_in_window =
+    # Only recent messages: an inbound message and the sweep can only race at insert time, and
+    # this keeps the scan to contacts who just wrote in. An opted-out contact is never reopened.
+    closed_after_message =
       contacts
-      |> where([c], c.last_message_at > ^t)
+      |> where([c], c.last_message_at > ^Glific.go_back_time(10, now, :minute))
       |> where([c], c.bsp_status in [:none, :hsm])
-      |> where([c], is_nil(c.optout_time) or c.optout_time < c.last_message_at)
+      |> where([c], is_nil(c.optout_time))
 
     Repo.transaction(fn ->
       {_count, none_ids} =
@@ -1126,7 +1127,7 @@ defmodule Glific.Contacts do
         )
 
       {_count, reopened_ids} =
-        closed_in_window
+        closed_after_message
         |> update([c], set: [bsp_status: session_status(c.optin_time), updated_at: ^now])
         |> Repo.update_all([], skip_organization_id: true)
 
@@ -1137,7 +1138,8 @@ defmodule Glific.Contacts do
   end
 
   @doc """
-  Set session status for opted in and opted out contacts.
+  Set session status for opted in and opted out contacts. For `:session`, returns the stored row when
+  it changed, else the contact as loaded.
   """
   @spec set_session_status(Contact.t(), atom()) ::
           {:ok, Contact.t()} | {:error, Ecto.Changeset.t()} | :ok
@@ -1165,11 +1167,7 @@ defmodule Glific.Contacts do
         {:ok, updated}
 
       {0, []} ->
-        {:ok,
-         %{
-           contact
-           | bsp_status: if(is_nil(contact.optin_time), do: :session, else: :session_and_hsm)
-         }}
+        {:ok, contact}
     end
   end
 
