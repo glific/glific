@@ -40,11 +40,11 @@ defmodule Glific.AI.Agent do
 
   @zero_usage %{input_tokens: 0, output_tokens: 0, cost: 0}
 
-  @no_answer "The assistant could not put together an answer. Please try asking again."
+  @no_answer "Glific AI could not put together an answer. Please try asking again."
 
   @documentation_tool "search_documentation"
 
-  @most_cited_pages 3
+  @max_cited_pages 3
 
   @typedoc "One `(message_id, step, type, content)` row of a conversation."
   @type row() :: {non_neg_integer(), pos_integer(), atom(), String.t() | nil}
@@ -234,7 +234,7 @@ defmodule Glific.AI.Agent do
   defp cite(answer, pages) do
     links =
       pages
-      |> Enum.take(@most_cited_pages)
+      |> Enum.take(@max_cited_pages)
       |> Enum.map_join("\n", &"📖 [#{&1.title}](#{&1.url})")
 
     String.trim_trailing(answer) <> "\n\n" <> links
