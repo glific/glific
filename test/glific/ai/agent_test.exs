@@ -149,6 +149,103 @@ defmodule Glific.AI.AgentTest do
     assert steps == Enum.uniq(steps)
   end
 
+  test "an empty completion is a failure, not a blank answer", %{user: user} do
+    FakeProvider.script([FakeProvider.answer("")])
+
+    {_conversation, request} = ask("why did my flow stop?", user)
+
+    assert {:error, reason} = Agent.run(request, user, skill: "knowledge")
+    assert reason =~ "could not put together an answer"
+
+    request = Repo.reload!(request)
+    assert request.status == :failed
+  end
+
+  test "a completion that is only an empty object is also a failure", %{user: user} do
+    FakeProvider.script([FakeProvider.answer("{}")])
+
+    {_conversation, request} = ask("pull all flows", user)
+
+    assert {:error, _reason} = Agent.run(request, user, skill: "knowledge")
+    assert Repo.reload!(request).status == :failed
+  end
+
+  test "a search followed by a blank completion fails rather than answering with links alone",
+       %{user: user} do
+    Glific.Docs.warm()
+
+    for blank <- ["", "{}", "[]", "null"] do
+      FakeProvider.script([
+        FakeProvider.tool_use("search_documentation", %{"query" => "google sheet not syncing"}),
+        FakeProvider.answer(blank)
+      ])
+
+      {_conversation, request} = ask("why is my sheet not syncing?", user)
+
+      assert {:error, reason} = Agent.run(request, user, skill: "knowledge")
+      assert reason =~ "could not put together an answer"
+      assert Repo.reload!(request).status == :failed
+    end
+  end
+
+  test "the pages a search returned are linked under the answer", %{user: user} do
+    Glific.Docs.warm()
+
+    FakeProvider.script([
+      FakeProvider.tool_use("search_documentation", %{"query" => "google sheet not syncing"}),
+      FakeProvider.answer("Check the sync status on the sheet.")
+    ])
+
+    {_conversation, request} = ask("why is my sheet not syncing?", user)
+
+    assert {:ok, answer, _meta} = Agent.run(request, user, skill: "knowledge")
+
+    assert answer =~ "Check the sync status on the sheet."
+
+    links =
+      ~r/📖 \[([^\]]+)\]\((https?:[^)]+)\)/
+      |> Regex.scan(answer)
+      |> Enum.map(fn [_whole, title, url] -> {title, url} end)
+
+    searched =
+      Event
+      |> where([e], e.message_id == ^request.id and e.type == :tool_result)
+      |> Repo.one()
+      |> Map.fetch!(:data)
+      |> Map.fetch!("output")
+      |> Jason.decode!()
+
+    expected =
+      searched
+      |> Enum.flat_map(fn section ->
+        case Glific.Docs.source(section["section"]) do
+          nil -> []
+          url -> [{section["title"], url}]
+        end
+      end)
+      |> Enum.uniq_by(fn {_title, url} -> url end)
+      |> Enum.take(length(links))
+
+    assert links != []
+    assert links == expected
+
+    stored =
+      Event
+      |> where([e], e.message_id == ^request.id and e.type == :assistant)
+      |> Repo.one()
+
+    assert stored.content == answer
+  end
+
+  test "an answer with no documentation search carries no links", %{user: user} do
+    FakeProvider.script([FakeProvider.answer("Glific questions are what I can help with.")])
+
+    {_conversation, request} = ask("what is the weather?", user)
+
+    assert {:ok, answer, _meta} = Agent.run(request, user, skill: "knowledge")
+    refute answer =~ "📖"
+  end
+
   test "cost and outcome are recorded on the request", %{user: user} do
     FakeProvider.script([FakeProvider.answer("a short answer")])
 
