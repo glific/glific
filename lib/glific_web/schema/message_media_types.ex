@@ -14,7 +14,12 @@ defmodule GlificWeb.Schema.MessageMediaTypes do
 
   object :message_media do
     field :id, :id
-    field :url, :string
+
+    @desc "GCS copy when present, since provider urls expire"
+    field :url, :string do
+      resolve(fn media, _, _ -> {:ok, media.gcs_url || media.url} end)
+    end
+
     field :source_url, :string
     field :thumbnail, :string
     field :gcs_url, :string
