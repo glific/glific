@@ -10,6 +10,12 @@ defmodule Glific.AI.Agent do
   Three configurable limits bound a run — a step count, a cost ceiling in USD
   across every model call, and a deadline. Whichever is reached first ends the
   run and records the reason on the message.
+
+  A tool call costs two steps, the call and its result, so the step count is
+  twice the number of lookups a run is allowed. Cost and duration are what
+  bound a run's expense; the step count is only there to stop a loop, and set
+  near the number of lookups an ordinary question needs it ends that question
+  instead.
   """
 
   require Logger
@@ -27,11 +33,18 @@ defmodule Glific.AI.Agent do
     AI.Router,
     AI.Skills,
     AI.Tools,
+    Docs,
     Repo,
     Users.User
   }
 
   @zero_usage %{input_tokens: 0, output_tokens: 0, cost: 0}
+
+  @no_answer "Glific AI could not put together an answer. Please try asking again."
+
+  @documentation_tool "search_documentation"
+
+  @max_cited_pages 3
 
   @typedoc "One `(message_id, step, type, content)` row of a conversation."
   @type row() :: {non_neg_integer(), pos_integer(), atom(), String.t() | nil}
@@ -48,6 +61,7 @@ defmodule Glific.AI.Agent do
           last_call: Provider.usage(),
           step: pos_integer(),
           steps: non_neg_integer(),
+          pages: [%{title: String.t(), url: String.t()}],
           answer_event_id: non_neg_integer() | nil
         }
 
@@ -193,12 +207,18 @@ defmodule Glific.AI.Agent do
           map()
         ) :: outcome()
   defp handle_reply(message, _user, _messages, %ChatMessage{tool_calls: []} = reply, run, _ctx) do
-    event =
-      run
-      |> turn_usage()
-      |> then(&append(message, :assistant, reply.content, &1, nil, run.step))
+    if blank?(reply.content) do
+      {:stopped, @no_answer, run}
+    else
+      answer = cite(reply.content, run.pages)
 
-    {:ok, reply.content || "", %{run | answer_event_id: event.id}}
+      event =
+        run
+        |> turn_usage()
+        |> then(&append(message, :assistant, answer, &1, nil, run.step))
+
+      {:ok, answer, %{run | answer_event_id: event.id}}
+    end
   end
 
   defp handle_reply(message, user, messages, reply, run, ctx) do
@@ -206,6 +226,23 @@ defmodule Glific.AI.Agent do
 
     loop(message, user, messages ++ [reply | results], run, ctx)
   end
+
+  @spec cite(String.t() | nil, [%{title: String.t(), url: String.t()}]) :: String.t() | nil
+  defp cite(nil, _pages), do: nil
+  defp cite(answer, []), do: answer
+
+  defp cite(answer, pages) do
+    links =
+      pages
+      |> Enum.take(@max_cited_pages)
+      |> Enum.map_join("\n", &"📖 [#{&1.title}](#{&1.url})")
+
+    String.trim_trailing(answer) <> "\n\n" <> links
+  end
+
+  @spec blank?(String.t() | nil) :: boolean()
+  defp blank?(nil), do: true
+  defp blank?(answer), do: String.trim(answer) in ["", "{}", "[]", "null"]
 
   @spec run_tools(Message.t(), User.t(), [ChatMessage.tool_call()], run(), [module()]) ::
           {[ChatMessage.t()], run()}
@@ -241,8 +278,38 @@ defmodule Glific.AI.Agent do
 
     steps = if skipped == [], do: run.steps + taken, else: limits()[:max_run_steps]
 
-    {results ++ Enum.map(skipped, &out_of_steps/1), %{run | step: run.step + taken, steps: steps}}
+    run = %{
+      run
+      | step: run.step + taken,
+        steps: steps,
+        pages: Enum.uniq_by(run.pages ++ pages(results), & &1.url)
+    }
+
+    {results ++ Enum.map(skipped, &out_of_steps/1), run}
   end
+
+  @spec pages([ChatMessage.t()]) :: [%{title: String.t(), url: String.t()}]
+  defp pages(results) do
+    results
+    |> Enum.filter(&(&1.tool_name == @documentation_tool))
+    |> Enum.flat_map(&sections/1)
+    |> Enum.flat_map(fn section ->
+      case Docs.source(section["section"]) do
+        nil -> []
+        url -> [%{title: section["title"], url: url}]
+      end
+    end)
+  end
+
+  @spec sections(ChatMessage.t()) :: [map()]
+  defp sections(%ChatMessage{content: content}) when is_binary(content) do
+    case Jason.decode(content) do
+      {:ok, sections} when is_list(sections) -> sections
+      _other -> []
+    end
+  end
+
+  defp sections(_result), do: []
 
   @spec affordable(run()) :: non_neg_integer()
   defp affordable(run) do
@@ -373,7 +440,14 @@ defmodule Glific.AI.Agent do
     mine = Enum.filter(thread, fn {message_id, _, _, _} -> message_id == message.id end)
     highest = mine |> Enum.map(fn {_, step, _, _} -> step end) |> Enum.max(fn -> 0 end)
 
-    %{usage: usage, last_call: @zero_usage, step: highest + 1, steps: 0, answer_event_id: nil}
+    %{
+      usage: usage,
+      last_call: @zero_usage,
+      step: highest + 1,
+      steps: 0,
+      pages: [],
+      answer_event_id: nil
+    }
   end
 
   @spec append(Message.t(), atom(), String.t() | nil, map(), String.t() | nil, pos_integer()) ::
@@ -425,7 +499,7 @@ defmodule Glific.AI.Agent do
 
   @spec limits() :: keyword()
   defp limits do
-    defaults = [max_run_steps: 12, max_run_cost_usd: "0.50", max_run_duration_ms: 120_000]
+    defaults = [max_run_steps: 24, max_run_cost_usd: "0.50", max_run_duration_ms: 120_000]
 
     config =
       :glific
