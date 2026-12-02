@@ -508,11 +508,12 @@ defmodule Glific.GCS.GcsWorker do
   # the media is then permanently skipped or retried is decided by GCS.base_query/1:
   # only errors carrying the GCS.invalid_media_error/0 marker (invalid/expired media
   # id on the provider) are skipped for good; transient errors are recorded here but
-  # stay eligible for retry on the next sweep.
+  # stay eligible for retry on the next sweep. Matching on url keeps a failure of a
+  # replaced file from blocking the copy of the new one.
   @spec add_message_media_error(map(), String.t()) :: {non_neg_integer(), nil | [term()]}
-  defp add_message_media_error(media, error) do
+  defp add_message_media_error(%{"id" => id, "url" => url}, error) do
     MessageMedia
-    |> where([mm], mm.id == ^media["id"])
+    |> where([mm], mm.id == ^id and mm.url == ^url)
     |> update([mm], set: [gcs_error: ^error])
     |> Repo.update_all([])
   end
