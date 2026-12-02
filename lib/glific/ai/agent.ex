@@ -44,8 +44,6 @@ defmodule Glific.AI.Agent do
 
   @documentation_tool "search_documentation"
 
-  # Enough to show where an answer came from without turning it into a reading
-  # list; a search returns up to ten sections and several may share a page.
   @most_cited_pages 3
 
   @typedoc "One `(message_id, step, type, content)` row of a conversation."
@@ -242,9 +240,6 @@ defmodule Glific.AI.Agent do
     String.trim_trailing(answer) <> "\n\n" <> links
   end
 
-  # A turn that asks for no tool and says nothing has failed, however the
-  # provider framed it. Returning it as success hands the person a blank reply
-  # and records the run as succeeded, so nothing afterwards knows it went wrong.
   @spec blank?(String.t() | nil) :: boolean()
   defp blank?(nil), do: true
   defp blank?(answer), do: String.trim(answer) in ["", "{}", "[]", "null"]

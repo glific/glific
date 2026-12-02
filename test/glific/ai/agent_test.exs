@@ -207,8 +207,6 @@ defmodule Glific.AI.AgentTest do
       |> Regex.scan(answer)
       |> Enum.map(fn [_whole, title, url] -> {title, url} end)
 
-    # Each link is a page this search returned, resolved from the full section
-    # heading the tool recorded, not any page the corpus happens to hold.
     searched =
       Event
       |> where([e], e.message_id == ^request.id and e.type == :tool_result)

@@ -59,10 +59,8 @@ defmodule Glific.AI.Tools.Documentation do
   # Capped so one long section cannot crowd out the others.
   @max_body 2_000
 
-  # No URL, here or in the body. A model given one writes a neighbouring one
-  # when it has no page to hand — a real host and a path that resolves to
-  # nothing — and the reader cannot tell the two apart. Naming the page is
-  # something it can only get right or leave out.
+  # No URL, here or in the body: a model given one composes a plausible
+  # neighbour when it has no page to hand, and the reader cannot tell them apart.
   defp as_result(section) do
     %{
       title: Docs.title(section),
