@@ -114,6 +114,17 @@ defmodule GlificWeb.Schema.MessageMediaTest do
     message_media |> MessageMedia.changeset(%{gcs_url: gcs_url}) |> Repo.update!()
 
     assert url_of.() == gcs_url
+
+    new_url = "https://example.com/replaced.mp4"
+
+    {:ok, query_data} =
+      auth_query_gql_by(:update, user,
+        variables: %{"id" => message_media.id, "input" => %{"url" => new_url}}
+      )
+
+    assert new_url == get_in(query_data, [:data, "updateMessageMedia", "messageMedia", "url"])
+    assert url_of.() == new_url
+    assert is_nil(Repo.get!(MessageMedia, message_media.id).gcs_url)
   end
 
   test "create a message media and test possible scenarios and errors", %{staff: user} do
