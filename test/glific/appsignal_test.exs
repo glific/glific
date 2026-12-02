@@ -153,6 +153,20 @@ defmodule Glific.AppsignalTest do
   end
 
   describe "handle_event [:tesla, :request, :stop] rate limits" do
+    # Every request is sampled, so a request error is always counted; the test log level is raised
+    # so the info line can be captured.
+    setup do
+      sampling_rate = Application.get_env(:glific, :appsignal_sampling_rate)
+      level = Logger.level()
+      Application.put_env(:glific, :appsignal_sampling_rate, 100)
+      Logger.configure(level: :info)
+
+      on_exit(fn ->
+        Application.put_env(:glific, :appsignal_sampling_rate, sampling_rate)
+        Logger.configure(level: level)
+      end)
+    end
+
     defp tesla_stop_event(status, extra_meta) do
       env = %Tesla.Env{
         method: :post,
@@ -165,10 +179,6 @@ defmodule Glific.AppsignalTest do
       with_mock Elixir.Appsignal, [:passthrough],
         increment_counter: fn _, _, _ -> :ok end,
         add_distribution_value: fn _, _, _ -> :ok end do
-        level = Logger.level()
-        Logger.configure(level: :info)
-        on_exit(fn -> Logger.configure(level: level) end)
-
         log =
           ExUnit.CaptureLog.capture_log([level: :info], fn ->
             Appsignal.handle_event([:tesla, :request, :stop], %{duration: 1_000}, meta, nil)
