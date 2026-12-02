@@ -1101,21 +1101,21 @@ defmodule Glific.Contacts do
       |> select([c], c.id)
 
     Repo.transaction(fn ->
-      {_count, none_ids} =
+      {_count, ids} =
         expired
-        |> where([c], is_nil(c.optin_time))
-        |> Repo.update_all([set: [bsp_status: :none, updated_at: now]],
-          skip_organization_id: true
+        |> update([c],
+          set: [
+            bsp_status:
+              fragment(
+                "CASE WHEN ? IS NULL THEN 'none'::contact_provider_status_enum ELSE 'hsm'::contact_provider_status_enum END",
+                c.optin_time
+              ),
+            updated_at: ^now
+          ]
         )
+        |> Repo.update_all([], skip_organization_id: true)
 
-      {_count, hsm_ids} =
-        expired
-        |> where([c], not is_nil(c.optin_time))
-        |> Repo.update_all([set: [bsp_status: :hsm, updated_at: now]],
-          skip_organization_id: true
-        )
-
-      ContactIdentities.copy_bsp_status(none_ids ++ hsm_ids, now)
+      ContactIdentities.copy_bsp_status(ids, now)
     end)
 
     :ok
