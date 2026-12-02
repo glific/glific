@@ -1112,7 +1112,8 @@ defmodule Glific.Contacts do
   end
 
   @doc """
-  Set session status for opted in and opted out contacts
+  Set session status for opted in and opted out contacts. For `:session`, the returned contact
+  carries the new status, but its other fields are as loaded.
   """
   @spec set_session_status(Contact.t() | [non_neg_integer], atom()) ::
           {:ok, Contact.t()} | {:error, Ecto.Changeset.t()} | :ok
@@ -1153,17 +1154,17 @@ defmodule Glific.Contacts do
 
     # Compared with the stored row, not the loaded struct: the session sweep can close the session
     # after this contact was loaded, and a changeset against the stale struct would see no change.
-    Repo.transaction(fn ->
-      {updated, _rows} =
-        Contact
-        |> where([c], c.id == ^contact.id and c.organization_id == ^contact.organization_id)
-        |> where([c], is_nil(c.bsp_status) or c.bsp_status != ^bsp_status)
-        |> Repo.update_all([set: [bsp_status: bsp_status, updated_at: now]],
-          skip_organization_id: true
-        )
+    # No transaction: this runs on every inbound message, and the identity copy reads the contact's
+    # current status, so the two converge whichever write lands last.
+    {updated, _rows} =
+      Contact
+      |> where([c], c.id == ^contact.id and c.organization_id == ^contact.organization_id)
+      |> where([c], is_nil(c.bsp_status) or c.bsp_status != ^bsp_status)
+      |> Repo.update_all([set: [bsp_status: bsp_status, updated_at: now]],
+        skip_organization_id: true
+      )
 
-      if updated > 0, do: ContactIdentities.copy_bsp_status([contact.id], now)
-    end)
+    if updated > 0, do: ContactIdentities.copy_bsp_status([contact.id], now)
 
     {:ok, %{contact | bsp_status: bsp_status}}
   end
