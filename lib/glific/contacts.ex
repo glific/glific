@@ -1091,18 +1091,15 @@ defmodule Glific.Contacts do
     now = DateTime.utc_now()
     t = Glific.go_back_time(24 * 60 - 1, now, :minute)
 
-    # The expiry check is part of each UPDATE, re-evaluated on the locked row, so a contact whose
-    # reply lands between finding the expired sessions and closing them keeps its session.
-    expired =
-      Contact
-      |> where([c], c.organization_id == ^organization_id)
-      |> where([c], c.last_message_at <= ^t)
-      |> where([c], c.bsp_status in [:session, :session_and_hsm])
-      |> select([c], c.id)
-
     Repo.transaction(fn ->
+      # The expiry check is part of the UPDATE, re-evaluated on the locked row, so a contact whose
+      # reply lands between finding the expired sessions and closing them keeps its session.
       {_count, ids} =
-        expired
+        Contact
+        |> where([c], c.organization_id == ^organization_id)
+        |> where([c], c.last_message_at <= ^t)
+        |> where([c], c.bsp_status in [:session, :session_and_hsm])
+        |> select([c], c.id)
         |> update([c],
           set: [
             bsp_status:
