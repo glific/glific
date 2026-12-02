@@ -3,10 +3,12 @@ defmodule Glific.Appsignal do
   A simple interface that connect Oban job status to Appsignal
   """
 
-  @tracer Appsignal.Tracer
-  @span Appsignal.Span
+  require Logger
 
   alias Glific.Repo
+
+  @tracer Appsignal.Tracer
+  @span Appsignal.Span
 
   @messaging_queues ~w(gupshup_inbound gupshup gupshup_high_tps)
 
@@ -58,6 +60,26 @@ defmodule Glific.Appsignal do
 
     record_messaging_queue_latency(measurement, meta)
     record_inbound_hold_time(meta)
+  end
+
+  # A rate limit on a quota the organization owns is its limit, not a platform failure: it is kept
+  # out of tesla_request_error_count, and counted and logged on every request so it can be traced.
+  def handle_event(
+        [:tesla, :request, :stop],
+        _measurement,
+        %{env: %{status: 429}, quota: :organization} = meta,
+        _
+      ) do
+    Appsignal.increment_counter("tesla_request_rate_limited_count", 1, %{
+      provider: meta[:provider],
+      method: meta.env.method,
+      organization_id: to_string(meta[:organization_id])
+    })
+
+    Logger.info(
+      "#{meta[:provider]} rate limited organization #{meta[:organization_id]}: " <>
+        "#{meta.env.method} #{get_template_url(meta.env)}"
+    )
   end
 
   def handle_event([:tesla, :request, :stop], measurement, meta, _) do

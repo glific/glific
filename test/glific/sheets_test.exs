@@ -1066,7 +1066,11 @@ defmodule Glific.SheetsTest do
             _ -> false
           end)
 
-        assert telemetry_opts[:metadata][:provider] == "google_sheets_api"
+        assert %{
+                 provider: "google_sheets_api",
+                 quota: :organization,
+                 organization_id: ^organization_id
+               } = telemetry_opts[:metadata]
       end
     end
   end

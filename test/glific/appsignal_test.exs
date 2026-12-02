@@ -152,6 +152,62 @@ defmodule Glific.AppsignalTest do
     end
   end
 
+  describe "handle_event [:tesla, :request, :stop] rate limits" do
+    defp tesla_stop_event(status, extra_meta) do
+      env = %Tesla.Env{
+        method: :post,
+        status: status,
+        url: "https://sheets.googleapis.com/v4/spreadsheets/sheet-id/values/A1:append"
+      }
+
+      meta = Map.merge(%{env: env, provider: "google_sheets_api"}, extra_meta)
+
+      with_mock Elixir.Appsignal, [:passthrough],
+        increment_counter: fn _, _, _ -> :ok end,
+        add_distribution_value: fn _, _, _ -> :ok end do
+        level = Logger.level()
+        Logger.configure(level: :info)
+        on_exit(fn -> Logger.configure(level: level) end)
+
+        log =
+          ExUnit.CaptureLog.capture_log([level: :info], fn ->
+            Appsignal.handle_event([:tesla, :request, :stop], %{duration: 1_000}, meta, nil)
+          end)
+
+        {call_history(Elixir.Appsignal), log}
+      end
+    end
+
+    defp counters(history) do
+      for {_pid, {Elixir.Appsignal, :increment_counter, [name, _value, tags]}, _result} <-
+            history,
+          do: {name, tags}
+    end
+
+    test "a 429 on an organization's own quota is counted and logged, not as an error" do
+      {history, log} = tesla_stop_event(429, %{quota: :organization, organization_id: 7})
+
+      assert counters(history) == [
+               {"tesla_request_rate_limited_count",
+                %{provider: "google_sheets_api", method: :post, organization_id: "7"}}
+             ]
+
+      assert log =~ "google_sheets_api rate limited organization 7"
+    end
+
+    test "a 429 on a quota Glific owns is still a request error" do
+      {history, _log} = tesla_stop_event(429, %{})
+
+      assert [{"tesla_request_error_count", %{error: 429}}] = counters(history)
+    end
+
+    test "other errors on an organization's own quota are still request errors" do
+      {history, _log} = tesla_stop_event(403, %{quota: :organization, organization_id: 7})
+
+      assert [{"tesla_request_error_count", %{error: 403}}] = counters(history)
+    end
+  end
+
   describe "send_oban_queue_size/0" do
     test "executes without error" do
       assert Appsignal.send_oban_queue_size() == :ok
