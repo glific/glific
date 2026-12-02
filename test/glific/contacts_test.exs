@@ -10,6 +10,7 @@ defmodule Glific.ContactsTest do
     Contacts,
     Contacts.BulkImportWorker,
     Contacts.Contact,
+    Contacts.ContactIdentity,
     Contacts.Import,
     Jobs.UserJob,
     Partners,
@@ -1572,6 +1573,67 @@ defmodule Glific.ContactsTest do
 
       updated_contact = Contacts.get_contact!(contact.id)
       assert updated_contact.bsp_status == :hsm
+    end
+
+    test "update_contact_status closes only expired sessions and mirrors them to the identity",
+         %{organization_id: organization_id} do
+      expired_at = Timex.shift(DateTime.utc_now(), hours: -25)
+
+      not_opted_in =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :session,
+          optin_time: nil,
+          optin_status: false,
+          last_message_at: expired_at
+        })
+
+      active =
+        contact_fixture(%{
+          organization_id: organization_id,
+          phone: Phone.EnUs.phone(),
+          bsp_status: :session_and_hsm,
+          optin_time: expired_at,
+          optin_status: true,
+          last_message_at: DateTime.utc_now()
+        })
+
+      Contacts.update_contact_status(organization_id, nil)
+
+      assert Contacts.get_contact!(not_opted_in.id).bsp_status == :none
+      assert Contacts.get_contact!(active.id).bsp_status == :session_and_hsm
+
+      assert [:none] ==
+               ContactIdentity
+               |> where([i], i.contact_id == ^not_opted_in.id and i.channel == :whatsapp)
+               |> select([i], i.bsp_status)
+               |> Repo.all()
+    end
+
+    test "set_session_status/2 reopens a session closed after the contact was loaded",
+         %{organization_id: organization_id} do
+      contact =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :session_and_hsm,
+          optin_time: DateTime.utc_now(),
+          optin_status: true
+        })
+
+      # the session sweep closes it while the inbound message still holds the loaded struct
+      Contacts.set_session_status([contact.id], :none)
+      assert Contacts.get_contact!(contact.id).bsp_status == :hsm
+
+      {:ok, returned} = Contacts.set_session_status(contact, :session)
+
+      assert returned.bsp_status == :session_and_hsm
+      assert Contacts.get_contact!(contact.id).bsp_status == :session_and_hsm
+
+      assert [:session_and_hsm] ==
+               ContactIdentity
+               |> where([i], i.contact_id == ^contact.id and i.channel == :whatsapp)
+               |> select([i], i.bsp_status)
+               |> Repo.all()
     end
 
     test "contact_blocked?/1 will check if the contact is blocked",

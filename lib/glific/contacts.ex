@@ -1078,15 +1078,37 @@ defmodule Glific.Contacts do
   """
   @spec update_contact_status(non_neg_integer, map()) :: :ok
   def update_contact_status(organization_id, _args) do
-    t = Glific.go_back_time(24 * 60 - 1, DateTime.utc_now(), :minute)
+    now = DateTime.utc_now()
+    t = Glific.go_back_time(24 * 60 - 1, now, :minute)
 
-    Contact
-    |> where([c], c.organization_id == ^organization_id)
-    |> where([c], c.last_message_at <= ^t)
-    |> where([c], c.bsp_status in [:session, :session_and_hsm])
-    |> select([c], c.id)
-    |> Repo.all()
-    |> set_session_status(:none)
+    # The expiry check is part of each UPDATE, re-evaluated on the locked row, so a contact whose
+    # reply lands between finding the expired sessions and closing them keeps its session.
+    expired =
+      Contact
+      |> where([c], c.organization_id == ^organization_id)
+      |> where([c], c.last_message_at <= ^t)
+      |> where([c], c.bsp_status in [:session, :session_and_hsm])
+      |> select([c], c.id)
+
+    Repo.transaction(fn ->
+      {_count, none_ids} =
+        expired
+        |> where([c], is_nil(c.optin_time))
+        |> Repo.update_all([set: [bsp_status: :none, updated_at: now]],
+          skip_organization_id: true
+        )
+
+      {_count, hsm_ids} =
+        expired
+        |> where([c], not is_nil(c.optin_time))
+        |> Repo.update_all([set: [bsp_status: :hsm, updated_at: now]],
+          skip_organization_id: true
+        )
+
+      ContactIdentities.copy_bsp_status(none_ids ++ hsm_ids, now)
+    end)
+
+    :ok
   end
 
   @doc """
@@ -1125,10 +1147,25 @@ defmodule Glific.Contacts do
     :ok
   end
 
-  def set_session_status(contact, :session = _status) do
-    if is_nil(contact.optin_time),
-      do: update_contact(contact, %{bsp_status: :session}),
-      else: update_contact(contact, %{bsp_status: :session_and_hsm})
+  def set_session_status(%Contact{} = contact, :session = _status) do
+    bsp_status = if is_nil(contact.optin_time), do: :session, else: :session_and_hsm
+    now = DateTime.utc_now()
+
+    # Compared with the stored row, not the loaded struct: the session sweep can close the session
+    # after this contact was loaded, and a changeset against the stale struct would see no change.
+    Repo.transaction(fn ->
+      {updated, _rows} =
+        Contact
+        |> where([c], c.id == ^contact.id and c.organization_id == ^contact.organization_id)
+        |> where([c], is_nil(c.bsp_status) or c.bsp_status != ^bsp_status)
+        |> Repo.update_all([set: [bsp_status: bsp_status, updated_at: now]],
+          skip_organization_id: true
+        )
+
+      if updated > 0, do: ContactIdentities.copy_bsp_status([contact.id], now)
+    end)
+
+    {:ok, %{contact | bsp_status: bsp_status}}
   end
 
   def set_session_status(_, _), do: :ok
