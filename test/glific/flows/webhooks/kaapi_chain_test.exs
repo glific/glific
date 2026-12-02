@@ -411,7 +411,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
   end
 
   describe "append_callback_result/2" do
-    test "adds the steps, answer, media_url and conversation id to a successful log message",
+    test "adds the steps, answer, transcript, media_url and conversation id to a successful log message",
          %{log: log} do
       KaapiChain.record_intermediate(callback(log, 1, "hello"), 1_500_000)
 
@@ -433,6 +433,8 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
 
       assert %{
                message: "answer",
+               translated_text: "answer",
+               transcript: "hello",
                media_url: "https://x/a.ogg",
                thread_id: "conv_1",
                outputs: %{"stt" => "hello", "llm" => "answer", "tts" => "https://x/a.ogg"}
@@ -451,7 +453,13 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
           reason: "GCS upload failed"
         })
 
-      assert %{message: nil, media_url: nil, reason: "GCS upload failed"} = message
+      assert %{
+               message: nil,
+               translated_text: nil,
+               transcript: "hello",
+               media_url: nil,
+               reason: "GCS upload failed"
+             } = message
     end
 
     test "returns the message untouched without steps or a log", %{log: log} do

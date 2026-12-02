@@ -113,7 +113,7 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
 
   def fallback_to_text(_result, response), do: response
 
-  @doc "Adds the chain's steps, answer, `media_url` and `thread_id` to the final log message."
+  @doc "Adds the chain's steps, answer, transcript, `media_url` and `thread_id` to the final log message."
   @spec append_callback_result(non_neg_integer() | nil, map()) :: map()
   def append_callback_result(nil, message), do: message
 
@@ -128,6 +128,8 @@ defmodule Glific.Flows.Webhooks.KaapiChain do
         message
         |> Map.put(:intermediate_callbacks, steps)
         |> Map.put(:outputs, outputs["blocks"])
+        |> Map.put(:transcript, outputs["blocks"]["stt"])
+        |> Map.put(:translated_text, outputs["blocks"]["llm"])
         |> Map.put(:media_url, outputs["audio"])
         |> Map.put(:thread_id, outputs["thread_id"] || message[:thread_id])
         |> put_answer(outputs["text"])
