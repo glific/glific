@@ -750,24 +750,10 @@ defmodule Glific.Contacts.ContactIdentitiesTest do
     end
 
     test "set_session_status/2 for one contact", %{contact: contact} do
-      for status <- [:none, :hsm, :session] do
+      for status <- [:hsm, :session] do
         {:ok, updated} = Contacts.set_session_status(contact, status)
         assert_contact_identity(updated)
       end
-    end
-
-    test "set_session_status/2 for a list of ids", %{
-      contact: contact,
-      organization_id: organization_id
-    } do
-      {:ok, opted_in} = Contacts.update_contact(contact, %{optin_time: @optin_time})
-      other = Fixtures.contact_fixture(%{organization_id: organization_id})
-      {:ok, other} = Contacts.update_contact(other, %{optin_time: nil})
-
-      assert :ok = Contacts.set_session_status([opted_in.id, other.id], :none)
-
-      assert %{bsp_status: :hsm} = assert_contact_identity(opted_in)
-      assert %{bsp_status: :none} = assert_contact_identity(other)
     end
 
     test "copy_bsp_status/2 copies the contact's bsp_status and skips an identity that matches",
