@@ -170,6 +170,24 @@ defmodule Glific.AI.AgentTest do
     assert Repo.reload!(request).status == :failed
   end
 
+  test "a search followed by a blank completion fails rather than answering with links alone",
+       %{user: user} do
+    Glific.Docs.warm()
+
+    for blank <- ["", "{}", "[]", "null"] do
+      FakeProvider.script([
+        FakeProvider.tool_use("search_documentation", %{"query" => "google sheet not syncing"}),
+        FakeProvider.answer(blank)
+      ])
+
+      {_conversation, request} = ask("why is my sheet not syncing?", user)
+
+      assert {:error, reason} = Agent.run(request, user, skill: "knowledge")
+      assert reason =~ "could not put together an answer"
+      assert Repo.reload!(request).status == :failed
+    end
+  end
+
   test "the pages a search returned are linked under the answer", %{user: user} do
     Glific.Docs.warm()
 
@@ -183,13 +201,35 @@ defmodule Glific.AI.AgentTest do
     assert {:ok, answer, _meta} = Agent.run(request, user, skill: "knowledge")
 
     assert answer =~ "Check the sync status on the sheet."
-    assert [_ | _] = links = Regex.scan(~r/📖 \[([^\]]+)\]\((https?:[^)]+)\)/, answer)
 
-    # Every link is a page the corpus records, not one the model composed.
-    for [_whole, title, url] <- links do
-      assert Glific.Docs.source(title) == url or
-               Enum.any?(Glific.Docs.entries(), &(&1.section.source_url == url))
-    end
+    links =
+      ~r/📖 \[([^\]]+)\]\((https?:[^)]+)\)/
+      |> Regex.scan(answer)
+      |> Enum.map(fn [_whole, title, url] -> {title, url} end)
+
+    # Each link is a page this search returned, resolved from the full section
+    # heading the tool recorded, not any page the corpus happens to hold.
+    searched =
+      Event
+      |> where([e], e.message_id == ^request.id and e.type == :tool_result)
+      |> Repo.one()
+      |> Map.fetch!(:data)
+      |> Map.fetch!("output")
+      |> Jason.decode!()
+
+    expected =
+      searched
+      |> Enum.flat_map(fn section ->
+        case Glific.Docs.source(section["section"]) do
+          nil -> []
+          url -> [{section["title"], url}]
+        end
+      end)
+      |> Enum.uniq_by(fn {_title, url} -> url end)
+      |> Enum.take(length(links))
+
+    assert links != []
+    assert links == expected
 
     stored =
       Event

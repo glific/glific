@@ -209,11 +209,11 @@ defmodule Glific.AI.Agent do
           map()
         ) :: outcome()
   defp handle_reply(message, _user, _messages, %ChatMessage{tool_calls: []} = reply, run, _ctx) do
-    answer = cite(reply.content, run.pages)
-
-    if blank?(answer) do
+    if blank?(reply.content) do
       {:stopped, @no_answer, run}
     else
+      answer = cite(reply.content, run.pages)
+
       event =
         run
         |> turn_usage()
