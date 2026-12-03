@@ -771,7 +771,7 @@ defmodule GlificWeb.Schema.FlowTest do
     contact =
       Fixtures.contact_fixture(%{organization_id: user.organization_id})
 
-    GroupContacts.update_group_contacts(%{
+    GroupContacts.update_group_members(%{
       group_id: group.id,
       add_contact_ids: [contact.id],
       delete_contact_ids: [],

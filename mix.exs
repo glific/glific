@@ -13,7 +13,7 @@ defmodule Glific.MixProject do
   def project do
     [
       app: :glific,
-      version: "8.20.0",
+      version: "8.21.0",
       elixir: "~> 1.18.3",
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
@@ -175,6 +175,7 @@ defmodule Glific.MixProject do
       {:mix_test_watch, "~> 1.2", only: @test_envs},
       {:ex_audit, "~> 0.10"},
       {:req, "~> 0.7"},
+      {:req_ssrf, "~> 0.2.0"},
       {:req_llm, "~> 1.21"}
     ]
   end

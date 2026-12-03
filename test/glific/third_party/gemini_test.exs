@@ -21,7 +21,7 @@ defmodule Glific.ThirdParty.GeminiTest do
           %Tesla.Env{status: 200, body: "<<0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10>>"}
 
         %{method: :post, url: url} ->
-          assert String.contains?(url, "/gemini-2.5-pro:generateContent")
+          assert String.contains?(url, "/gemini-3.8-flash:generateContent")
 
           %Tesla.Env{
             status: 200,

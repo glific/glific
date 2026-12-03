@@ -25,4 +25,15 @@ defmodule Glific.Repo do
     |> where([m], field(m, ^key_1) == ^value_1 and field(m, ^key_2) in ^values_2)
     |> __MODULE__.delete_all()
   end
+
+  @doc """
+  Returns the ids from `ids` that have a row in `queryable`.
+  """
+  @spec existing_ids(Ecto.Queryable.t(), list()) :: [non_neg_integer()]
+  def existing_ids(queryable, ids) do
+    queryable
+    |> where([q], q.id in ^ids)
+    |> select([q], q.id)
+    |> __MODULE__.all()
+  end
 end
