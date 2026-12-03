@@ -32,7 +32,8 @@ graphql:
 
 docs: |
   Changes a message media. Only the fields given in `input` change. Messages already sent
-  with this media are not changed on the contact's phone.
+  with this media are not changed on the contact's phone. Changing `url` clears `gcsUrl`, so
+  `url` reads return the new value until the file is copied to GCS again.
 
   **Role:** staff
 
