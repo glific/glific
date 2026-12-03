@@ -141,7 +141,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
 
       assert {:ok, query_data} = result
       errors = get_in(query_data, [:errors])
-      assert errors != nil && errors != []
+      assert [_ | _] = errors
     end
   end
 
