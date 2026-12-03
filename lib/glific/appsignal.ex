@@ -70,11 +70,15 @@ defmodule Glific.Appsignal do
         %{env: %{status: 429}, quota: :organization} = meta,
         _
       ) do
-    Appsignal.increment_counter("tesla_request_rate_limited_count", 1, %{
-      provider: meta[:provider],
-      method: meta.env.method,
-      organization_id: to_string(meta[:organization_id])
-    })
+    tags =
+      %{
+        provider: meta[:provider],
+        method: meta.env.method,
+        organization_id: to_string(meta[:organization_id])
+      }
+      |> put_url_template(meta)
+
+    Appsignal.increment_counter("tesla_request_rate_limited_count", 1, tags)
 
     Logger.info(
       "#{meta[:provider]} rate limited organization #{meta[:organization_id]}: " <>
@@ -323,6 +327,13 @@ defmodule Glific.Appsignal do
       req_url -> req_url
     end
   end
+
+  # The full URL holds ids, one series per resource; a provider can pass a template of it instead.
+  @spec put_url_template(map(), map()) :: map()
+  defp put_url_template(tags, %{url_template: url_template, env: env}),
+    do: Map.put(tags, :url, url_template.(env.url))
+
+  defp put_url_template(tags, _meta), do: tags
 
   @spec record_tesla_event(any(), any(), integer()) :: any()
   defp record_tesla_event(measurement, meta, time) do

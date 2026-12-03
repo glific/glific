@@ -159,7 +159,8 @@ defmodule Glific.Sheets.GoogleSheets do
     telemetry_metadata = %{
       provider: "google_sheets_api",
       quota: :organization,
-      organization_id: organization_id
+      organization_id: organization_id,
+      url_template: &url_template/1
     }
 
     extra = [
@@ -169,6 +170,15 @@ defmodule Glific.Sheets.GoogleSheets do
     ]
 
     Tesla.client(extra ++ Tesla.Client.middleware(Connection.new(token)))
+  end
+
+  # The Google client fills in the spreadsheet id and range (both percent-encoded, so neither holds
+  # a "/" or ":") before the request reaches Tesla, so the template is rebuilt from the URL.
+  @spec url_template(String.t()) :: String.t()
+  defp url_template(url) do
+    url
+    |> String.replace(~r{/spreadsheets/[^/:]+}, "/spreadsheets/:id")
+    |> String.replace(~r{/values/[^/:]+}, "/values/:range")
   end
 
   @doc """

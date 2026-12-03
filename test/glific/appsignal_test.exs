@@ -205,6 +205,21 @@ defmodule Glific.AppsignalTest do
       assert log =~ "google_sheets_api rate limited organization 7"
     end
 
+    test "a 429 on an organization's own quota is tagged with the provider's URL template" do
+      url_template = &String.replace(&1, "sheet-id", ":id")
+
+      {history, log} =
+        tesla_stop_event(429, %{
+          quota: :organization,
+          organization_id: 7,
+          url_template: url_template
+        })
+
+      assert [{"tesla_request_rate_limited_count", %{url: url}}] = counters(history)
+      assert url == "https://sheets.googleapis.com/v4/spreadsheets/:id/values/A1:append"
+      assert log =~ "spreadsheets/sheet-id/values/A1:append"
+    end
+
     test "a 429 on a quota Glific owns is still a request error" do
       {history, _log} = tesla_stop_event(429, %{})
 
