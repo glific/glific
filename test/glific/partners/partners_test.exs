@@ -70,7 +70,7 @@ defmodule Glific.PartnersTest do
 
     test "list_providers/0 returns all providers" do
       _provider = provider_fixture()
-      assert [_ | _] = Partners.list_providers()
+      assert length(Partners.list_providers()) >= 1
     end
 
     test "list_providers/1 with multiple provider filteres" do
@@ -482,7 +482,7 @@ defmodule Glific.PartnersTest do
 
     test "list_organizations/0 returns all organizations" do
       _organization = Fixtures.organization_fixture()
-      assert [_ | _] = Partners.list_organizations()
+      assert length(Partners.list_organizations()) >= 1
     end
 
     test "count_organizations/0 returns count of all organizations" do
