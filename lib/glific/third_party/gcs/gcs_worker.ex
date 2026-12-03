@@ -149,7 +149,13 @@ defmodule Glific.GCS.GcsWorker do
       GCS.base_query(organization_id)
       |> where([m], m.id >= ^min_id and m.id <= ^max_id)
       |> where([m, _msg], is_nil(m.gcs_url))
-      |> select([m, msg], [m.id, m.url, msg.type, msg.contact_id, msg.flow_id])
+      |> select([m, msg: msg, wa_msg: wm], [
+        m.id,
+        m.url,
+        coalesce(msg.type, wm.type),
+        coalesce(msg.contact_id, wm.contact_id),
+        msg.flow_id
+      ])
 
     query
     |> RepoReplica.all()
@@ -334,6 +340,7 @@ defmodule Glific.GCS.GcsWorker do
   defp get_public_link(response) do
     Enum.join(["https://storage.googleapis.com", response.id], "/")
     |> String.replace("/#{response.generation}", "")
+    |> Glific.encode_url_path()
   end
 
   @spec upload_file_on_gcs(map()) ::
@@ -366,6 +373,26 @@ defmodule Glific.GCS.GcsWorker do
       response ->
         {:error, %{body: response}}
     end
+  end
+
+  @doc """
+  Remote path for a file a user uploads: the ISO week, then the user's name in snake case.
+  """
+  @spec outbound_media_path(Glific.Users.User.t(), String.t(), Ecto.UUID.t()) :: String.t()
+  def outbound_media_path(user, extension, uuid \\ Ecto.UUID.generate()) do
+    {year, week} = Timex.iso_week(Timex.now())
+    "outbound/#{year}-#{week}/#{user_folder(user)}/#{uuid}.#{extension}"
+  end
+
+  @spec user_folder(Glific.Users.User.t()) :: String.t()
+  defp user_folder(user) do
+    folder =
+      (user.name || "")
+      |> String.downcase()
+      |> String.replace(~r/[^\p{L}\p{M}\p{N}]+/u, "_")
+      |> String.trim("_")
+
+    if folder == "", do: "user_#{user.id}", else: folder
   end
 
   @doc """

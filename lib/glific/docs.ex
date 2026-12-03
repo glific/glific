@@ -176,6 +176,20 @@ defmodule Glific.Docs do
   @spec count() :: non_neg_integer()
   def count, do: length(entries())
 
+  @doc """
+  The page a section came from, by its heading.
+
+  An answer's links are resolved from the sections the search returned rather
+  than written by the model, so a cited page is one the corpus records or no
+  page at all.
+  """
+  @spec source(String.t()) :: String.t() | nil
+  def source(heading_path) do
+    Enum.find_value(entries(), fn %{section: section} ->
+      section.heading_path == heading_path && section.source_url
+    end)
+  end
+
   @doc "What the last build recorded about itself."
   @spec metadata() :: map()
   def metadata, do: :persistent_term.get(@metadata_key, nil) || read_artifact().metadata

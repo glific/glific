@@ -534,32 +534,42 @@ defmodule Glific.Flows.Webhook do
     :ok
   end
 
-  # A callback for a timed-out call is dropped whole: its flow already took the Failure branch,
-  # and await_context/2 matches on contact + flow only, so resuming would hand this stale result
-  # to whichever async node the contact is parked at now.
+  # A callback resumes only the context still parked on its own call. A late, duplicate or stale
+  # callback is dropped whole, or it would hand its result to whichever async call the contact's
+  # flow is parked on now.
   @spec resume(non_neg_integer(), map(), map(), Contact.t()) :: :ok
   defp resume(organization_id, result, response, contact) do
     webhook_log_id = response["webhook_log_id"]
 
-    if timed_out?(webhook_log_id) do
-      Logger.info(
-        "Dropping async webhook callback after timeout: webhook_log_id=#{webhook_log_id}"
-      )
-    else
-      resume_flow(organization_id, result, response, contact)
+    case awaiting_context(organization_id, contact, response, webhook_log_id) do
+      nil ->
+        Instrumentation.track_dropped_callback(response["webhook_name"])
+
+        Logger.info(
+          "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
+        )
+
+      context ->
+        resume_flow(organization_id, result, response, contact, context)
     end
 
     :ok
   end
 
-  @spec timed_out?(non_neg_integer() | nil) :: boolean()
-  defp timed_out?(nil), do: false
+  # A callback without a webhook_log_id (anything other than Kaapi) may resume only a flow that
+  # is not waiting on an async call, so it can never answer a Kaapi call it did not make.
+  @spec awaiting_context(non_neg_integer(), Contact.t(), map(), non_neg_integer() | nil) ::
+          FlowContext.t() | nil
+  defp awaiting_context(organization_id, contact, response, nil) do
+    Instrumentation.track_callback_without_log_id(organization_id, response["webhook_name"])
+    FlowContext.await_result_context(contact.id, response["flow_id"])
+  end
 
-  defp timed_out?(webhook_log_id),
-    do: Repo.get_by(WebhookLog, id: webhook_log_id, error: @timeout_error) != nil
+  defp awaiting_context(_organization_id, contact, response, webhook_log_id),
+    do: FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id)
 
-  @spec resume_flow(non_neg_integer(), map(), map(), Contact.t()) :: :ok
-  defp resume_flow(organization_id, result, response, contact) do
+  @spec resume_flow(non_neg_integer(), map(), map(), Contact.t(), FlowContext.t()) :: :ok
+  defp resume_flow(organization_id, result, response, contact, context) do
     maybe_update_log(response["webhook_log_id"], callback_log_message(result, response))
 
     shaped = Dispatcher.callback(response["webhook_name"], result, response)
@@ -568,7 +578,7 @@ defmodule Glific.Flows.Webhook do
 
     FlowContext.resume_contact_flow(
       contact,
-      response["flow_id"],
+      context,
       %{response_key => shaped},
       resume_message(result, response, organization_id)
     )

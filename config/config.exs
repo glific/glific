@@ -150,7 +150,8 @@ config :glific, Oban,
 
 # Smart engine fetches only local_limit * multiplier partition keys per refresh; orgs beyond that
 # wait a full cache cycle, so the multiplier must cover every org with queued jobs.
-config :oban_pro, Oban.Pro.Partition, keys_limit_multiplier: 7
+# An org whose jobs become available after a refresh waits up to keys_cache_ttl to be fetched.
+config :oban_pro, Oban.Pro.Partition, keys_limit_multiplier: 7, keys_cache_ttl: 1_000
 
 # Adding ssl_options to fix #3037. However I dont understand this or the implications
 # We will revisit it once we build a better understanding
@@ -265,7 +266,7 @@ config :glific, Glific.AI,
 # so these are the circuit breaker: whichever is reached first ends the run and
 # records why.
 config :glific, Glific.AI.Agent,
-  max_run_steps: 12,
+  max_run_steps: 24,
   max_run_cost_usd: "0.50",
   max_run_duration_ms: 120_000
 
