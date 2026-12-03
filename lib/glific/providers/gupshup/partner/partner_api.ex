@@ -435,8 +435,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @global_organization_id 0
+  @doc """
+  Returns the cached partner token, logging in to Gupshup when none is cached.
+  """
   @spec get_partner_token :: {:ok, map()} | {:error, any}
-  defp get_partner_token do
+  def get_partner_token do
     # disabling the cache refresh because by default whenever
     # we fetch the info from cache it refreshes the TTL
     {:ok, partner_token} =

@@ -37,21 +37,31 @@ defmodule Glific.Scripts.BackfillGupshupAppToken do
   @doc """
   Stores the app token for every active Gupshup organization.
   """
-  @spec run_all(Keyword.t()) :: %{
-          stored: non_neg_integer(),
-          skipped: non_neg_integer(),
-          failed: [%{organization_id: non_neg_integer(), reason: String.t()}]
-        }
+  @spec run_all(Keyword.t()) ::
+          %{
+            stored: non_neg_integer(),
+            skipped: non_neg_integer(),
+            failed: [%{organization_id: non_neg_integer(), reason: String.t()}]
+          }
+          | {:error, String.t()}
   def run_all(opts \\ []) do
     sleep_ms = Keyword.get(opts, :sleep_ms, 200)
 
-    gupshup_credentials()
-    |> Enum.reduce(%{stored: 0, skipped: 0, failed: []}, fn credential, acc ->
-      result = run(credential.organization_id, opts)
-      log_result(credential.organization_id, result)
-      Process.sleep(sleep_ms)
-      tally(acc, credential.organization_id, result)
-    end)
+    # One login up front: a failed login isn't cached, so each org would retry it and exceed
+    # Gupshup's 10/min login limit.
+    case PartnerAPI.get_partner_token() do
+      {:ok, %{partner_token: partner_token}} when is_binary(partner_token) ->
+        gupshup_credentials()
+        |> Enum.reduce(%{stored: 0, skipped: 0, failed: []}, fn credential, acc ->
+          result = run_safely(credential.organization_id, opts)
+          log_result(credential.organization_id, result)
+          Process.sleep(sleep_ms)
+          tally(acc, credential.organization_id, result)
+        end)
+
+      _ ->
+        {:error, "Gupshup partner login failed"}
+    end
   end
 
   @doc """
@@ -82,6 +92,13 @@ defmodule Glific.Scripts.BackfillGupshupAppToken do
     gupshup_credentials()
     |> Enum.reject(&app_token?/1)
     |> Enum.map(& &1.organization_id)
+  end
+
+  @spec run_safely(non_neg_integer(), Keyword.t()) :: result()
+  defp run_safely(organization_id, opts) do
+    run(organization_id, opts)
+  rescue
+    error -> {:error, Exception.message(error)}
   end
 
   @spec gupshup_credentials() :: [Credential.t()]

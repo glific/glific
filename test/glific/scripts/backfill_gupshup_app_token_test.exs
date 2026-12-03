@@ -104,6 +104,30 @@ defmodule Glific.Scripts.BackfillGupshupAppTokenTest do
     assert log =~ "BackfillGupshupAppToken org=#{organization_id} stored"
   end
 
+  test "run_all/1 stops before any organization when partner login fails" do
+    Caches.remove(0, ["partner_token"])
+
+    Tesla.Mock.mock(fn
+      %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+        %Tesla.Env{status: 401, body: Jason.encode!(%{"message" => "Invalid credentials"})}
+
+      env ->
+        flunk("unexpected Gupshup request #{env.url}")
+    end)
+
+    assert {:error, "Gupshup partner login failed"} =
+             BackfillGupshupAppToken.run_all(sleep_ms: 0)
+  end
+
+  test "run_all/1 records a raised error and continues", %{organization_id: organization_id} do
+    Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: "<html>down</html>"} end)
+
+    result = BackfillGupshupAppToken.run_all(sleep_ms: 0)
+
+    assert Enum.any?(result.failed, &(&1.organization_id == organization_id))
+    assert stored_app_token(organization_id) == nil
+  end
+
   defp mock_token_response(app_token) do
     Tesla.Mock.mock(fn
       %{method: :get, url: "https://partner.gupshup.io/partner/app/" <> path} ->
