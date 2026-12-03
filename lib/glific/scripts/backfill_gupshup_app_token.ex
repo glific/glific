@@ -98,7 +98,15 @@ defmodule Glific.Scripts.BackfillGupshupAppToken do
   defp run_safely(organization_id, opts) do
     run(organization_id, opts)
   rescue
-    error -> {:error, Exception.message(error)}
+    error ->
+      # log_exception skips exceptions without a binary :message, e.g. Jason.DecodeError.
+      Glific.log_exception(%RuntimeError{
+        message:
+          "BackfillGupshupAppToken org=#{organization_id} raised: " <>
+            Exception.format(:error, error, __STACKTRACE__)
+      })
+
+      {:error, Exception.message(error)}
   end
 
   @spec gupshup_credentials() :: [Credential.t()]

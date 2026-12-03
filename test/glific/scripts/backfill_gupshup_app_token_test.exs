@@ -120,9 +120,17 @@ defmodule Glific.Scripts.BackfillGupshupAppTokenTest do
   end
 
   test "run_all/1 records a raised error and continues", %{organization_id: organization_id} do
+    level = Logger.level()
+    Logger.configure(level: :error)
+    on_exit(fn -> Logger.configure(level: level) end)
+
     Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: "<html>down</html>"} end)
 
-    result = BackfillGupshupAppToken.run_all(sleep_ms: 0)
+    log =
+      capture_log(fn -> send(self(), {:result, BackfillGupshupAppToken.run_all(sleep_ms: 0)}) end)
+
+    assert_received {:result, result}
+    assert log =~ "BackfillGupshupAppToken org=#{organization_id} raised: ** (Jason.DecodeError)"
 
     assert Enum.any?(result.failed, &(&1.organization_id == organization_id))
     assert stored_app_token(organization_id) == nil
