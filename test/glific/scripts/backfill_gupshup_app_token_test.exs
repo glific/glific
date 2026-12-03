@@ -1,8 +1,8 @@
 defmodule Glific.Scripts.BackfillGupshupAppTokenTest do
   use Glific.DataCase
 
-  import ExUnit.CaptureLog
   require Logger
+  import ExUnit.CaptureLog
 
   alias Glific.{Caches, Partners, Partners.Credential, Repo}
   alias Glific.Scripts.BackfillGupshupAppToken
