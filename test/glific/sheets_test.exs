@@ -1066,7 +1066,11 @@ defmodule Glific.SheetsTest do
             _ -> false
           end)
 
-        assert telemetry_opts[:metadata][:provider] == "google_sheets_api"
+        assert %{
+                 provider: "google_sheets_api",
+                 quota: :organization,
+                 organization_id: ^organization_id
+               } = telemetry_opts[:metadata]
       end
     end
   end
@@ -1142,6 +1146,46 @@ defmodule Glific.SheetsTest do
         assert {:ok, _} = GoogleSheets.insert_row(organization_id, @spreadsheet_id, params)
 
         assert Agent.get(call_count, & &1) == 2
+      end
+    end
+
+    test "requests carry a URL template without the spreadsheet id or range", %{
+      organization_id: organization_id
+    } do
+      with_mock(Goth.Token, [],
+        fetch: fn _url ->
+          {:ok, %{token: "0xFAKETOKEN_Q=", expires: System.system_time(:second) + 120}}
+        end
+      ) do
+        setup_google_sheets_credential(organization_id)
+
+        Tesla.Mock.mock(fn %{method: :post} = env ->
+          %{
+            env
+            | status: 200,
+              body: Jason.encode!(%{spreadsheetId: @spreadsheet_id, updates: %{updatedRows: 1}})
+          }
+        end)
+
+        test_pid = self()
+        handler_id = "sheets-url-template-#{System.unique_integer()}"
+
+        :telemetry.attach(
+          handler_id,
+          [:tesla, :request, :stop],
+          fn _event, _measurements, meta, _config -> send(test_pid, {:tesla_stop, meta}) end,
+          nil
+        )
+
+        on_exit(fn -> :telemetry.detach(handler_id) end)
+
+        params = %{range: "Sheet1!A:A", data: [["Alice", "30"]]}
+        assert {:ok, _} = GoogleSheets.insert_row(organization_id, @spreadsheet_id, params)
+
+        assert_received {:tesla_stop, %{url_template: url_template, env: env}}
+
+        assert url_template.(env.url) ==
+                 "https://sheets.googleapis.com/v4/spreadsheets/:id/values/:range:append"
       end
     end
 
