@@ -99,6 +99,8 @@ defmodule Glific.MixProject do
       {:telemetry, "~> 1.0"},
       {:telemetry_metrics, "~> 0.6"},
       {:telemetry_poller, "~> 1.0"},
+      # Oban Pro 1.6 generates invalid SQL on Ecto 3.13+; lift this pin with the Oban Pro 1.8 upgrade.
+      {:ecto, "~> 3.12.5"},
       {:ecto_sql, "~> 3.9"},
       {:ecto_psql_extras, "~> 0.8"},
       {:esbuild, "~> 0.6", runtime: Mix.env() == :dev},

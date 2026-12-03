@@ -71,7 +71,7 @@ defmodule GlificWeb.Schema.ContactTest do
     assert {:ok, query_data} = result
 
     contacts = get_in(query_data, [:data, "contacts"])
-    assert length(contacts) > 0
+    assert [_ | _] = contacts
 
     res =
       contacts
@@ -89,7 +89,7 @@ defmodule GlificWeb.Schema.ContactTest do
     assert {:ok, query_data} = result
 
     contacts = get_in(query_data, [:data, "contacts"])
-    assert length(contacts) > 0
+    assert [_ | _] = contacts
 
     [contact_a, contact_b | _] = contacts
 
@@ -653,7 +653,7 @@ defmodule GlificWeb.Schema.ContactTest do
     assert {:ok, query_data} = result
 
     contacts = get_in(query_data, [:data, "contacts"])
-    assert length(contacts) >= 1
+    assert [_ | _] = contacts
     [contact_a, contact_b | _] = contacts
 
     # sometime the contact we create from the user is sorted before our friend
@@ -986,7 +986,7 @@ defmodule GlificWeb.Schema.ContactTest do
 
     assert {:ok, query_data} = result
     contact_history = get_in(query_data, [:data, "contactHistory"])
-    assert length(contact_history) > 0
+    assert [_ | _] = contact_history
 
     result =
       auth_query_gql_by(:contact_history_list, user,
@@ -997,7 +997,7 @@ defmodule GlificWeb.Schema.ContactTest do
 
     assert {:ok, query_data} = result
     contact_history = get_in(query_data, [:data, "contactHistory"])
-    assert length(contact_history) > 0
+    assert [_ | _] = contact_history
 
     result =
       auth_query_gql_by(:contact_history_list, user,
@@ -1008,7 +1008,7 @@ defmodule GlificWeb.Schema.ContactTest do
 
     assert {:ok, query_data} = result
     contact_history = get_in(query_data, [:data, "contactHistory"])
-    assert length(contact_history) > 0
+    assert [_ | _] = contact_history
 
     result =
       auth_query_gql_by(:contact_history_list, user,
