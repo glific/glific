@@ -145,7 +145,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
 
       final =
         log
-        |> callback(nil, "https://x/a.ogg", %{"callback_received_ts" => 3_000_000})
+        |> callback(nil, "https://x/a.mp3", %{"callback_received_ts" => 3_000_000})
         |> Map.put("output_type", "audio")
 
       KaapiChain.record_final(%{"success" => true}, final)
@@ -238,7 +238,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
 
       KaapiChain.record_final(
         %{"success" => true},
-        callback(log, nil, "https://x/a.ogg", %{
+        callback(log, nil, "https://x/a.mp3", %{
           "callback_received_ts" => 3_000_000,
           "output_type" => "audio"
         })
@@ -246,9 +246,9 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
 
       assert %{
                "text" => "answer",
-               "audio" => "https://x/a.ogg",
+               "audio" => "https://x/a.mp3",
                "thread_id" => "conv_1",
-               "blocks" => %{"stt" => "hello", "llm" => "answer", "tts" => "https://x/a.ogg"}
+               "blocks" => %{"stt" => "hello", "llm" => "answer", "tts" => "https://x/a.mp3"}
              } = KaapiChain.outputs(log.id)
     end
 
@@ -339,7 +339,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
          %{log: log} do
       KaapiChain.record_intermediate(callback(log, 1, "hello"), 1_500_000)
       KaapiChain.record_intermediate(callback(log, 2, "answer"), 2_000_000)
-      final = callback(log, nil, "https://x/a.ogg", %{"callback_received_ts" => 3_000_000})
+      final = callback(log, nil, "https://x/a.mp3", %{"callback_received_ts" => 3_000_000})
 
       assert :ok = KaapiChain.claim_final(%{"success" => true}, final)
       assert :ok = KaapiChain.record_final(%{"success" => true}, final)
@@ -352,7 +352,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
                  "block_index" => 3,
                  "status" => "success",
                  "final" => true,
-                 "message" => "https://x/a.ogg",
+                 "message" => "https://x/a.mp3",
                  "latency_ms" => tts_latency
                }
              ] = steps(log)
@@ -365,7 +365,7 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
       KaapiChain.record_intermediate(callback(log, 1, "hello"), 1_500_000)
 
       final =
-        callback(log, nil, "https://x/a.ogg", %{
+        callback(log, nil, "https://x/a.mp3", %{
           "callback_received_ts" => 3_000_000,
           "output_type" => "audio"
         })
@@ -422,22 +422,22 @@ defmodule Glific.Flows.Webhooks.KaapiChainTest do
 
       KaapiChain.record_final(
         %{"success" => true},
-        callback(log, nil, "https://x/a.ogg", %{
+        callback(log, nil, "https://x/a.mp3", %{
           "callback_received_ts" => 3_000_000,
           "output_type" => "audio"
         })
       )
 
       message =
-        KaapiChain.append_callback_result(log.id, %{success: true, message: "https://x/a.ogg"})
+        KaapiChain.append_callback_result(log.id, %{success: true, message: "https://x/a.mp3"})
 
       assert %{
                message: "answer",
                translated_text: "answer",
                transcript: "hello",
-               media_url: "https://x/a.ogg",
+               media_url: "https://x/a.mp3",
                thread_id: "conv_1",
-               outputs: %{"stt" => "hello", "llm" => "answer", "tts" => "https://x/a.ogg"}
+               outputs: %{"stt" => "hello", "llm" => "answer", "tts" => "https://x/a.mp3"}
              } = message
 
       assert length(message.intermediate_callbacks) == 3

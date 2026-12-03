@@ -1308,7 +1308,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
         {GcsWorker, [:passthrough],
          [
            upload_media: fn _file, _remote, _org ->
-             {:ok, %{url: "https://storage.googleapis.com/bucket/Kaapi/outbound/answer.ogg"}}
+             {:ok, %{url: "https://storage.googleapis.com/bucket/Kaapi/outbound/answer.mp3"}}
            end
          ]}
       ]) do
@@ -1347,7 +1347,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       audio = %{
         body: %{
           "type" => "audio",
-          "content" => %{"value" => Base.encode64("ogg-bytes"), "mime_type" => "audio/ogg"}
+          "content" => %{"value" => Base.encode64("mp3-bytes"), "mime_type" => "audio/mp3"}
         }
       }
 
@@ -1369,7 +1369,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
                "message" => "the answer",
                "transcript" => "namaste",
                "thread_id" => "conv_1",
-               "media_url" => "https://storage.googleapis.com/bucket/Kaapi/outbound/answer.ogg"
+               "media_url" => "https://storage.googleapis.com/bucket/Kaapi/outbound/answer.mp3"
              } = response
 
       refute_received {:resumed, _results, _message}
@@ -1378,7 +1378,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
 
       assert %{
                "message" => "the answer",
-               "media_url" => "https://storage.googleapis.com/bucket/Kaapi/outbound/answer.ogg",
+               "media_url" => "https://storage.googleapis.com/bucket/Kaapi/outbound/answer.mp3",
                "thread_id" => "conv_1"
              } = log.response_json
 
@@ -1439,7 +1439,7 @@ defmodule GlificWeb.Flows.FlowResumeControllerTest do
       audio = %{
         body: %{
           "type" => "audio",
-          "content" => %{"value" => Base.encode64("ogg-bytes"), "mime_type" => "audio/ogg"}
+          "content" => %{"value" => Base.encode64("mp3-bytes"), "mime_type" => "audio/mp3"}
         }
       }
 

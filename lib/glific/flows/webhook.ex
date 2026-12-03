@@ -654,7 +654,6 @@ defmodule Glific.Flows.Webhook do
     |> Map.put("thread_id", conversation_id)
     |> Map.put("output_type", output_type)
     |> Map.put("message", message)
-    |> Map.put("mime_type", get_in(output, ["content", "mime_type"]))
     |> Map.put("block_index", data["block_index"])
     |> Map.put("total_blocks", data["total_blocks"])
   end
@@ -699,7 +698,7 @@ defmodule Glific.Flows.Webhook do
   def maybe_upload_tts_audio(%{"output_type" => "audio", "message" => base64_audio} = response) do
     {:ok, organization_id} = response["organization_id"] |> Glific.parse_maybe_integer()
 
-    case upload_tts_audio(base64_audio, organization_id, response["mime_type"]) do
+    case upload_tts_audio(base64_audio, organization_id) do
       {:ok, media_url} ->
         Map.put(response, "message", media_url)
 
@@ -717,42 +716,33 @@ defmodule Glific.Flows.Webhook do
 
   def maybe_upload_tts_audio(response), do: response
 
-  @spec upload_tts_audio(String.t() | nil, non_neg_integer(), String.t() | nil) ::
+  @spec upload_tts_audio(String.t() | nil, non_neg_integer()) ::
           {:ok, String.t()} | {:error, String.t()}
-  defp upload_tts_audio(nil, _organization_id, _mime_type),
-    do: {:error, "No TTS audio content received"}
+  defp upload_tts_audio(nil, _organization_id), do: {:error, "No TTS audio content received"}
 
-  defp upload_tts_audio(base64_audio, organization_id, mime_type) do
+  defp upload_tts_audio(base64_audio, organization_id) do
     uuid = Ecto.UUID.generate()
-    extension = audio_extension(mime_type)
-    remote_name = "Kaapi/outbound/#{uuid}.#{extension}"
-    audio_file = Path.join(System.tmp_dir!(), "#{uuid}.#{extension}")
+    remote_name = "Kaapi/outbound/#{uuid}.mp3"
+    mp3_file = Path.join(System.tmp_dir!(), "#{uuid}.mp3")
 
     with {:ok, decoded_audio} <- Base.decode64(base64_audio),
-         :ok <- File.write(audio_file, decoded_audio),
-         {:ok, media_meta} <- GcsWorker.upload_media(audio_file, remote_name, organization_id) do
-      File.rm(audio_file)
+         :ok <- File.write(mp3_file, decoded_audio),
+         {:ok, media_meta} <- GcsWorker.upload_media(mp3_file, remote_name, organization_id) do
+      File.rm(mp3_file)
       {:ok, media_meta.url}
     else
       # Surface the actual failure rather than assuming "GCS not enabled": Base.decode64
       # returns :error; GcsWorker.upload_media returns {:error, reason} with the real cause.
       :error ->
-        File.rm(audio_file)
+        File.rm(mp3_file)
         {:error, "TTS audio is not valid base64"}
 
       {:error, reason} ->
-        File.rm(audio_file)
+        File.rm(mp3_file)
         message = if is_binary(reason), do: reason, else: SafeLog.safe_inspect(reason)
         {:error, message}
     end
   end
-
-  @spec audio_extension(String.t() | nil) :: String.t()
-  defp audio_extension(mime_type) when is_binary(mime_type) do
-    if mime_type =~ ~r/ogg|opus/i, do: "ogg", else: "mp3"
-  end
-
-  defp audio_extension(_mime_type), do: "mp3"
 
   @spec validate_request(non_neg_integer(), map()) :: boolean()
   defp validate_request(_new_organization_id, fields) when map_size(fields) == 0,

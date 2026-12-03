@@ -140,7 +140,7 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
                "params" => %{
                  "model" => "gemini-3.8-flash-lite-tts",
                  "voice" => voice,
-                 "response_format" => "ogg"
+                 "response_format" => "mp3"
                }
              } = body["config"]["tts"]
 
@@ -305,13 +305,13 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
 
     test "a successful final callback carries the answer, transcript, audio and conversation",
          %{base: base, callback_context: callback_context} do
-      response = Map.put(base, "message", "https://x/a.ogg")
+      response = Map.put(base, "message", "https://x/a.mp3")
 
       assert %{
                "message" => "the answer",
                "translated_text" => "the answer",
                "transcript" => "hello",
-               "media_url" => "https://x/a.ogg",
+               "media_url" => "https://x/a.mp3",
                "thread_id" => "conv_9"
              } = VoiceSts.handle_callback(%{"success" => true}, response, callback_context)
     end
@@ -340,7 +340,7 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
         2_000_000
       )
 
-      response = %{"webhook_log_id" => log.id, "message" => "https://x/a.ogg"}
+      response = %{"webhook_log_id" => log.id, "message" => "https://x/a.mp3"}
 
       assert %{"message" => "the answer", "transcript" => "hello"} =
                VoiceSts.handle_callback(%{"success" => true}, response, callback_context)
@@ -381,9 +381,9 @@ defmodule Glific.Flows.Webhooks.VoiceStsTest do
     test "a final callback with no logged answer resumes with an empty message",
          %{callback_context: callback_context, organization_id: organization_id} do
       empty_log = Fixtures.webhook_log_fixture(%{organization_id: organization_id})
-      response = %{"webhook_log_id" => empty_log.id, "message" => "https://x/a.ogg"}
+      response = %{"webhook_log_id" => empty_log.id, "message" => "https://x/a.mp3"}
 
-      assert %{"message" => "", "media_url" => "https://x/a.ogg"} =
+      assert %{"message" => "", "media_url" => "https://x/a.mp3"} =
                VoiceSts.handle_callback(%{"success" => true}, response, callback_context)
     end
   end
