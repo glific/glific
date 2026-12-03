@@ -712,11 +712,12 @@ defmodule Glific.Contacts.BulkImportTest do
     end
 
     test "rejects a non-utf8 csv downloaded from a url" do
-      Tesla.Mock.mock(fn %{method: :get} ->
-        %Tesla.Env{
-          status: 200,
-          body: <<"name,phone,language\nCaf", 0xE9, ",+919876570003,english\n">>
-        }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          <<"name,phone,language\nCaf", 0xE9, ",+919876570003,english\n">>
+        )
       end)
 
       assert {:error, %{message: message}} =
@@ -731,8 +732,8 @@ defmodule Glific.Contacts.BulkImportTest do
     end
 
     test "reports a failed download instead of raising or parsing the error page" do
-      Tesla.Mock.mock(fn %{method: :get} ->
-        %Tesla.Env{status: 404, body: "<html>Not Found</html>"}
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(conn, 404, "<html>Not Found</html>")
       end)
 
       assert {:error, %{message: message}} =
@@ -744,22 +745,6 @@ defmodule Glific.Contacts.BulkImportTest do
 
       assert message =~ "Could not download the CSV"
       assert 0 == Repo.aggregate(UserJob, :count, :id)
-    end
-
-    test "rejects a non-utf8 csv read from a file path" do
-      path = Path.join(System.tmp_dir!(), "latin1_#{System.unique_integer([:positive])}.csv")
-      File.write!(path, <<"name,phone,language\nCaf", 0xE9, ",+919876570004,english\n">>)
-      on_exit(fn -> File.rm(path) end)
-
-      assert {:error, %{message: message}} =
-               Import.import_contacts(
-                 org_id(),
-                 %{user: admin(), collection: "harness", type: :import_contact},
-                 file_path: path
-               )
-
-      assert message =~ "Line 2 is not valid UTF-8"
-      refute exists?("919876570004")
     end
 
     test "adds existing contacts to a group from a csv and rejects a non-utf8 one" do
@@ -804,19 +789,6 @@ defmodule Glific.Contacts.BulkImportTest do
   test "returns an error when no source is given" do
     assert {:error, %{message: message}} = Import.add_contacts_to_group(org_id(), "no-source")
     assert message =~ "Please specify exactly one of"
-  end
-
-  test "returns an error when the file path cannot be read" do
-    path = Path.join(System.tmp_dir!(), "missing_#{System.unique_integer([:positive])}.csv")
-
-    assert {:error, %{message: "Could not read the CSV file."}} =
-             Import.import_contacts(
-               org_id(),
-               %{user: admin(), collection: "harness", type: :import_contact},
-               file_path: path
-             )
-
-    assert 0 == Repo.aggregate(UserJob, :count, :id)
   end
 
   test "raises when more than one source is given" do

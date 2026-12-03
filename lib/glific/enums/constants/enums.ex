@@ -74,7 +74,7 @@ defmodule Glific.Enums.Constants do
       @interactive_message_type_const [:list, :quick_reply, :location_request_message]
 
       # the different possible types of import contact types
-      @import_contacts_type_const [:file_path, :url, :data]
+      @import_contacts_type_const [:url, :data]
 
       # the possible question type constants
       @question_type_const [:text, :numeric, :date]
