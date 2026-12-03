@@ -1026,6 +1026,7 @@ defmodule Glific.Partners do
     remove_organization_cache(organization.id, organization.shortcode)
 
     credential = Repo.preload(credential, [:provider])
+    attrs = keep_gupshup_app_token(attrs, credential)
 
     case validate_credential_permissions(credential.provider.shortcode, attrs) do
       :ok ->
@@ -1222,6 +1223,45 @@ defmodule Glific.Partners do
         Glific.Metrics.increment("Gupshup Credential Update Failed")
         reset_gupshup_secrets(credential, org)
         {:error, error}
+    end
+  end
+
+  # The settings form sends only the provider's declared secrets, so a save would otherwise drop
+  # the stored app token; it stays valid only while the app id is unchanged.
+  @spec keep_gupshup_app_token(map(), Credential.t()) :: map()
+  defp keep_gupshup_app_token(
+         %{secrets: %{} = secrets} = attrs,
+         %Credential{
+           provider: %{shortcode: "gupshup"},
+           secrets: %{"app_token" => app_token} = old_secrets
+         }
+       )
+       when not is_map_key(secrets, "app_token") do
+    if secrets["app_id"] == old_secrets["app_id"],
+      do: put_in(attrs, [:secrets, "app_token"], app_token),
+      else: attrs
+  end
+
+  defp keep_gupshup_app_token(attrs, _credential), do: attrs
+
+  @doc """
+  Stores the Gupshup partner app token in the organization's Gupshup credential secrets.
+  """
+  @spec put_gupshup_app_token(non_neg_integer(), String.t()) ::
+          {:ok, Credential.t()} | {:error, any()}
+  def put_gupshup_app_token(organization_id, app_token) do
+    with {:ok, credential} <-
+           get_credential(%{organization_id: organization_id, shortcode: "gupshup"}),
+         {:ok, credential} <-
+           credential
+           |> Credential.changeset(%{
+             secrets: Map.put(credential.secrets || %{}, "app_token", app_token)
+           })
+           |> Repo.update() do
+      organization = get_organization!(organization_id)
+      remove_organization_cache(organization.id, organization.shortcode)
+      Caches.remove(organization_id, ["partner_app_token"])
+      {:ok, credential}
     end
   end
 

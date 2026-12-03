@@ -435,8 +435,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @global_organization_id 0
+  @doc """
+  Returns the cached partner token, logging in to Gupshup when none is cached.
+  """
   @spec get_partner_token :: {:ok, map()} | {:error, any}
-  defp get_partner_token do
+  def get_partner_token do
     # disabling the cache refresh because by default whenever
     # we fetch the info from cache it refreshes the TTL
     {:ok, partner_token} =
@@ -484,27 +487,50 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     end
   end
 
+  @doc """
+  Returns the organization's partner app token from the cache, else from its Gupshup credential.
+  """
   @spec get_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: any}}
-  defp get_partner_app_token(org_id) do
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  def get_partner_app_token(org_id) do
     {:ok, partner_app_token} = Caches.get(org_id, "partner_app_token", refresh_cache: false)
 
     if partner_app_token,
       do: {:ok, %{partner_app_token: partner_app_token}},
-      else: fetch_partner_app_token(org_id)
+      else: stored_partner_app_token(org_id)
   end
 
-  @spec fetch_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: any}}
-  defp fetch_partner_app_token(org_id) do
-    url = app_url!(org_id) <> "/token"
-
-    get_request(url, token_type: :partner_token)
-    |> case do
-      {:ok, res} ->
-        app_token = get_in(res, ["token", "token"])
+  @spec stored_partner_app_token(non_neg_integer) ::
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  defp stored_partner_app_token(org_id) do
+    case Partners.organization(org_id).services["bsp"] do
+      %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
         Caches.set(org_id, "partner_app_token", app_token, ttl: :timer.hours(22))
         {:ok, %{partner_app_token: app_token}}
+
+      _ ->
+        Glific.log_exception(%Error{
+          message: "Gupshup app token not found",
+          reason: "organization_id: #{org_id}"
+        })
+
+        {:error, "Gupshup app token not found"}
+    end
+  end
+
+  @doc """
+  Fetches the organization's partner app token from Gupshup using the partner token.
+  """
+  @spec request_partner_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
+  def request_partner_app_token(org_id) do
+    (app_url!(org_id) <> "/token")
+    |> get_request(token_type: :partner_token)
+    |> case do
+      {:ok, %{"token" => %{"token" => app_token}}} when is_binary(app_token) ->
+        {:ok, app_token}
+
+      {:ok, _response} ->
+        {:error, "Partner app token missing in Gupshup response"}
 
       {:error, error} ->
         {:error, "Could not fetch the partner app token #{Glific.SafeLog.safe_inspect(error)}"}
