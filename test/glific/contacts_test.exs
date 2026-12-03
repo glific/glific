@@ -47,17 +47,6 @@ defmodule Glific.ContactsTest do
     :ok
   end
 
-  defp get_tmp_path(name \\ "fixture.csv") do
-    System.tmp_dir!()
-    |> Path.join(name)
-  end
-
-  defp get_tmp_file(name \\ "fixture.csv") do
-    name
-    |> get_tmp_path()
-    |> File.open!([:write, :utf8])
-  end
-
   describe "contacts" do
     @valid_attrs %{
       name: "some name",
@@ -431,7 +420,7 @@ defmodule Glific.ContactsTest do
     test "import_contact/3 raises an exception if more than one keyword argument provided" do
       assert_raise RuntimeError, fn ->
         Import.import_contacts(999, "admin",
-          file_path: "file_path",
+          data: "data",
           url: ""
         )
       end
@@ -473,15 +462,14 @@ defmodule Glific.ContactsTest do
       assert error == "Phone number is missing"
     end
 
-    test "import_contact/3 with valid data from file inserts new contacts in the database" do
-      file = get_tmp_file()
-
-      [
-        ~w(name phone Language opt_in collection),
-        ["test", "+919989329297", "english", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+    test "import_contact/3 with a collection column inserts new contacts in the database" do
+      data =
+        [
+          ~w(name phone Language opt_in collection),
+          ["test", "+919989329297", "english", @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -490,7 +478,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -504,14 +492,13 @@ defmodule Glific.ContactsTest do
     end
 
     test "import_contact/3 does not insert contacts without country code prefix" do
-      file = get_tmp_file()
-
-      [
-        ~w(name phone Language opt_in collection),
-        ["test", "9989329297", "english", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in collection),
+          ["test", "9989329297", "english", @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -520,7 +507,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -668,17 +655,14 @@ defmodule Glific.ContactsTest do
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
 
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
-          }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
+        )
       end)
 
       [organization | _] = Partners.list_organizations()
@@ -707,17 +691,14 @@ defmodule Glific.ContactsTest do
         |> Map.put(:roles, [:staff])
         |> Map.put(:upload_contacts, true)
 
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
-          }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
+        )
       end)
 
       [organization | _] = Partners.list_organizations()
@@ -734,43 +715,6 @@ defmodule Glific.ContactsTest do
                Oban.drain_queue(queue: :contact_import_bulk, with_scheduled: true)
 
       count = Contacts.count_contacts(%{filter: %{name: "test"}})
-
-      assert count == 1
-    end
-
-    test "import_contact/3 with valid data from file updates existing contacts in the database",
-         attrs do
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
-      end)
-
-      {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
-
-      file = get_tmp_file()
-      {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
-
-      [
-        ~w(name phone Language opt_in collection),
-        ["updated", "#{contact.phone}", "english", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
-
-      [organization | _] = Partners.list_organizations()
-
-      Import.import_contacts(organization.id, %{user: user, type: :import_contact},
-        file_path: get_tmp_path()
-      )
-
-      assert_enqueued(worker: BulkImportWorker, prefix: "global")
-
-      assert %{success: 1, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
-               Oban.drain_queue(queue: :contact_import_bulk, with_scheduled: true)
-
-      count = Contacts.count_contacts(%{filter: %{name: "updated", phone: contact.phone}})
 
       assert count == 1
     end
@@ -841,18 +785,14 @@ defmodule Glific.ContactsTest do
          attrs do
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
 
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              "name,phone,Language,opt_in,collection\nupdated,#{contact.phone},english,2021-03-09 12:34:25,collection\n"
-          }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "name,phone,Language,opt_in,collection\nupdated,#{contact.phone},english,2021-03-09 12:34:25,collection\n"
+        )
       end)
 
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -881,24 +821,24 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
 
-      [
-        ~w(name phone Language opt_in delete),
-        ["updated", "#{contact.phone}", "english", @optin_date, 1]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in delete),
+          ["updated", "#{contact.phone}", "english", @optin_date, 1]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
 
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -920,16 +860,16 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
 
-      [
-        ~w(name phone Language opt_in delete collection),
-        ["updated", "#{contact.phone}", "english", @optin_date, 1, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in delete collection),
+          ["updated", "#{contact.phone}", "english", @optin_date, 1, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
 
@@ -937,7 +877,7 @@ defmodule Glific.ContactsTest do
         Import.import_contacts(
           organization.id,
           %{user: user, collection: "collection", type: :import_contact},
-          file_path: get_tmp_path()
+          data: data
         )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -962,25 +902,25 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
       Contacts.delete_contact(contact)
 
-      [
-        ~w(name phone Language opt_in delete),
-        ["updated", "#{contact.phone}", "english", @optin_date, 1]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in delete),
+          ["updated", "#{contact.phone}", "english", @optin_date, 1]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
 
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -1008,12 +948,11 @@ defmodule Glific.ContactsTest do
           [optin_contact: fn _url -> {:ok, %{token: "0xFAKETOKEN_Q="}} end]
         }
       ]) do
-        file = get_tmp_file()
-
-        [~w(name phone Language opt_in)]
-        |> Enum.concat([["updated", "9989329297", "english", ""]])
-        |> CSV.encode()
-        |> Enum.each(&IO.write(file, &1))
+        data =
+          [~w(name phone Language opt_in)]
+          |> Enum.concat([["updated", "9989329297", "english", ""]])
+          |> CSV.encode()
+          |> Enum.join()
 
         [organization | _] = Partners.list_organizations()
 
@@ -1023,7 +962,7 @@ defmodule Glific.ContactsTest do
         Import.import_contacts(
           organization.id,
           %{user: user, collection: "collection", type: :import_contact},
-          file_path: get_tmp_path()
+          data: data
         )
 
         assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -1043,11 +982,10 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
-
-      [~w(name phone Language opt_in), ["test", "9989329297", "english", @optin_date]]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [~w(name phone Language opt_in), ["test", "9989329297", "english", @optin_date]]
+        |> CSV.encode()
+        |> Enum.join()
 
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
 
@@ -1055,7 +993,7 @@ defmodule Glific.ContactsTest do
                Import.import_contacts(
                  999,
                  %{user: user, collection: "collection", type: :import_contact},
-                 file_path: get_tmp_path()
+                 data: data
                )
     end
 
@@ -1882,7 +1820,6 @@ defmodule Glific.ContactsTest do
     end
 
     test "import_contact/3 should not update the language of user if not given in csv" do
-      file = get_tmp_file()
       [organization | _] = Partners.list_organizations()
 
       contact =
@@ -1891,12 +1828,13 @@ defmodule Glific.ContactsTest do
           language_id: 2
         })
 
-      [
-        ~w(name phone opt_in collection),
-        ["test", contact.phone, @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone opt_in collection),
+          ["test", contact.phone, @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
@@ -1904,7 +1842,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -1920,14 +1858,14 @@ defmodule Glific.ContactsTest do
     test "import_contact/3 logs language change for a contact if language exists",
          attrs do
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
-      file = get_tmp_file()
 
-      [
-        ~w(name phone language opt_in collection),
-        ["test", "#{contact.phone}", "hindi", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone language opt_in collection),
+          ["test", "#{contact.phone}", "hindi", @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -1936,7 +1874,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")

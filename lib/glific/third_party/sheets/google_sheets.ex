@@ -90,7 +90,7 @@ defmodule Glific.Sheets.GoogleSheets do
 
         if is_nil(token),
           do: {:error, "Error fetching token with Service Account JSON"},
-          else: {:ok, %{conn: build_conn(token.token)}}
+          else: {:ok, %{conn: build_conn(token.token, organization_id)}}
 
       {:error, _error} ->
         {:error, "Invalid Service Account JSON"}
@@ -153,15 +153,32 @@ defmodule Glific.Sheets.GoogleSheets do
     end
   end
 
-  @spec build_conn(String.t()) :: Tesla.Client.t()
-  defp build_conn(token) do
+  @spec build_conn(String.t(), non_neg_integer()) :: Tesla.Client.t()
+  defp build_conn(token, organization_id) do
+    # The organization's own service account makes these calls, so Google's rate limit is its quota
+    telemetry_metadata = %{
+      provider: "google_sheets_api",
+      quota: :organization,
+      organization_id: organization_id,
+      url_template: &url_template/1
+    }
+
     extra = [
       {Tesla.Middleware.Opts, [recv_timeout: 10_000]},
-      {Tesla.Middleware.Telemetry, metadata: %{provider: "google_sheets_api"}}
+      {Tesla.Middleware.Telemetry, metadata: telemetry_metadata}
       | Glific.get_tesla_retry_middleware()
     ]
 
     Tesla.client(extra ++ Tesla.Client.middleware(Connection.new(token)))
+  end
+
+  # The Google client fills in the spreadsheet id and range (both percent-encoded, so neither holds
+  # a "/" or ":") before the request reaches Tesla, so the template is rebuilt from the URL.
+  @spec url_template(String.t()) :: String.t()
+  defp url_template(url) do
+    url
+    |> String.replace(~r{/spreadsheets/[^/:]+}, "/spreadsheets/:id")
+    |> String.replace(~r{/values/[^/:]+}, "/values/:range")
   end
 
   @doc """
