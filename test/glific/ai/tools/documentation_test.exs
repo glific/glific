@@ -26,13 +26,16 @@ defmodule Glific.AI.Tools.DocumentationTest do
     do: Documentation.run("search_documentation", %{query: query, limit: limit})
 
   describe "what a search returns" do
-    test "sections with the page they came from" do
+    test "sections named by their page, never by a web address" do
       assert {:ok, [section | _rest]} = search("publish a flow")
 
       assert section.title != ""
       assert section.body != ""
       assert section.section =~ "›" or section.section == section.title
-      assert is_nil(section.source) or section.source =~ ~r{^https?://}
+
+      # A URL in reach is a URL the model will write a neighbour of.
+      refute Map.has_key?(section, :source)
+      refute section |> Map.values() |> Enum.any?(&(is_binary(&1) and &1 =~ ~r{https?://}))
     end
 
     test "sections rather than a composed answer" do

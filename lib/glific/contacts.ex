@@ -43,6 +43,16 @@ defmodule Glific.Contacts do
           optional(:phone) => String.t()
         }
 
+  # The session status an inbound message gives, from the stored opt-in, not a loaded struct.
+  defmacrop session_status(optin_time) do
+    quote do
+      fragment(
+        "CASE WHEN ? IS NULL THEN 'session'::contact_provider_status_enum ELSE 'session_and_hsm'::contact_provider_status_enum END",
+        unquote(optin_time)
+      )
+    end
+  end
+
   @doc """
   Add permission specific to groups, in this case we want to restrict the visibility of
   groups that the user can see
@@ -484,7 +494,7 @@ defmodule Glific.Contacts do
       "DELETE FROM flow_contexts #{where}"
     ]
     |> Enum.map(
-      &Task.async(fn ->
+      &Glific.Task.Supervisor.async(fn ->
         Repo.query!(&1, [], timeout: @delete_timeout, skip_organization_id: true)
       end)
     )
@@ -1078,57 +1088,71 @@ defmodule Glific.Contacts do
   """
   @spec update_contact_status(non_neg_integer, map()) :: :ok
   def update_contact_status(organization_id, _args) do
-    t = Glific.go_back_time(24 * 60 - 1, DateTime.utc_now(), :minute)
-
-    Contact
-    |> where([c], c.organization_id == ^organization_id)
-    |> where([c], c.last_message_at <= ^t)
-    |> where([c], c.bsp_status in [:session, :session_and_hsm])
-    |> select([c], c.id)
-    |> Repo.all()
-    |> set_session_status(:none)
-  end
-
-  @doc """
-  Set session status for opted in and opted out contacts
-  """
-  @spec set_session_status(Contact.t() | [non_neg_integer], atom()) ::
-          {:ok, Contact.t()} | {:error, Ecto.Changeset.t()} | :ok
-  def set_session_status(contact, :none = _status) when is_struct(contact) do
-    if is_nil(contact.optin_time),
-      do: update_contact(contact, %{bsp_status: :none}),
-      else: update_contact(contact, %{bsp_status: :hsm})
-  end
-
-  def set_session_status(%Contact{} = contact, :hsm = _status),
-    do: update_contact(contact, %{bsp_status: hsm_bsp_status(contact)})
-
-  def set_session_status(contact_ids, :none = _status) when is_list(contact_ids) do
     now = DateTime.utc_now()
+    t = Glific.go_back_time(24 * 60 - 1, now, :minute)
 
-    # One transaction: the contact rows stay locked until the identities copy them, so an inbound
-    # message cannot update a contact and its identity in between and be overwritten on the identity.
+    # The expiry check is part of each UPDATE, re-evaluated on the locked row, so a contact whose
+    # reply lands between finding the expired sessions and closing them keeps its session.
+    expired =
+      Contact
+      |> where([c], c.organization_id == ^organization_id)
+      |> where([c], c.last_message_at <= ^t)
+      |> where([c], c.bsp_status in [:session, :session_and_hsm])
+      |> select([c], c.id)
+
     Repo.transaction(fn ->
-      Contact
-      |> where([c], is_nil(c.optin_time))
-      |> where([c], c.id in ^contact_ids)
-      |> Repo.update_all([set: [bsp_status: :none, updated_at: now]], skip_organization_id: true)
+      {_count, none_ids} =
+        expired
+        |> where([c], is_nil(c.optin_time))
+        |> Repo.update_all([set: [bsp_status: :none, updated_at: now]],
+          skip_organization_id: true
+        )
 
-      Contact
-      |> where([c], not is_nil(c.optin_time))
-      |> where([c], c.id in ^contact_ids)
-      |> Repo.update_all([set: [bsp_status: :hsm, updated_at: now]], skip_organization_id: true)
+      {_count, hsm_ids} =
+        expired
+        |> where([c], not is_nil(c.optin_time))
+        |> Repo.update_all([set: [bsp_status: :hsm, updated_at: now]],
+          skip_organization_id: true
+        )
 
-      ContactIdentities.copy_bsp_status(contact_ids, now)
+      ContactIdentities.copy_bsp_status(none_ids ++ hsm_ids, now)
     end)
 
     :ok
   end
 
-  def set_session_status(contact, :session = _status) do
-    if is_nil(contact.optin_time),
-      do: update_contact(contact, %{bsp_status: :session}),
-      else: update_contact(contact, %{bsp_status: :session_and_hsm})
+  @doc """
+  Set session status for opted in and opted out contacts. For `:session`, returns the stored row when
+  it changed, else the contact as loaded.
+  """
+  @spec set_session_status(Contact.t(), atom()) ::
+          {:ok, Contact.t()} | {:error, Ecto.Changeset.t()} | :ok
+  def set_session_status(%Contact{} = contact, :hsm = _status),
+    do: update_contact(contact, %{bsp_status: hsm_bsp_status(contact)})
+
+  def set_session_status(%Contact{} = contact, :session = _status) do
+    now = DateTime.utc_now()
+
+    # Status and opt-in are read from the stored row, not the loaded struct: the session sweep or an
+    # opt-out can change either after this contact was loaded. No transaction: this runs on every
+    # inbound message, and the message insert trigger writes the same status to the contact and its
+    # identity together, which also undoes a sweep that lands between this and the insert.
+    query =
+      from(c in Contact,
+        where: c.id == ^contact.id and c.organization_id == ^contact.organization_id,
+        where: c.bsp_status != session_status(c.optin_time),
+        update: [set: [bsp_status: session_status(c.optin_time), updated_at: ^now]],
+        select: c
+      )
+
+    case Repo.update_all(query, [], skip_organization_id: true) do
+      {1, [updated]} ->
+        ContactIdentities.copy_bsp_status([contact.id], now)
+        {:ok, updated}
+
+      {0, []} ->
+        {:ok, contact}
+    end
   end
 
   def set_session_status(_, _), do: :ok
