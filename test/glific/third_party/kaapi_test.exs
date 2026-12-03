@@ -394,8 +394,8 @@ defmodule Glific.ThirdParty.KaapiTest do
       assert Enum.map(models, & &1.model_name) == ["gpt-4.1"]
     end
 
-    test "keeps the default model unchanged until the recommended list is adopted" do
-      assert Kaapi.default_model() == "gpt-4o"
+    test "defaults to gpt-6-luna" do
+      assert Kaapi.default_model() == "gpt-6-luna"
     end
 
     test "propagates the error when the model list cannot be fetched" do
