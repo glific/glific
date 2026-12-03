@@ -43,7 +43,6 @@ jobs:
           GIGALIXIR_PASSWORD: ${{ secrets.GIGALIXIR_PASSWORD }}
           GIGALIXIR_APP: ${{ secrets.GIGALIXIR_APPNAME }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          # Migrations run in the "Run database migrations" step below instead.
           MIGRATIONS: false
 
       # Remove unattended-upgrades
@@ -70,29 +69,6 @@ jobs:
           fi
           gigalixir account >/dev/null
 
-      - name: Install SSH key for gigalixir ps:run
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        run: |
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
-          printf 'Host *\n  StrictHostKeyChecking accept-new\n' >> ~/.ssh/config
-
-      # ps:run lands on whichever pod is up; an old pod lacks the new migration files and
-      # would report "already up", so wait until every pod runs this sha first.
-      - name: Run database migrations
-        id: migrate
-        timeout-minutes: 15
-        run: |
-          chmod +x bin/gigalixir-verify-deploy.sh
-          bin/gigalixir-verify-deploy.sh \
-            --ci \
-            --app "${{ secrets.GIGALIXIR_APPNAME }}" \
-            --sha "${{ steps.deployed.outputs.sha }}" \
-            --stable-window 0
-          gigalixir ps:run -a "${{ secrets.GIGALIXIR_APPNAME }}" -- /app/bin/prod eval "Glific.Release.migrate()"
-
       - name: Verify deploy stayed healthy
         timeout-minutes: 20
         env:
@@ -103,24 +79,4 @@ jobs:
             --ci \
             --app "${{ secrets.GIGALIXIR_APPNAME }}" \
             --sha "${{ steps.deployed.outputs.sha }}"
-
-      # A failed migrate step skips the verify step, which is what normally posts the alert.
-      - name: Notify Discord of failed migration step
-        if: failure() && steps.migrate.outcome == 'failure'
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          APP: ${{ secrets.GIGALIXIR_APPNAME }}
-          SHA: ${{ steps.deployed.outputs.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          [ -n "$DISCORD_WEBHOOK_URL" ] || exit 0
-          payload=$(jq -nc \
-            --arg title "🔴 ${APP} deployment failed" \
-            --arg desc "Rollout never converged or migrations failed - [workflow run](${RUN_URL})" \
-            --arg sha "${SHA:0:7}" \
-            --arg ts "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-            '{embeds:[{title: $title, description: $desc, color: 15158332, timestamp: $ts,
-                       fields: [{name: "SHA", value: $sha, inline: true}]}]}')
-          curl -fsS -m 10 -X POST "$DISCORD_WEBHOOK_URL" \
-            -H 'Content-Type: application/json' --data "$payload" >/dev/null || true
 
