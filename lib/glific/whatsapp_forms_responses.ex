@@ -355,20 +355,26 @@ defmodule Glific.WhatsappFormsResponses do
       |> Map.put("whatsapp_form_name", response["whatsapp_form_name"])
 
     with {:ok, headers} <- GoogleSheets.get_headers(organization_id, spreadsheet_id) do
-      ordered_row = Enum.map(headers, &format_cell(Map.get(payload, &1, "")))
+      ordered_row =
+        Enum.map(headers, fn header ->
+          value = Map.get(payload, header, "")
+
+          cond do
+            is_list(value) ->
+              Enum.map_join(value, ", ", fn
+                item when is_map(item) -> Jason.encode!(item)
+                item -> to_string(item)
+              end)
+
+            is_map(value) ->
+              Jason.encode!(value)
+
+            true ->
+              value
+          end
+        end)
 
       {:ok, ordered_row}
     end
   end
-
-  @spec format_cell(any()) :: any()
-  defp format_cell(value) when is_list(value) do
-    Enum.map_join(value, ", ", fn
-      item when is_map(item) -> Jason.encode!(item)
-      item -> to_string(item)
-    end)
-  end
-
-  defp format_cell(value) when is_map(value), do: Jason.encode!(value)
-  defp format_cell(value), do: value
 end

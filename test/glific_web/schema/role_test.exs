@@ -36,7 +36,7 @@ defmodule GlificWeb.Schema.RoleTest do
     assert {:ok, query_data} = result
 
     roles = get_in(query_data, [:data, "accessRoles"])
-    assert [_ | _] = roles
+    assert length(roles) > 0
 
     result = roles |> get_in([Access.all(), "label"]) |> Enum.find(fn role -> role == "Admin" end)
     assert result == "Admin"
