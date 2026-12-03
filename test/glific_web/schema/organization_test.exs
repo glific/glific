@@ -68,7 +68,7 @@ defmodule GlificWeb.Schema.OrganizationTest do
     assert {:ok, query_data} = result
 
     organizations = get_in(query_data, [:data, "organizations"])
-    assert [_ | _] = organizations
+    assert length(organizations) > 0
 
     res =
       organizations
