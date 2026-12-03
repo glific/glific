@@ -920,10 +920,7 @@ defmodule Glific.ThirdParty.Kaapi do
     gpt-5 gpt-5-mini gpt-5-nano gpt-5.1 gpt-5.4-nano
   )
 
-  # Deliberately still gpt-4o. Moving the default to gpt-6-luna changes the model every
-  # assistant created without an explicit one is persisted with, so it is held back from
-  # the dropdown categorisation change.
-  @default_model "gpt-4o"
+  @default_model "gpt-6-luna"
 
   @doc """
   The model an assistant is created with when the caller supplies none.
