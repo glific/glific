@@ -48,6 +48,7 @@ defmodule Glific.Scripts.BackfillGupshupAppToken do
     gupshup_credentials()
     |> Enum.reduce(%{stored: 0, skipped: 0, failed: []}, fn credential, acc ->
       result = run(credential.organization_id, opts)
+      log_result(credential.organization_id, result)
       Process.sleep(sleep_ms)
       tally(acc, credential.organization_id, result)
     end)
@@ -68,15 +69,8 @@ defmodule Glific.Scripts.BackfillGupshupAppToken do
          {:ok, _credential} <- Partners.put_gupshup_app_token(organization_id, app_token) do
       :stored
     else
-      :skipped ->
-        :skipped
-
-      {:error, reason} ->
-        Logger.warning(
-          "BackfillGupshupAppToken failed for org #{organization_id}: #{Glific.SafeLog.safe_inspect(reason)}"
-        )
-
-        {:error, Glific.SafeLog.safe_inspect(reason)}
+      :skipped -> :skipped
+      {:error, reason} -> {:error, Glific.SafeLog.safe_inspect(reason)}
     end
   end
 
@@ -124,6 +118,13 @@ defmodule Glific.Scripts.BackfillGupshupAppToken do
        do: true
 
   defp app_token?(_credential), do: false
+
+  @spec log_result(non_neg_integer(), result()) :: :ok
+  defp log_result(organization_id, {:error, reason}),
+    do: Logger.warning("BackfillGupshupAppToken org=#{organization_id} failed: #{reason}")
+
+  defp log_result(organization_id, result),
+    do: Logger.info("BackfillGupshupAppToken org=#{organization_id} #{result}")
 
   @spec tally(map(), non_neg_integer(), result()) :: map()
   defp tally(acc, _organization_id, :stored), do: Map.update!(acc, :stored, &(&1 + 1))

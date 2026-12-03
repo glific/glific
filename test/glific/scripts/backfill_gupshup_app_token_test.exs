@@ -1,6 +1,9 @@
 defmodule Glific.Scripts.BackfillGupshupAppTokenTest do
   use Glific.DataCase
 
+  import ExUnit.CaptureLog
+  require Logger
+
   alias Glific.{Caches, Partners, Partners.Credential, Repo}
   alias Glific.Scripts.BackfillGupshupAppToken
 
@@ -81,6 +84,24 @@ defmodule Glific.Scripts.BackfillGupshupAppTokenTest do
     refute organization_id in BackfillGupshupAppToken.missing()
 
     assert %{stored: 0} = BackfillGupshupAppToken.run_all(sleep_ms: 0)
+  end
+
+  test "run_all/1 logs each organization's result", %{organization_id: organization_id} do
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    Tesla.Mock.mock(fn %{method: :get} ->
+      %Tesla.Env{status: 403, body: Jason.encode!(%{"message" => "Forbidden"})}
+    end)
+
+    log = capture_log(fn -> BackfillGupshupAppToken.run_all(sleep_ms: 0) end)
+    assert log =~ "BackfillGupshupAppToken org=#{organization_id} failed:"
+
+    mock_token_response("fetched-app-token")
+
+    log = capture_log(fn -> BackfillGupshupAppToken.run_all(sleep_ms: 0) end)
+    assert log =~ "BackfillGupshupAppToken org=#{organization_id} stored"
   end
 
   defp mock_token_response(app_token) do
