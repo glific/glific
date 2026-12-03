@@ -301,6 +301,24 @@ defmodule Glific.Flows.Webhooks.Instrumentation do
       :ok
   end
 
+  @doc "Emits a Kaapi chain block's latency as `kaapi_chain_latency`; an emit failure is only logged."
+  @spec track_chain_block(number(), map()) :: :ok
+  def track_chain_block(duration_ms, tags) do
+    Appsignal.add_distribution_value("kaapi_chain_latency", duration_ms, %{
+      chain: tags[:chain] || "unknown",
+      webhook_name: tags[:webhook_name] || "unknown",
+      component: tags[:component] || "unknown",
+      size_bucket: tags[:size_bucket] || "unknown",
+      status: tags[:status] || "unknown"
+    })
+
+    :ok
+  rescue
+    exception ->
+      Glific.log_exception(exception)
+      :ok
+  end
+
   @doc """
   Emit the voice-filesearch callback component latencies — `filesearch` and `tts` — tagged by
   file-size bucket. STT is emitted earlier, in the worker; the end-to-end total is

@@ -21,6 +21,7 @@ defmodule Glific.Flows.Webhook do
   alias Glific.Flows.Webhooks.{
     Dispatcher,
     Instrumentation,
+    KaapiChain,
     Registry,
     Request
   }
@@ -570,7 +571,13 @@ defmodule Glific.Flows.Webhook do
 
   @spec resume_flow(non_neg_integer(), map(), map(), Contact.t(), FlowContext.t()) :: :ok
   defp resume_flow(organization_id, result, response, contact, context) do
-    maybe_update_log(response["webhook_log_id"], callback_log_message(result, response))
+    maybe_update_log(
+      response["webhook_log_id"],
+      KaapiChain.append_callback_result(
+        response["webhook_log_id"],
+        callback_log_message(result, response)
+      )
+    )
 
     shaped = Dispatcher.callback(response["webhook_name"], result, response)
 
@@ -647,6 +654,8 @@ defmodule Glific.Flows.Webhook do
     |> Map.put("thread_id", conversation_id)
     |> Map.put("output_type", output_type)
     |> Map.put("message", message)
+    |> Map.put("block_index", data["block_index"])
+    |> Map.put("total_blocks", data["total_blocks"])
   end
 
   # Fallback for unexpected formats

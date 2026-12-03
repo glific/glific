@@ -247,7 +247,7 @@ config :glific, Glific.ThirdParty.Kaapi,
 
 config :glific, Glific.ThirdParty.Gemini.ApiClient,
   gemini_api_key: env!("GEMINI_API_KEY", :string, "This is not a secret"),
-  stt_model: env!("GEMINI_STT_MODEL", :string, "gemini-2.5-pro"),
+  stt_model: env!("GEMINI_STT_MODEL", :string, "gemini-3.8-flash"),
   tts_model: env!("GEMINI_TTS_MODEL", :string, "gemini-3.8-flash-lite-tts")
 
 config :glific,
