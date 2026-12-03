@@ -2475,6 +2475,17 @@ defmodule Glific.PartnersTest do
                "stored-app-token"
     end
 
+    test "put_gupshup_app_token/2 replaces a cached app token",
+         %{organization_id: organization_id} do
+      on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
+      Caches.set(organization_id, "partner_app_token", "old-app-token")
+
+      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
+
+      assert {:ok, %{partner_app_token: "new-app-token"}} =
+               PartnerAPI.get_partner_app_token(organization_id)
+    end
+
     test "update_credential/2 keeps the stored app token when the app id is unchanged",
          %{organization_id: organization_id, credential: credential} do
       mock_gupshup_settings(credential.secrets["app_id"], credential.secrets["app_name"])

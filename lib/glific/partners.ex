@@ -1260,6 +1260,7 @@ defmodule Glific.Partners do
            |> Repo.update() do
       organization = get_organization!(organization_id)
       remove_organization_cache(organization.id, organization.shortcode)
+      Caches.remove(organization_id, ["partner_app_token"])
       {:ok, credential}
     end
   end
