@@ -94,7 +94,7 @@ defmodule Glific.Providers.Maytapi.Message do
 
         # Using Async instead of going with the route of message broadcast as the number of WA groups
         #  per collection will be way less than contacts in a collection
-        Task.async_stream(
+        Glific.Task.Supervisor.async_stream(
           wa_group_collections,
           fn wa_group_collection ->
             Repo.put_process_state(wa_group_collection.organization_id)
@@ -247,6 +247,23 @@ defmodule Glific.Providers.Maytapi.Message do
       },
       flow: flow,
       status: status
+    }
+  end
+
+  @doc """
+  Maps a message-format reaction event onto the fields of the legacy ack reaction event
+  """
+  @spec receive_reaction(map()) :: map()
+  def receive_reaction(params) do
+    payload = params["message"]
+
+    %{
+      "reactorId" => resolve_sender_phone(params),
+      "reaction" => payload["reaction"],
+      "msgId" => payload["parentMsgId"],
+      "reactionId" => payload["id"],
+      "chatId" => params["conversation"],
+      "receiver" => params["receiver"]
     }
   end
 

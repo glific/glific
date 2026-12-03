@@ -7,7 +7,7 @@ defmodule Glific.ThirdParty.Gemini.ApiClientTest do
   describe "speech_to_text/2" do
     test "successfully transcribes audio and returns text", %{organization_id: organization_id} do
       mock(fn %{method: :post, url: url} ->
-        assert String.contains?(url, "/gemini-2.5-pro:generateContent")
+        assert String.contains?(url, "/gemini-3.8-flash:generateContent")
 
         %Tesla.Env{
           status: 200,

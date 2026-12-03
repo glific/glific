@@ -226,6 +226,27 @@ defmodule Glific.Flows.Webhooks.Instrumentation do
     :ok
   end
 
+  @doc "Count an async callback dropped because no flow is waiting on its call."
+  @spec track_dropped_callback(String.t() | nil) :: :ok
+  def track_dropped_callback(webhook_name) do
+    Appsignal.increment_counter("flow_webhook_callback_dropped", 1, %{
+      webhook_name: webhook_name || "unknown"
+    })
+
+    :ok
+  end
+
+  @doc "Count a signed async callback that arrived without a webhook_log_id."
+  @spec track_callback_without_log_id(non_neg_integer(), String.t() | nil) :: :ok
+  def track_callback_without_log_id(organization_id, webhook_name) do
+    Appsignal.increment_counter("flow_webhook_callback_without_log_id", 1, %{
+      organization_id: organization_id,
+      webhook_name: webhook_name || "unknown"
+    })
+
+    :ok
+  end
+
   @doc "Record a flow-webhook node execution latency as an AppSignal distribution."
   @spec track_webhook_latency(String.t() | nil, String.t(), number()) :: :ok
   def track_webhook_latency(webhook_name, status, duration_ms) do
@@ -271,6 +292,24 @@ defmodule Glific.Flows.Webhooks.Instrumentation do
       component: component,
       size_bucket: Keyword.get(opts, :size_bucket, "unknown"),
       status: Keyword.get(opts, :status, "success")
+    })
+
+    :ok
+  rescue
+    exception ->
+      Glific.log_exception(exception)
+      :ok
+  end
+
+  @doc "Emits a Kaapi chain block's latency as `kaapi_chain_latency`; an emit failure is only logged."
+  @spec track_chain_block(number(), map()) :: :ok
+  def track_chain_block(duration_ms, tags) do
+    Appsignal.add_distribution_value("kaapi_chain_latency", duration_ms, %{
+      chain: tags[:chain] || "unknown",
+      webhook_name: tags[:webhook_name] || "unknown",
+      component: tags[:component] || "unknown",
+      size_bucket: tags[:size_bucket] || "unknown",
+      status: tags[:status] || "unknown"
     })
 
     :ok
