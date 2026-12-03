@@ -104,7 +104,7 @@ defmodule GlificWeb.Schema.AIEvaluationTypes do
     field :output_modalities, list_of(:string)
     field :pricing, :json
 
-    @desc "One of: recommended, all, to_be_deprecated"
+    @desc "One of: recommended, all, deprecated"
     field :category, :string
     field :badge, :string
   end
