@@ -68,7 +68,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
 
     [message | _] = messages
 
@@ -100,7 +100,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
     [message | _] = messages
     assert get_in(message, ["body"]) == "Default message body"
 
@@ -112,7 +112,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
     [message | _] = messages
     assert get_in(message, ["receiver", "name"]) == "Default receiver"
 
@@ -139,7 +139,7 @@ defmodule GlificWeb.Schema.MessageTest do
 
     assert {:ok, query_data} = result
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
     [flow_message | _] = messages
 
     assert String.to_integer(flow_message["id"]) == message.id
@@ -157,7 +157,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
 
     [message | _] = messages
 
