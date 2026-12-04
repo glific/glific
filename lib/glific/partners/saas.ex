@@ -102,6 +102,19 @@ defmodule Glific.Partners.Saas do
   def isv_credentials(name \\ "Tides"),
     do: saas_field(name, :isv_credentials)
 
+  @doc """
+  Replaces the SaaS Gupshup partner credentials with the result of `update_fn` applied to them.
+  """
+  @spec update_isv_credentials((map() -> map()), String.t()) ::
+          {:ok, Saas.t()} | {:error, Ecto.Changeset.t()}
+  def update_isv_credentials(update_fn, name \\ "Tides") do
+    saas = Repo.get_by!(Saas, [name: name], skip_organization_id: true)
+
+    saas
+    |> changeset(%{isv_credentials: update_fn.(saas.isv_credentials || %{})})
+    |> Repo.update(skip_organization_id: true)
+  end
+
   @spec saas_field(String.t(), atom()) :: any()
   defp saas_field(name, field) do
     Saas

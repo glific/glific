@@ -2521,6 +2521,48 @@ defmodule Glific.PartnersTest do
       refute Map.has_key?(updated.secrets, "app_token")
     end
 
+    test "update_credential/2 keeps the stored universal app token when the app id is unchanged",
+         %{organization_id: organization_id, credential: credential} do
+      mock_gupshup_settings(credential.secrets["app_id"], credential.secrets["app_name"])
+
+      {:ok, credential} =
+        Partners.put_gupshup_universal_app_token(organization_id, "Bearer stored-uat", 1_000)
+
+      secrets =
+        Map.drop(credential.secrets, ["universal_app_token", "universal_app_token_refresh_at"])
+
+      assert {:ok, updated} =
+               Partners.update_credential(credential, %{
+                 secrets: secrets,
+                 organization_id: organization_id
+               })
+
+      assert updated.secrets["universal_app_token"] == "Bearer stored-uat"
+      assert updated.secrets["universal_app_token_refresh_at"] == 1_000
+    end
+
+    test "update_credential/2 drops the stored universal app token when the app id changes",
+         %{organization_id: organization_id, credential: credential} do
+      mock_gupshup_settings("new_app_id", credential.secrets["app_name"])
+
+      {:ok, credential} =
+        Partners.put_gupshup_universal_app_token(organization_id, "Bearer stored-uat", 1_000)
+
+      secrets =
+        credential.secrets
+        |> Map.drop(["universal_app_token", "universal_app_token_refresh_at"])
+        |> Map.put("app_id", "new_app_id")
+
+      assert {:ok, updated} =
+               Partners.update_credential(credential, %{
+                 secrets: secrets,
+                 organization_id: organization_id
+               })
+
+      refute Map.has_key?(updated.secrets, "universal_app_token")
+      refute Map.has_key?(updated.secrets, "universal_app_token_refresh_at")
+    end
+
     test "update_credential/2 keeps the cached app token when the app id is unchanged",
          %{organization_id: organization_id, credential: credential} do
       on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
