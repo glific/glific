@@ -495,7 +495,7 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
       assert %{"Yes" => 1, "No" => 2} == option_votes(poll.id)
     end
 
-    test "a vote for an unknown poll or option changes nothing",
+    test "a vote for an unknown poll changes nothing",
          %{organization_id: organization_id, poll: poll} do
       assert {:error, :not_found} =
                %{"id" => 0, "name" => "Yes", "votes" => 1}
@@ -509,13 +509,31 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
         args: %{msg_id: "d0000000-0000-0000-0000-000000000000"}
       )
 
-      assert {:error, :unknown_poll_option} =
-               %{"id" => 5, "name" => "Maybe", "votes" => 1}
-               |> poll_vote()
-               |> Message.receive_poll_vote()
-               |> GroupMessage.receive_poll_vote(organization_id)
-
       assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+    end
+
+    test "a vote for an option the poll does not have is left to the refresh, not skipped",
+         %{organization_id: organization_id, poll: poll} do
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, :unknown_poll_option} =
+                   %{"id" => 5, "name" => "Maybe", "votes" => 1}
+                   |> poll_vote()
+                   |> Message.receive_poll_vote()
+                   |> GroupMessage.receive_poll_vote(organization_id)
+        end)
+
+      refute log =~ "Skipping Maytapi poll vote"
+      assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+
+      assert_enqueued(
+        worker: PollVoteRefreshWorker,
+        args: %{wa_message_id: poll.id, organization_id: organization_id}
+      )
     end
 
     test "a vote without a usable option changes no count but still schedules a refresh",

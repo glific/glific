@@ -596,6 +596,10 @@ defmodule Glific.Communications.GroupMessage do
       publish_message_status(poll)
       {:ok, poll}
     else
+      # the refresh scheduled above stores the poll's options, so the vote is not lost
+      {:error, :unknown_poll_option} = error ->
+        error
+
       {:error, reason} = error ->
         skip_poll_vote(reason, org_id)
         error
