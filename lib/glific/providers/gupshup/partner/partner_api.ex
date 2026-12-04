@@ -586,7 +586,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
         "email" => Saas.isv_credentials()["email"],
         "clientSecret" => client_secret,
         "name" => token_name(),
-        "expiry" => System.system_time(:millisecond) + :timer.hours(24)
+        # Gupshup rejects a UT expiry under 24h from its own clock, so leave an hour of headroom.
+        "expiry" => System.system_time(:millisecond) + :timer.hours(25)
       }
 
       "https://partner.gupshup.io/partner/#{partner_id}/auth/token"
