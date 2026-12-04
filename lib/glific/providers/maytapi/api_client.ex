@@ -210,7 +210,7 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   Fetches one message from Maytapi by the id `sendMessage` returned or its WhatsApp message id
   """
   @spec get_message(non_neg_integer(), non_neg_integer(), String.t()) ::
-          {:ok, map()} | {:error, String.t()}
+          {:ok, map()} | {:error, String.t() | {:rejected, String.t()}}
   def get_message(org_id, phone_id, msg_id) do
     with {:ok, secrets} <- fetch_credentials(org_id) do
       "/:product_id/:phone_id/getMessage/:msg_id"
@@ -330,7 +330,7 @@ defmodule Glific.Providers.Maytapi.ApiClient do
           Tesla.Env.result(),
           :create | :default | :list_phones | :get_message
         ) ::
-          :ok | {:ok, map()} | {:ok, [map()]} | {:error, String.t()}
+          :ok | {:ok, map()} | {:ok, [map()]} | {:error, String.t() | {:rejected, String.t()}}
   defp handle_maytapi_response(response, type \\ :default)
 
   defp handle_maytapi_response({:ok, %Tesla.Env{status: status, body: body}}, :create)
@@ -370,8 +370,9 @@ defmodule Glific.Providers.Maytapi.ApiClient do
       {:ok, %{"success" => true, "data" => %{"message" => message}}} when is_map(message) ->
         {:ok, message}
 
+      # tagged apart from transport failures so callers can tell a final answer from a blip
       {:ok, %{"success" => false} = failure} ->
-        {:error, user_facing_error(failure)}
+        {:error, {:rejected, user_facing_error(failure)}}
 
       _ ->
         {:error, @generic_error}

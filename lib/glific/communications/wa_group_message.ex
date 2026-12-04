@@ -562,24 +562,40 @@ defmodule Glific.Communications.GroupMessage do
   defp reactor_phone(_reactor_id), do: {:error, :unresolved_reactor}
 
   @doc """
-  Schedules a full refresh of the voted poll and sets the vote count it reports, publishing the poll
+  Applies a Maytapi poll vote to its poll, or schedules another lookup when the poll is not matched yet
   """
   @spec receive_poll_vote(map(), non_neg_integer()) ::
           {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
   def receive_poll_vote(params, org_id) do
-    with {:ok, poll} <- fetch_by_whatsapp_id(params["msgId"], org_id),
-         vote_result = set_option_votes(poll.id, params["option"]),
-         # scheduled after the count is written, so a refresh already fetching this poll is
-         # always followed by one that sees this vote, even when the vote had no usable count
-         {:ok, _job} <- PollVoteRefreshWorker.enqueue(poll.id, org_id),
+    case fetch_by_whatsapp_id(params["msgId"], org_id) do
+      {:ok, poll} ->
+        apply_poll_vote(poll.id, params["option"], org_id)
+
+      {:error, :not_found} = error ->
+        PendingPollVoteWorker.enqueue(params["msgId"], params["option"], org_id)
+        error
+
+      {:error, reason} = error ->
+        skip_poll_vote(reason, org_id)
+        error
+    end
+  end
+
+  @doc """
+  Sets the vote count a poll vote reports, schedules a full refresh of the poll and publishes it
+  """
+  @spec apply_poll_vote(non_neg_integer(), any(), non_neg_integer()) ::
+          {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
+  def apply_poll_vote(poll_id, option, org_id) do
+    vote_result = set_option_votes(poll_id, option)
+
+    # scheduled after the count is written, so a refresh already fetching this poll is
+    # always followed by one that sees this vote, even when the vote had no usable count
+    with {:ok, _job} <- PollVoteRefreshWorker.enqueue(poll_id, org_id),
          {:ok, poll} <- vote_result do
       publish_message_status(poll)
       {:ok, poll}
     else
-      {:error, :not_found} = error ->
-        PendingPollVoteWorker.enqueue(params["msgId"], org_id)
-        error
-
       {:error, reason} = error ->
         skip_poll_vote(reason, org_id)
         error
@@ -618,16 +634,16 @@ defmodule Glific.Communications.GroupMessage do
           {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
   defp update_locked_poll(poll_id, update_content) do
     Repo.transaction(fn ->
-      poll =
-        WAMessage
-        |> where([wa_msg], wa_msg.id == ^poll_id)
-        |> lock("FOR UPDATE")
-        |> Repo.one()
-
-      with {:ok, poll_content} <- update_content.(poll.poll_content),
+      with %WAMessage{} = poll <-
+             WAMessage
+             |> where([wa_msg], wa_msg.id == ^poll_id)
+             |> lock("FOR UPDATE")
+             |> Repo.one(),
+           {:ok, poll_content} <- update_content.(poll.poll_content),
            {:ok, poll} <- WAMessages.update_message(poll, %{poll_content: poll_content}) do
         poll
       else
+        nil -> Repo.rollback(:not_found)
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
@@ -637,7 +653,9 @@ defmodule Glific.Communications.GroupMessage do
   Replaces a poll's options with the options, vote counts and voters Maytapi currently reports
   """
   @spec refresh_poll(non_neg_integer(), non_neg_integer()) ::
-          {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom() | String.t()}
+          {:ok, WAMessage.t()}
+          | {:error,
+             Ecto.Changeset.t() | atom() | String.t() | [String.t()] | {:rejected, String.t()}}
   def refresh_poll(poll_id, org_id) do
     with {:ok, poll} <- Repo.fetch_by(WAMessage, %{id: poll_id, organization_id: org_id}),
          {:ok, phone_id} <- poll_phone_id(poll),

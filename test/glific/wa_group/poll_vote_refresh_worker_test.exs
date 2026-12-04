@@ -108,7 +108,7 @@ defmodule Glific.WAGroup.PollVoteRefreshWorkerTest do
        %{organization_id: organization_id, poll: poll} do
     mock_get_message(get_message_body([]))
 
-    assert {:error, :missing_poll_options} =
+    assert {:cancel, :missing_poll_options} =
              perform_job(PollVoteRefreshWorker, %{
                wa_message_id: poll.id,
                organization_id: organization_id
@@ -127,7 +127,12 @@ defmodule Glific.WAGroup.PollVoteRefreshWorkerTest do
        }}
     )
 
-    assert {:error, _message} = GroupMessage.refresh_poll(poll.id, organization_id)
+    assert {:cancel, {:rejected, _message}} =
+             perform_job(PollVoteRefreshWorker, %{
+               wa_message_id: poll.id,
+               organization_id: organization_id
+             })
+
     assert [%{"votes" => 0}, %{"votes" => 1}] = poll_options(poll.id)
   end
 
@@ -162,14 +167,51 @@ defmodule Glific.WAGroup.PollVoteRefreshWorkerTest do
     |> where([wa_message], wa_message.id == ^poll.id)
     |> Repo.update_all(set: [wa_managed_phone_id: nil])
 
-    assert {:error, :missing_managed_phone} = GroupMessage.refresh_poll(poll.id, organization_id)
+    assert {:cancel, :missing_managed_phone} =
+             perform_job(PollVoteRefreshWorker, %{
+               wa_message_id: poll.id,
+               organization_id: organization_id
+             })
   end
 
-  test "keeps the stored result when Maytapi returns an unreadable body",
+  test "stops when the poll is deleted while getMessage is in flight",
+       %{organization_id: organization_id, poll: poll} do
+    Tesla.Mock.mock(fn %Tesla.Env{method: :get, url: @get_message_url} ->
+      Repo.delete!(Repo.get!(WAMessage, poll.id))
+
+      get_message_body([
+        %{"id" => 0, "name" => "Option A", "votes" => 1, "voters" => ["905301234568@c.us"]},
+        %{"id" => 1, "name" => "Option B", "votes" => 1, "voters" => ["905301234569@c.us"]}
+      ])
+    end)
+
+    assert {:cancel, :not_found} =
+             perform_job(PollVoteRefreshWorker, %{
+               wa_message_id: poll.id,
+               organization_id: organization_id
+             })
+  end
+
+  test "stops when the poll no longer exists", %{organization_id: organization_id, poll: poll} do
+    Repo.delete!(Repo.get!(WAMessage, poll.id))
+
+    assert {:cancel, :not_found} =
+             perform_job(PollVoteRefreshWorker, %{
+               wa_message_id: poll.id,
+               organization_id: organization_id
+             })
+  end
+
+  test "retries when Maytapi returns an unreadable body",
        %{organization_id: organization_id, poll: poll} do
     mock_get_message({:ok, %Tesla.Env{status: 200, body: "not json"}})
 
-    assert {:error, _message} = GroupMessage.refresh_poll(poll.id, organization_id)
+    assert {:error, _message} =
+             perform_job(PollVoteRefreshWorker, %{
+               wa_message_id: poll.id,
+               organization_id: organization_id
+             })
+
     assert [%{"votes" => 0}, %{"votes" => 1}] = poll_options(poll.id)
   end
 
