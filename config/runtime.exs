@@ -215,7 +215,10 @@ config :glific,
   avni_password: env!("AVNI_PASSWORD", :string!, "This is not a secret")
 
 config :glific,
-  gupshup_partner_client_secret: env!("GUPSHUP_PARTNER_CLIENT_SECRET", :string!, "")
+  gupshup_partner_client_secret: env!("GUPSHUP_PARTNER_CLIENT_SECRET", :string!, ""),
+  gupshup_partner_id: env!("GUPSHUP_PARTNER_ID", :string, ""),
+  gupshup_universal_token_client_secret:
+    env!("GUPSHUP_UNIVERSAL_TOKEN_CLIENT_SECRET", :string, "")
 
 config :glific, Glific.Erase,
   msg_delete_batch_size: env!("MSG_DELETE_BATCH_SIZE", :integer, 100_000),

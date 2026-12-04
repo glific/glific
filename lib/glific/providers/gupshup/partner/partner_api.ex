@@ -488,7 +488,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @doc """
-  Returns the organization's partner app token from the cache, else from its Gupshup credential.
+  Returns the organization's app `Authorization` value: cached, else a minted universal app token, else its stored app token.
   """
   @spec get_partner_app_token(non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
@@ -497,8 +497,109 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
     if partner_app_token,
       do: {:ok, %{partner_app_token: partner_app_token}},
-      else: stored_partner_app_token(org_id)
+      else: fetch_partner_app_token(org_id)
   end
+
+  @spec fetch_partner_app_token(non_neg_integer) ::
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  defp fetch_partner_app_token(org_id) do
+    case mint_universal_app_token(org_id) do
+      {:ok, authorization} ->
+        # The UAT lives 24h; refresh it an hour early so a cached value never outlives it.
+        Caches.set(org_id, "partner_app_token", authorization, ttl: :timer.hours(23))
+        {:ok, %{partner_app_token: authorization}}
+
+      {:error, :universal_token_not_configured} ->
+        stored_partner_app_token(org_id)
+
+      {:error, reason} ->
+        Glific.log_error(
+          "Universal app token mint failed for org #{org_id}, using the stored app token: " <>
+            SafeLog.safe_inspect(reason)
+        )
+
+        stored_partner_app_token(org_id)
+    end
+  end
+
+  @doc """
+  Mints a universal app token for the organization's Gupshup app, returned as a `Bearer` value.
+  """
+  @spec mint_universal_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, any()}
+  def mint_universal_app_token(org_id) do
+    with {:ok, universal_token} <- get_universal_token(),
+         {:ok, app_url} <- app_url(org_id) do
+      (app_url <> "/token")
+      |> post(%{"name" => token_name()},
+        headers: [{"Authorization", "Bearer " <> universal_token}]
+      )
+      |> case do
+        {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
+          decode_minted_token(body, "Bearer ")
+
+        {:ok, %Tesla.Env{status: 401} = response} ->
+          Caches.remove(@global_organization_id, ["universal_token"])
+          {:error, response}
+
+        error ->
+          {:error, error}
+      end
+    end
+  end
+
+  @doc """
+  Returns the cached partner universal token, minting one with the partner client secret when none is cached.
+  """
+  @spec get_universal_token :: {:ok, String.t()} | {:error, any()}
+  def get_universal_token do
+    {:ok, universal_token} =
+      Caches.get(@global_organization_id, "universal_token", refresh_cache: false)
+
+    if universal_token,
+      do: {:ok, universal_token},
+      else: mint_universal_token()
+  end
+
+  @spec mint_universal_token :: {:ok, String.t()} | {:error, any()}
+  defp mint_universal_token do
+    partner_id = Application.get_env(:glific, :gupshup_partner_id)
+    client_secret = Application.get_env(:glific, :gupshup_universal_token_client_secret)
+
+    if partner_id in [nil, ""] or client_secret in [nil, ""] do
+      {:error, :universal_token_not_configured}
+    else
+      request_params = %{
+        "email" => Saas.isv_credentials()["email"],
+        "clientSecret" => client_secret,
+        "name" => token_name(),
+        "expiry" => System.system_time(:millisecond) + :timer.hours(24)
+      }
+
+      "https://partner.gupshup.io/partner/#{partner_id}/auth/token"
+      |> post(request_params, headers: [])
+      |> case do
+        {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
+          with {:ok, token} <- decode_minted_token(body, "") do
+            Caches.set(@global_organization_id, "universal_token", token, ttl: :timer.hours(23))
+          end
+
+        error ->
+          {:error, error}
+      end
+    end
+  end
+
+  @spec decode_minted_token(String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp decode_minted_token(body, prefix) do
+    case Jason.decode(body) do
+      {:ok, %{"token" => token}} when is_binary(token) and token != "" -> {:ok, prefix <> token}
+      _ -> {:error, "Token missing in Gupshup mint response"}
+    end
+  end
+
+  # Gupshup rejects a name already used by an active token, so every mint gets a fresh one.
+  @spec token_name :: String.t()
+  defp token_name, do: "glific-#{System.system_time(:millisecond)}"
 
   @spec stored_partner_app_token(non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
