@@ -510,7 +510,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
         {:ok, %{partner_app_token: authorization}}
 
       {:error, :universal_token_not_configured} ->
-        stored_partner_app_token(org_id)
+        stored_partner_app_token(org_id, :timer.hours(22))
 
       {:error, reason} ->
         Glific.log_error(
@@ -518,7 +518,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
             SafeLog.safe_inspect(reason)
         )
 
-        stored_partner_app_token(org_id)
+        # Short TTL so a transient mint failure is retried soon instead of pinning the legacy token.
+        stored_partner_app_token(org_id, :timer.minutes(5))
     end
   end
 
@@ -601,12 +602,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec token_name :: String.t()
   defp token_name, do: "glific-#{System.system_time(:millisecond)}"
 
-  @spec stored_partner_app_token(non_neg_integer) ::
+  @spec stored_partner_app_token(non_neg_integer, non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
-  defp stored_partner_app_token(org_id) do
+  defp stored_partner_app_token(org_id, ttl) do
     case Partners.organization(org_id).services["bsp"] do
       %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
-        Caches.set(org_id, "partner_app_token", app_token, ttl: :timer.hours(22))
+        Caches.set(org_id, "partner_app_token", app_token, ttl: ttl)
         {:ok, %{partner_app_token: app_token}}
 
       _ ->

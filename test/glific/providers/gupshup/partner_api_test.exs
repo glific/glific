@@ -247,7 +247,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
                PartnerAPI.get_partner_app_token(organization_id)
     end
 
-    test "falls back to the stored app token when the mint fails",
+    test "falls back to the stored app token when the mint fails, caching it only briefly",
          %{organization_id: organization_id} do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
@@ -258,6 +258,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
       assert {:ok, %{partner_app_token: "stored-app-token"}} =
                PartnerAPI.get_partner_app_token(organization_id)
+
+      {:ok, ttl} = Cachex.ttl(:glific_cache, {organization_id, "partner_app_token"})
+      assert ttl <= :timer.minutes(5)
     end
 
     test "drops the cached universal token when the app token mint is unauthorised",
