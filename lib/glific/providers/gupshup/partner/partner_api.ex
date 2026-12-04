@@ -354,12 +354,6 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec apply_gupshup_settings(non_neg_integer()) :: :ok
   def apply_gupshup_settings(org_id) do
-    # If we remove cache in tests, it will be flaky since some tests need to be mocked
-    #  token fetch api due to parallel cache clearing
-    if Application.get_env(:glific, :environment) != :test do
-      Glific.Caches.remove(org_id, ["partner_app_token"])
-    end
-
     try do
       {:ok, _} = SeedsMigration.submit_otp_template_for_org(org_id)
       {:ok, _} = enable_template_messaging(org_id)

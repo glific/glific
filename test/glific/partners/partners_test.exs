@@ -2520,6 +2520,36 @@ defmodule Glific.PartnersTest do
 
       refute Map.has_key?(updated.secrets, "app_token")
     end
+
+    test "update_credential/2 keeps the cached app token when the app id is unchanged",
+         %{organization_id: organization_id, credential: credential} do
+      on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
+      mock_gupshup_settings(credential.secrets["app_id"], credential.secrets["app_name"])
+      Caches.set(organization_id, "partner_app_token", "Bearer cached-uat")
+
+      assert {:ok, _} =
+               Partners.update_credential(credential, %{
+                 secrets: credential.secrets,
+                 organization_id: organization_id
+               })
+
+      assert {:ok, "Bearer cached-uat"} = Caches.get(organization_id, "partner_app_token")
+    end
+
+    test "update_credential/2 drops the cached app token when the app id changes",
+         %{organization_id: organization_id, credential: credential} do
+      on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
+      mock_gupshup_settings("new_app_id", credential.secrets["app_name"])
+      Caches.set(organization_id, "partner_app_token", "Bearer cached-uat")
+
+      assert {:ok, _} =
+               Partners.update_credential(credential, %{
+                 secrets: Map.put(credential.secrets, "app_id", "new_app_id"),
+                 organization_id: organization_id
+               })
+
+      refute match?({:ok, "Bearer cached-uat"}, Caches.get(organization_id, "partner_app_token"))
+    end
   end
 
   defp gupshup_credential(organization_id),
