@@ -515,13 +515,25 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
                |> Message.receive_poll_vote()
                |> GroupMessage.receive_poll_vote(organization_id)
 
-      assert {:error, :missing_vote_option} =
-               nil
-               |> poll_vote()
-               |> Message.receive_poll_vote()
-               |> GroupMessage.receive_poll_vote(organization_id)
+      assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+    end
+
+    test "a vote without a usable option changes no count but still schedules a refresh",
+         %{organization_id: organization_id, poll: poll} do
+      for option <- [nil, %{"id" => 0, "votes" => 1}, %{"name" => "Yes", "votes" => "1"}] do
+        assert {:error, :missing_vote_option} =
+                 option
+                 |> poll_vote()
+                 |> Message.receive_poll_vote()
+                 |> GroupMessage.receive_poll_vote(organization_id)
+      end
 
       assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+
+      assert_enqueued(
+        worker: PollVoteRefreshWorker,
+        args: %{wa_message_id: poll.id, organization_id: organization_id}
+      )
     end
   end
 

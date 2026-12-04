@@ -562,16 +562,15 @@ defmodule Glific.Communications.GroupMessage do
   defp reactor_phone(_reactor_id), do: {:error, :unresolved_reactor}
 
   @doc """
-  Sets the vote count a Maytapi poll vote reports, publishes the poll and schedules a full refresh
+  Schedules a full refresh of the voted poll and sets the vote count it reports, publishing the poll
   """
   @spec receive_poll_vote(map(), non_neg_integer()) ::
           {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
   def receive_poll_vote(params, org_id) do
-    with {:ok, option} <- vote_option(params["option"]),
-         {:ok, poll} <- fetch_by_whatsapp_id(params["msgId"], org_id),
-         vote_result = set_option_votes(poll.id, option),
+    with {:ok, poll} <- fetch_by_whatsapp_id(params["msgId"], org_id),
+         vote_result = set_option_votes(poll.id, params["option"]),
          # scheduled after the count is written, so a refresh already fetching this poll is
-         # always followed by one that sees this vote
+         # always followed by one that sees this vote, even when the vote had no usable count
          {:ok, _job} <- PollVoteRefreshWorker.enqueue(poll.id, org_id),
          {:ok, poll} <- vote_result do
       publish_message_status(poll)
@@ -606,10 +605,12 @@ defmodule Glific.Communications.GroupMessage do
 
   defp vote_option(_option), do: {:error, :missing_vote_option}
 
-  @spec set_option_votes(non_neg_integer(), map()) ::
+  @spec set_option_votes(non_neg_integer(), any()) ::
           {:ok, WAMessage.t()} | {:error, Ecto.Changeset.t() | atom()}
-  defp set_option_votes(poll_id, option),
-    do: update_locked_poll(poll_id, &put_option_votes(&1, option))
+  defp set_option_votes(poll_id, option) do
+    with {:ok, option} <- vote_option(option),
+         do: update_locked_poll(poll_id, &put_option_votes(&1, option))
+  end
 
   # vote events and refreshes for the same poll can run at once, so the row is locked to keep
   # one from overwriting the other's change
