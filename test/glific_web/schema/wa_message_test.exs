@@ -224,14 +224,8 @@ defmodule GlificWeb.Schema.Api.WaMessageTest do
       |> where([wa], wa.bsp_id == "a3ff8460-c710-11ee-a8e7-5fbaaf152c1d")
       |> Repo.one()
 
-    assert message.poll_content == %{
-             "options" => [
-               %{"id" => 0, "name" => "Hola", "votes" => 0},
-               %{"id" => 1, "name" => "hoop", "votes" => 0},
-               %{"id" => 2, "name" => "hola hoop", "votes" => 1}
-             ],
-             "text" => "hola or hoop?"
-           }
+    # the ack copy of a poll vote is skipped; poll votes are saved from the message format
+    assert message.poll_content == %{}
   end
 
   test "send media message with caption", %{staff: user, conn: _conn} do

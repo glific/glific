@@ -158,6 +158,38 @@ defmodule Glific.WAGroup.WAMessage do
   end
 
   @doc """
+  Masks the phone numbers of the voters stored in a poll's content.
+
+  ## Examples
+
+      iex> Glific.WAGroup.WAMessage.mask_poll_voters(%{"options" => [%{"name" => "Yes", "voters" => ["919876543210"]}]})
+      %{"options" => [%{"name" => "Yes", "voters" => ["9198765*****"]}]}
+
+      iex> Glific.WAGroup.WAMessage.mask_poll_voters(%{})
+      %{}
+  """
+  @spec mask_poll_voters(map() | nil) :: map() | nil
+  def mask_poll_voters(%{"options" => options} = poll_content) when is_list(options),
+    do: Map.put(poll_content, "options", Enum.map(options, &mask_option_voters/1))
+
+  def mask_poll_voters(poll_content), do: poll_content
+
+  @spec mask_option_voters(any()) :: any()
+  defp mask_option_voters(%{"voters" => voters} = option) when is_list(voters),
+    do: Map.put(option, "voters", Enum.map(voters, &mask_voter/1))
+
+  defp mask_option_voters(option), do: option
+
+  # voters saved before the refresh stored bare numbers may still carry a "@c.us" suffix
+  @spec mask_voter(any()) :: String.t() | nil
+  defp mask_voter(voter) when is_binary(voter) do
+    [phone | domain] = String.split(voter, "@", parts: 2)
+    Enum.join([Glific.mask_phone_number(phone) | domain], "@")
+  end
+
+  defp mask_voter(_voter), do: nil
+
+  @doc """
   Extracts the key id from a WhatsApp message id, or nil when the id is not in WhatsApp form.
 
   ## Examples
