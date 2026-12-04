@@ -577,7 +577,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec mint_universal_token :: {:ok, String.t()} | {:error, any()}
   defp mint_universal_token do
     partner_id = Application.get_env(:glific, :gupshup_partner_id)
-    client_secret = Application.get_env(:glific, :gupshup_universal_token_client_secret)
+    client_secret = Application.get_env(:glific, :gupshup_partner_client_secret)
 
     if partner_id in [nil, ""] or client_secret in [nil, ""] do
       {:error, :universal_token_not_configured}

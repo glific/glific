@@ -198,11 +198,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       Caches.remove(0, ["universal_token"])
 
       Application.put_env(:glific, :gupshup_partner_id, "8814")
-      Application.put_env(:glific, :gupshup_universal_token_client_secret, "ut-client-secret")
 
       on_exit(fn ->
         Application.delete_env(:glific, :gupshup_partner_id)
-        Application.delete_env(:glific, :gupshup_universal_token_client_secret)
         restore_cache(organization_id, "partner_app_token", cached_app_token)
         restore_cache(0, "universal_token", cached_universal_token)
         clear_organization_cache(organization)
@@ -214,7 +212,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       Tesla.Mock.mock_global(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token", body: body} ->
           params = URI.decode_query(body)
-          assert params["clientSecret"] == "ut-client-secret"
+
+          assert params["clientSecret"] ==
+                   Application.get_env(:glific, :gupshup_partner_client_secret)
+
           assert params["name"] =~ "glific-"
           assert params["expiry"]
 
