@@ -493,44 +493,39 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_partner_app_token(non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
   def get_partner_app_token(org_id) do
-    case cached_or_minted(org_id, "partner_app_token", fn -> fetch_partner_app_token(org_id) end) do
-      {:ok, partner_app_token} when is_binary(partner_app_token) ->
+    case fetch_cached_token(org_id, "partner_app_token", fn -> fetch_partner_app_token(org_id) end) do
+      {:ok, partner_app_token} ->
         {:ok, %{partner_app_token: partner_app_token}}
 
-      result ->
-        result
+      {:error, reason} when is_binary(reason) ->
+        {:error, reason}
+
+      {:error, reason} ->
+        {:error, "Could not fetch the partner app token: #{SafeLog.safe_inspect(reason)}"}
     end
   end
 
-  # One mint per key at a time on this node: concurrent cold-cache callers would each mint a
-  # token and exhaust Gupshup's mint rate limit and active-token cap.
-  @spec cached_or_minted(non_neg_integer, String.t(), (-> any())) :: any()
-  defp cached_or_minted(org_id, key, mint_fn) do
-    with :miss <- cached_token(org_id, key) do
-      :global.trans(
-        {{__MODULE__, org_id, key}, self()},
-        fn -> with :miss <- cached_token(org_id, key), do: mint_fn.() end,
-        [node()]
-      )
+  # Caches.fetch runs one loader per key while concurrent cold-cache callers wait for it, so a
+  # burst of requests mints one token instead of exhausting Gupshup's rate limit and token cap.
+  @spec fetch_cached_token(non_neg_integer, String.t(), (-> {:ok, String.t()} | {:error, any()})) ::
+          {:ok, String.t()} | {:error, any()}
+  defp fetch_cached_token(org_id, key, load_fn) do
+    case Caches.fetch(org_id, key, fn _key ->
+           with {:ok, token} <- load_fn.(), do: {:ignore, token}
+         end) do
+      {status, token} when status in [:ok, :ignore] and is_binary(token) -> {:ok, token}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, other}
     end
   end
 
-  @spec cached_token(non_neg_integer, String.t()) :: {:ok, String.t()} | :miss
-  defp cached_token(org_id, key) do
-    case Caches.get(org_id, key, refresh_cache: false) do
-      {:ok, token} when is_binary(token) -> {:ok, token}
-      _ -> :miss
-    end
-  end
-
-  @spec fetch_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  @spec fetch_partner_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
   defp fetch_partner_app_token(org_id) do
     case mint_universal_app_token(org_id) do
       {:ok, authorization} ->
         # The UAT lives 24h; refresh it an hour early so a cached value never outlives it.
         Caches.set(org_id, "partner_app_token", authorization, ttl: :timer.hours(23))
-        {:ok, %{partner_app_token: authorization}}
+        {:ok, authorization}
 
       {:error, :universal_token_not_configured} ->
         stored_partner_app_token(org_id, :timer.hours(22))
@@ -576,7 +571,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec get_universal_token :: {:ok, String.t()} | {:error, any()}
   def get_universal_token do
-    cached_or_minted(@global_organization_id, "universal_token", &mint_universal_token/0)
+    fetch_cached_token(@global_organization_id, "universal_token", &mint_universal_token/0)
   end
 
   @spec mint_universal_token :: {:ok, String.t()} | {:error, any()}
@@ -621,12 +616,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   defp token_name, do: "glific-#{System.system_time(:millisecond)}"
 
   @spec stored_partner_app_token(non_neg_integer, non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+          {:ok, String.t()} | {:error, String.t()}
   defp stored_partner_app_token(org_id, ttl) do
     case Partners.organization(org_id).services["bsp"] do
       %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
         Caches.set(org_id, "partner_app_token", app_token, ttl: ttl)
-        {:ok, %{partner_app_token: app_token}}
+        {:ok, app_token}
 
       _ ->
         Glific.log_exception(%Error{

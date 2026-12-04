@@ -211,7 +211,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "mints a universal token, then a universal app token, and caches both",
          %{organization_id: organization_id} do
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token", body: body} ->
           params = URI.decode_query(body)
           assert params["clientSecret"] == "ut-client-secret"
@@ -237,7 +237,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     test "reuses a cached universal token", %{organization_id: organization_id} do
       Caches.set(0, "universal_token", "cached-ut")
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
           assert Tesla.get_header(env, "Authorization") == "Bearer cached-ut"
           %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "uat"})}
@@ -251,7 +251,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
          %{organization_id: organization_id} do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token"} ->
           %Tesla.Env{status: 403, body: Jason.encode!(%{"status" => "error"})}
       end)
@@ -268,7 +268,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       Caches.set(0, "universal_token", "revoked-ut")
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
           %Tesla.Env{status: 401, body: "{}"}
       end)
@@ -284,7 +284,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       Caches.set(0, "universal_token", "cached-ut")
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
       end)
