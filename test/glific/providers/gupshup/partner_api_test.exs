@@ -221,7 +221,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "ut"})}
 
         %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "authorization") == "Bearer ut"
+          assert Tesla.get_header(env, "Authorization") == "Bearer ut"
           assert URI.decode_query(env.body)["name"] =~ "glific-"
 
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "uat"})}
@@ -239,7 +239,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
       Tesla.Mock.mock(fn
         %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "authorization") == "Bearer cached-ut"
+          assert Tesla.get_header(env, "Authorization") == "Bearer cached-ut"
           %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "uat"})}
       end)
 
@@ -276,7 +276,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       assert {:ok, %{partner_app_token: "stored-app-token"}} =
                PartnerAPI.get_partner_app_token(organization_id)
 
-      assert {:ok, nil} = Caches.get(0, "universal_token")
+      assert {:ok, false} = Caches.get(0, "universal_token")
     end
 
     test "falls back to the stored app token when the mint response has no token",
