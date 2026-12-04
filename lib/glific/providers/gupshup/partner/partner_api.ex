@@ -493,11 +493,34 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_partner_app_token(non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
   def get_partner_app_token(org_id) do
-    {:ok, partner_app_token} = Caches.get(org_id, "partner_app_token", refresh_cache: false)
+    case cached_or_minted(org_id, "partner_app_token", fn -> fetch_partner_app_token(org_id) end) do
+      {:ok, partner_app_token} when is_binary(partner_app_token) ->
+        {:ok, %{partner_app_token: partner_app_token}}
 
-    if partner_app_token,
-      do: {:ok, %{partner_app_token: partner_app_token}},
-      else: fetch_partner_app_token(org_id)
+      result ->
+        result
+    end
+  end
+
+  # One mint per key at a time on this node: concurrent cold-cache callers would each mint a
+  # token and exhaust Gupshup's mint rate limit and active-token cap.
+  @spec cached_or_minted(non_neg_integer, String.t(), (-> any())) :: any()
+  defp cached_or_minted(org_id, key, mint_fn) do
+    with :miss <- cached_token(org_id, key) do
+      :global.trans(
+        {{__MODULE__, org_id, key}, self()},
+        fn -> with :miss <- cached_token(org_id, key), do: mint_fn.() end,
+        [node()]
+      )
+    end
+  end
+
+  @spec cached_token(non_neg_integer, String.t()) :: {:ok, String.t()} | :miss
+  defp cached_token(org_id, key) do
+    case Caches.get(org_id, key, refresh_cache: false) do
+      {:ok, token} when is_binary(token) -> {:ok, token}
+      _ -> :miss
+    end
   end
 
   @spec fetch_partner_app_token(non_neg_integer) ::
@@ -553,12 +576,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec get_universal_token :: {:ok, String.t()} | {:error, any()}
   def get_universal_token do
-    {:ok, universal_token} =
-      Caches.get(@global_organization_id, "universal_token", refresh_cache: false)
-
-    if universal_token,
-      do: {:ok, universal_token},
-      else: mint_universal_token()
+    cached_or_minted(@global_organization_id, "universal_token", &mint_universal_token/0)
   end
 
   @spec mint_universal_token :: {:ok, String.t()} | {:error, any()}
