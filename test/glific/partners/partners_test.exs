@@ -2482,8 +2482,8 @@ defmodule Glific.PartnersTest do
 
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
 
-      assert {:ok, %{partner_app_token: "new-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "new-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "update_credential/2 keeps the stored app token when the app id is unchanged",
