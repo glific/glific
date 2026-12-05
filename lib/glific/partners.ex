@@ -1027,15 +1027,10 @@ defmodule Glific.Partners do
 
     credential = Repo.preload(credential, [:provider])
     attrs = keep_gupshup_app_token(attrs, credential)
-    app_changed? = gupshup_app_changed?(attrs, credential)
 
     case validate_credential_permissions(credential.provider.shortcode, attrs) do
       :ok ->
         with {:ok, credential} <- credential |> Credential.changeset(attrs) |> Repo.update() do
-          # An app token is scoped to one app, so only a new app id needs a fresh one; re-minting
-          # on every save would exhaust Gupshup's cap of 3 active app tokens per app.
-          if app_changed?, do: Caches.remove(credential.organization_id, ["partner_app_token"])
-
           credential = credential |> Repo.preload([:provider, :organization])
 
           credential.organization
@@ -1248,15 +1243,6 @@ defmodule Glific.Partners do
   end
 
   defp keep_gupshup_app_token(attrs, _credential), do: attrs
-
-  @spec gupshup_app_changed?(map(), Credential.t()) :: boolean()
-  defp gupshup_app_changed?(
-         %{secrets: %{"app_id" => app_id}},
-         %Credential{provider: %{shortcode: "gupshup"}, secrets: old_secrets}
-       ),
-       do: app_id != (old_secrets || %{})["app_id"]
-
-  defp gupshup_app_changed?(_attrs, _credential), do: false
 
   @doc """
   Stores the Gupshup partner app token in the organization's Gupshup credential secrets.

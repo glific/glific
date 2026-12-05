@@ -355,6 +355,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec apply_gupshup_settings(non_neg_integer()) :: :ok
   def apply_gupshup_settings(org_id) do
+    if Application.get_env(:glific, :environment) != :test do
+      Glific.Caches.remove(org_id, ["partner_app_token"])
+    end
+
     try do
       {:ok, _} = SeedsMigration.submit_otp_template_for_org(org_id)
       {:ok, _} = enable_template_messaging(org_id)
@@ -490,26 +494,18 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   def get_partner_app_token(org_id) do
     case get_universal_token() do
       {:ok, universal_token} -> {:ok, %{partner_app_token: "Bearer " <> universal_token}}
-      {:error, _reason} -> stored_partner_app_token(org_id)
+      {:error, _reason} -> cached_partner_app_token(org_id)
     end
   end
 
-  # Caches.fetch runs one loader per key while concurrent cold-cache callers wait for it, so a
-  # burst of requests mints one token instead of exhausting Gupshup's rate limit and token cap.
-  @spec fetch_cached_token(
-          non_neg_integer,
-          String.t(),
-          (-> {:ok, String.t() | atom(), pos_integer} | {:error, any()})
-        ) :: {:ok, String.t() | atom()} | {:error, any()}
-  defp fetch_cached_token(org_id, key, load_fn) do
-    case Caches.fetch(org_id, key, fn _key ->
-           with {:ok, value, ttl} <- load_fn.(), do: {:commit, value, ttl: ttl}
-         end) do
-      {:commit, value, _options} -> {:ok, value}
-      {status, value} when status in [:ok, :commit] and not is_nil(value) -> {:ok, value}
-      {:error, reason} -> {:error, reason}
-      other -> {:error, other}
-    end
+  @spec cached_partner_app_token(non_neg_integer) ::
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  defp cached_partner_app_token(org_id) do
+    {:ok, partner_app_token} = Caches.get(org_id, "partner_app_token", refresh_cache: false)
+
+    if partner_app_token,
+      do: {:ok, %{partner_app_token: partner_app_token}},
+      else: stored_partner_app_token(org_id)
   end
 
   # Gupshup caps a universal token at 60 days on its own clock, so stay a day under that.
@@ -524,10 +520,15 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec get_universal_token :: {:ok, String.t()} | {:error, any()}
   def get_universal_token do
-    case fetch_cached_token(@global_organization_id, "universal_token", &load_universal_token/0) do
-      {:ok, token} when is_binary(token) -> {:ok, token}
-      {:ok, :unavailable} -> {:error, :universal_token_unavailable}
-      error -> error
+    # Caches.fetch runs one loader while concurrent cold-cache callers wait for it, so a burst of
+    # requests mints one token instead of exhausting Gupshup's rate limit and token cap.
+    case Caches.fetch(@global_organization_id, "universal_token", fn _key ->
+           with {:ok, value, ttl} <- load_universal_token(), do: {:commit, value, ttl: ttl}
+         end) do
+      {:commit, token, _options} when is_binary(token) -> {:ok, token}
+      {status, token} when status in [:ok, :commit] and is_binary(token) -> {:ok, token}
+      {:error, reason} -> {:error, reason}
+      _unavailable -> {:error, :universal_token_unavailable}
     end
   end
 
@@ -677,26 +678,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @spec stored_partner_app_token(non_neg_integer) ::
-          {:ok, %{partner_app_token: String.t()}} | {:error, String.t()}
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
   defp stored_partner_app_token(org_id) do
-    case fetch_cached_token(org_id, "partner_app_token", fn -> load_partner_app_token(org_id) end) do
-      {:ok, app_token} ->
-        {:ok, %{partner_app_token: app_token}}
-
-      {:error, reason} when is_binary(reason) ->
-        {:error, reason}
-
-      {:error, reason} ->
-        {:error, "Could not fetch the partner app token: #{SafeLog.safe_inspect(reason)}"}
-    end
-  end
-
-  @spec load_partner_app_token(non_neg_integer) ::
-          {:ok, String.t(), pos_integer} | {:error, String.t()}
-  defp load_partner_app_token(org_id) do
     case Partners.organization(org_id).services["bsp"] do
       %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
-        {:ok, app_token, :timer.hours(22)}
+        Caches.set(org_id, "partner_app_token", app_token, ttl: :timer.hours(22))
+        {:ok, %{partner_app_token: app_token}}
 
       _ ->
         Glific.log_exception(%Error{
