@@ -415,7 +415,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec get_templates(non_neg_integer()) :: {:ok, any()} | {:error, String.t()}
   def get_templates(org_id) do
-    with {:ok, %{partner_app_token: token}} <- get_partner_app_token(org_id) do
+    with {:ok, %{app_token: token}} <- get_app_token(org_id) do
       url = app_url!(org_id) <> "/templates"
       headers = [{"Authorization", token}]
       get(url, headers: headers)
@@ -487,24 +487,24 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @doc """
-  Returns the organization's app `Authorization` value: the partner universal token as a `Bearer` value, else its stored app token.
+  Returns the `Authorization` value for the organization's app-level APIs: the partner universal token as a `Bearer` value, else its stored partner app token.
   """
-  @spec get_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
-  def get_partner_app_token(org_id) do
+  @spec get_app_token(non_neg_integer) ::
+          {:error, String.t()} | {:ok, %{app_token: String.t()}}
+  def get_app_token(org_id) do
     case get_universal_token() do
-      {:ok, universal_token} -> {:ok, %{partner_app_token: "Bearer " <> universal_token}}
+      {:ok, universal_token} -> {:ok, %{app_token: "Bearer " <> universal_token}}
       {:error, _reason} -> cached_partner_app_token(org_id)
     end
   end
 
   @spec cached_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+          {:error, String.t()} | {:ok, %{app_token: String.t()}}
   defp cached_partner_app_token(org_id) do
     {:ok, partner_app_token} = Caches.get(org_id, "partner_app_token", refresh_cache: false)
 
     if partner_app_token,
-      do: {:ok, %{partner_app_token: partner_app_token}},
+      do: {:ok, %{app_token: partner_app_token}},
       else: stored_partner_app_token(org_id)
   end
 
@@ -678,12 +678,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @spec stored_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+          {:error, String.t()} | {:ok, %{app_token: String.t()}}
   defp stored_partner_app_token(org_id) do
     case Partners.organization(org_id).services["bsp"] do
       %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
         Caches.set(org_id, "partner_app_token", app_token, ttl: :timer.hours(22))
-        {:ok, %{partner_app_token: app_token}}
+        {:ok, %{app_token: app_token}}
 
       _ ->
         Glific.log_exception(%Error{
@@ -721,9 +721,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   def headers(:app_token, opts) do
     org_id = Keyword.get(opts, :org_id)
 
-    case get_partner_app_token(org_id) do
-      {:ok, %{partner_app_token: partner_app_token}} ->
-        [{"token", partner_app_token}, {"Authorization", partner_app_token}]
+    case get_app_token(org_id) do
+      {:ok, %{app_token: app_token}} ->
+        [{"token", app_token}, {"Authorization", app_token}]
 
       error ->
         # in case we cant find the app token, log an error, but return a empty list so we proceed

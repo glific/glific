@@ -151,7 +151,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     end
   end
 
-  describe "get_partner_app_token/1" do
+  describe "get_app_token/1" do
     setup %{organization_id: organization_id} do
       organization = Partners.get_organization!(organization_id)
       {:ok, cached_app_token} = Caches.get(organization_id, "partner_app_token")
@@ -169,27 +169,27 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     test "returns the cached token", %{organization_id: organization_id} do
       Caches.set(organization_id, "partner_app_token", "cached-app-token")
 
-      assert {:ok, %{partner_app_token: "cached-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "cached-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "reads the token from the Gupshup credential and caches it",
          %{organization_id: organization_id} do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "stored-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
 
       assert {:ok, "stored-app-token"} = Caches.get(organization_id, "partner_app_token")
     end
 
     test "returns an error when no token is stored", %{organization_id: organization_id} do
       assert {:error, "Gupshup app token not found"} =
-               PartnerAPI.get_partner_app_token(organization_id)
+               PartnerAPI.get_app_token(organization_id)
     end
   end
 
-  describe "get_partner_app_token/1 with universal tokens configured" do
+  describe "get_app_token/1 with universal tokens configured" do
     @mint_url "https://partner.gupshup.io/partner/8814/auth/token"
     @revoke_url "https://partner.gupshup.io/partner/8814/auth/revoke"
 
@@ -228,8 +228,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "ut"})}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer ut"}} =
+               PartnerAPI.get_app_token(organization_id)
 
       assert {:ok, "ut"} = Caches.get(0, "universal_token")
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
@@ -247,8 +247,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       store_universal_token("stored-ut", :timer.hours(24 * 30))
       Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
 
-      assert {:ok, %{partner_app_token: "Bearer stored-ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer stored-ut"}} =
+               PartnerAPI.get_app_token(organization_id)
 
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
       assert_in_delta ttl, :timer.hours(24 * 28), :timer.minutes(1)
@@ -258,8 +258,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       Caches.set(0, "universal_token", "cached-ut")
       Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
 
-      assert {:ok, %{partner_app_token: "Bearer cached-ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer cached-ut"}} =
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "mints a new universal token when the stored one cannot be decrypted",
@@ -277,8 +277,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "fresh-ut"})}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer fresh-ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer fresh-ut"}} =
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "renews a universal token close to expiry and revokes the replaced one",
@@ -296,8 +296,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer new-ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer new-ut"}} =
+               PartnerAPI.get_app_token(organization_id)
 
       assert_received {:revoked, "old-ut"}
       assert decrypt(Saas.isv_credentials()["universal_token"]) == "new-ut"
@@ -315,8 +315,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 500, body: "error"}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer new-ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer new-ut"}} =
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "keeps using the current universal token when its renewal fails, retrying later",
@@ -327,8 +327,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
         %{method: :post, url: @mint_url} -> %Tesla.Env{status: 409, body: "limit reached"}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer old-ut"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "Bearer old-ut"}} =
+               PartnerAPI.get_app_token(organization_id)
 
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
       assert ttl <= :timer.minutes(15)
@@ -345,11 +345,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 500, body: "error"}
       end)
 
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "stored-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
 
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "stored-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
 
       assert_received :minted
       refute_received :minted
@@ -367,8 +367,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
       end)
 
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+      assert {:ok, %{app_token: "stored-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
     end
   end
 
