@@ -190,6 +190,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
   end
 
   describe "get_partner_app_token/1 with universal tokens configured" do
+    @mint_url "https://partner.gupshup.io/partner/8814/auth/token"
+    @revoke_url "https://partner.gupshup.io/partner/8814/auth/revoke"
+
     setup %{organization_id: organization_id} do
       organization = Partners.get_organization!(organization_id)
       {:ok, cached_app_token} = Caches.get(organization_id, "partner_app_token")
@@ -207,10 +210,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       end)
     end
 
-    test "mints a universal token, then a universal app token, and caches both",
+    test "mints a universal token, stores it encrypted and uses it as the app token",
          %{organization_id: organization_id} do
       Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token", body: body} ->
+        %{method: :post, url: @mint_url, body: body} ->
           params = URI.decode_query(body)
 
           assert params["clientSecret"] ==
@@ -223,79 +226,40 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
                           :timer.minutes(1)
 
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "ut"})}
-
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "Authorization") == "Bearer ut"
-          assert URI.decode_query(env.body)["name"] =~ "glific-"
-
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "uat"})}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer uat"}} =
+      assert {:ok, %{partner_app_token: "Bearer ut"}} =
                PartnerAPI.get_partner_app_token(organization_id)
 
-      assert {:ok, "Bearer uat"} = Caches.get(organization_id, "partner_app_token")
       assert {:ok, "ut"} = Caches.get(0, "universal_token")
+      {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
+      assert_in_delta ttl, :timer.hours(24 * 57), :timer.minutes(1)
 
       assert %{"universal_token" => encrypted_token, "universal_token_expires_at" => _} =
                Saas.isv_credentials()
 
       refute encrypted_token == "ut"
       assert decrypt(encrypted_token) == "ut"
-
-      {:ok, app_token_ttl} = Cachex.ttl(:glific_cache, {organization_id, "partner_app_token"})
-      assert app_token_ttl > :timer.hours(20) - :timer.minutes(1)
-      assert app_token_ttl <= :timer.hours(23)
-
-      assert %{
-               "universal_app_token" => "Bearer uat",
-               "universal_app_token_refresh_at" => refresh_at
-             } = gupshup_secrets(organization_id)
-
-      assert_in_delta refresh_at,
-                      System.system_time(:millisecond) + app_token_ttl,
-                      :timer.minutes(1)
     end
 
-    test "reuses the stored universal app token when the cache is empty",
+    test "reuses the stored universal token when the cache is empty",
          %{organization_id: organization_id} do
-      {:ok, _} =
-        Partners.put_gupshup_universal_app_token(
-          organization_id,
-          "Bearer stored-uat",
-          System.system_time(:millisecond) + :timer.hours(10)
-        )
-
+      store_universal_token("stored-ut", :timer.hours(24 * 30))
       Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
 
-      assert {:ok, %{partner_app_token: "Bearer stored-uat"}} =
+      assert {:ok, %{partner_app_token: "Bearer stored-ut"}} =
                PartnerAPI.get_partner_app_token(organization_id)
 
-      {:ok, app_token_ttl} = Cachex.ttl(:glific_cache, {organization_id, "partner_app_token"})
-      assert app_token_ttl <= :timer.hours(10)
-      assert app_token_ttl > :timer.hours(10) - :timer.minutes(1)
+      {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
+      assert_in_delta ttl, :timer.hours(24 * 28), :timer.minutes(1)
     end
 
-    test "mints a new universal app token once the stored one is due for renewal",
-         %{organization_id: organization_id} do
-      store_universal_token("ut", :timer.hours(24 * 30))
+    test "reuses a cached universal token", %{organization_id: organization_id} do
+      Caches.set(0, "universal_token", "cached-ut")
+      Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
 
-      {:ok, _} =
-        Partners.put_gupshup_universal_app_token(
-          organization_id,
-          "Bearer old-uat",
-          System.system_time(:millisecond) - 1
-        )
-
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "new-uat"})}
-      end)
-
-      assert {:ok, %{partner_app_token: "Bearer new-uat"}} =
+      assert {:ok, %{partner_app_token: "Bearer cached-ut"}} =
                PartnerAPI.get_partner_app_token(organization_id)
-
-      assert %{"universal_app_token" => "Bearer new-uat"} = gupshup_secrets(organization_id)
     end
 
     test "mints a new universal token when the stored one cannot be decrypted",
@@ -304,112 +268,102 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
         Saas.update_isv_credentials(
           &Map.merge(&1, %{
             "universal_token" => "not-a-ciphertext",
-            "universal_token_expires_at" => System.system_time(:millisecond) + :timer.hours(720)
+            "universal_token_expires_at" => System.system_time(:millisecond) + :timer.hours(240)
           })
         )
 
       Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token"} ->
+        %{method: :post, url: @mint_url} ->
           %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "fresh-ut"})}
-
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "Authorization") == "Bearer fresh-ut"
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "uat"})}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer uat"}} =
+      assert {:ok, %{partner_app_token: "Bearer fresh-ut"}} =
                PartnerAPI.get_partner_app_token(organization_id)
     end
 
-    test "reuses the stored universal token when the cache is empty",
+    test "renews a universal token close to expiry and revokes the replaced one",
          %{organization_id: organization_id} do
-      store_universal_token("stored-ut", :timer.hours(24 * 30))
+      store_universal_token("old-ut", :timer.hours(24))
+      test_pid = self()
 
       Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "Authorization") == "Bearer stored-ut"
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "uat"})}
+        %{method: :post, url: @mint_url} ->
+          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "new-ut"})}
+
+        %{method: :post, url: @revoke_url} = env ->
+          send(test_pid, {:revoked, URI.decode_query(env.body)["token"]})
+          assert Tesla.get_header(env, "Authorization") == "Bearer new-ut"
+          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer uat"}} =
+      assert {:ok, %{partner_app_token: "Bearer new-ut"}} =
                PartnerAPI.get_partner_app_token(organization_id)
 
-      assert {:ok, "stored-ut"} = Caches.get(0, "universal_token")
+      assert_received {:revoked, "old-ut"}
+      assert decrypt(Saas.isv_credentials()["universal_token"]) == "new-ut"
     end
 
-    test "mints a new universal token when the stored one is close to expiry",
+    test "keeps the new universal token when revoking the replaced one fails",
          %{organization_id: organization_id} do
-      store_universal_token("expiring-ut", :timer.hours(24))
+      store_universal_token("old-ut", :timer.hours(24))
 
       Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token"} ->
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "fresh-ut"})}
+        %{method: :post, url: @mint_url} ->
+          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "new-ut"})}
 
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "Authorization") == "Bearer fresh-ut"
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "uat"})}
+        %{method: :post, url: @revoke_url} ->
+          %Tesla.Env{status: 500, body: "error"}
       end)
 
-      assert {:ok, %{partner_app_token: "Bearer uat"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
-
-      assert decrypt(Saas.isv_credentials()["universal_token"]) == "fresh-ut"
-    end
-
-    test "reuses a cached universal token", %{organization_id: organization_id} do
-      Caches.set(0, "universal_token", "cached-ut")
-
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "Authorization") == "Bearer cached-ut"
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "uat"})}
-      end)
-
-      assert {:ok, %{partner_app_token: "Bearer uat"}} =
+      assert {:ok, %{partner_app_token: "Bearer new-ut"}} =
                PartnerAPI.get_partner_app_token(organization_id)
     end
 
-    test "falls back to the stored app token when the mint fails, caching it only briefly",
+    test "keeps using the current universal token when its renewal fails, retrying later",
+         %{organization_id: organization_id} do
+      store_universal_token("old-ut", :timer.hours(24))
+
+      Tesla.Mock.mock_global(fn
+        %{method: :post, url: @mint_url} -> %Tesla.Env{status: 409, body: "limit reached"}
+      end)
+
+      assert {:ok, %{partner_app_token: "Bearer old-ut"}} =
+               PartnerAPI.get_partner_app_token(organization_id)
+
+      {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
+      assert ttl <= :timer.minutes(15)
+    end
+
+    test "falls back to the stored app token when no universal token can be minted",
          %{organization_id: organization_id} do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+      test_pid = self()
 
       Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/8814/auth/token"} ->
-          %Tesla.Env{status: 403, body: Jason.encode!(%{"status" => "error"})}
+        %{method: :post, url: @mint_url} ->
+          send(test_pid, :minted)
+          %Tesla.Env{status: 500, body: "error"}
       end)
 
       assert {:ok, %{partner_app_token: "stored-app-token"}} =
                PartnerAPI.get_partner_app_token(organization_id)
 
-      {:ok, ttl} = Cachex.ttl(:glific_cache, {organization_id, "partner_app_token"})
-      assert ttl <= :timer.minutes(5)
-    end
-
-    test "drops the cached and stored universal token when the app token mint is unauthorised",
-         %{organization_id: organization_id} do
-      store_universal_token("revoked-ut", :timer.hours(24 * 30))
-      Caches.set(0, "universal_token", "revoked-ut")
-      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
-          %Tesla.Env{status: 401, body: "{}"}
-      end)
-
       assert {:ok, %{partner_app_token: "stored-app-token"}} =
                PartnerAPI.get_partner_app_token(organization_id)
 
-      assert {:ok, false} = Caches.get(0, "universal_token")
-      refute Map.has_key?(Saas.isv_credentials(), "universal_token")
+      assert_received :minted
+      refute_received :minted
+
+      {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
+      assert ttl <= :timer.minutes(15)
     end
 
     test "falls back to the stored app token when the mint response has no token",
          %{organization_id: organization_id} do
-      Caches.set(0, "universal_token", "cached-ut")
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
       Tesla.Mock.mock_global(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
+        %{method: :post, url: @mint_url} ->
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
       end)
 
@@ -469,13 +423,6 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           "universal_token_expires_at" => System.system_time(:millisecond) + expires_in
         })
       )
-  end
-
-  defp gupshup_secrets(organization_id) do
-    {:ok, credential} =
-      Partners.get_credential(%{organization_id: organization_id, shortcode: "gupshup"})
-
-    credential.secrets
   end
 
   defp restore_cache(organization_id, key, value) when is_binary(value),

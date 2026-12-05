@@ -1026,7 +1026,7 @@ defmodule Glific.Partners do
     remove_organization_cache(organization.id, organization.shortcode)
 
     credential = Repo.preload(credential, [:provider])
-    attrs = keep_gupshup_app_tokens(attrs, credential)
+    attrs = keep_gupshup_app_token(attrs, credential)
     app_changed? = gupshup_app_changed?(attrs, credential)
 
     case validate_credential_permissions(credential.provider.shortcode, attrs) do
@@ -1232,27 +1232,22 @@ defmodule Glific.Partners do
   end
 
   # The settings form sends only the provider's declared secrets, so a save would otherwise drop
-  # the stored app tokens; they stay valid only while the app id is unchanged.
-  @gupshup_app_token_secrets [
-    "app_token",
-    "universal_app_token",
-    "universal_app_token_refresh_at"
-  ]
-
-  @spec keep_gupshup_app_tokens(map(), Credential.t()) :: map()
-  defp keep_gupshup_app_tokens(
+  # the stored app token; it stays valid only while the app id is unchanged.
+  @spec keep_gupshup_app_token(map(), Credential.t()) :: map()
+  defp keep_gupshup_app_token(
          %{secrets: %{} = secrets} = attrs,
-         %Credential{provider: %{shortcode: "gupshup"}, secrets: %{} = old_secrets}
-       ) do
-    if secrets["app_id"] == old_secrets["app_id"] do
-      kept_tokens = Map.take(old_secrets, @gupshup_app_token_secrets)
-      %{attrs | secrets: Map.merge(kept_tokens, secrets)}
-    else
-      attrs
-    end
+         %Credential{
+           provider: %{shortcode: "gupshup"},
+           secrets: %{"app_token" => app_token} = old_secrets
+         }
+       )
+       when not is_map_key(secrets, "app_token") do
+    if secrets["app_id"] == old_secrets["app_id"],
+      do: put_in(attrs, [:secrets, "app_token"], app_token),
+      else: attrs
   end
 
-  defp keep_gupshup_app_tokens(attrs, _credential), do: attrs
+  defp keep_gupshup_app_token(attrs, _credential), do: attrs
 
   @spec gupshup_app_changed?(map(), Credential.t()) :: boolean()
   defp gupshup_app_changed?(
@@ -1281,26 +1276,6 @@ defmodule Glific.Partners do
       remove_organization_cache(organization.id, organization.shortcode)
       Caches.remove(organization_id, ["partner_app_token"])
       {:ok, credential}
-    end
-  end
-
-  @doc """
-  Stores the Gupshup universal app token, and when to renew it, in the organization's Gupshup credential secrets.
-  """
-  @spec put_gupshup_universal_app_token(non_neg_integer(), String.t(), integer()) ::
-          {:ok, Credential.t()} | {:error, any()}
-  def put_gupshup_universal_app_token(organization_id, token, refresh_at) do
-    with {:ok, credential} <-
-           get_credential(%{organization_id: organization_id, shortcode: "gupshup"}) do
-      secrets =
-        Map.merge(credential.secrets || %{}, %{
-          "universal_app_token" => token,
-          "universal_app_token_refresh_at" => refresh_at
-        })
-
-      credential
-      |> Credential.changeset(%{secrets: secrets})
-      |> Repo.update()
     end
   end
 

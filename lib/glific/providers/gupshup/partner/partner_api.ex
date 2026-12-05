@@ -9,7 +9,6 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     Caches,
     Partners,
     Partners.Saas,
-    Repo,
     Vault
   }
 
@@ -484,146 +483,55 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @doc """
-  Returns the organization's app `Authorization` value: cached, else a minted universal app token, else its stored app token.
+  Returns the organization's app `Authorization` value: the partner universal token as a `Bearer` value, else its stored app token.
   """
   @spec get_partner_app_token(non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
   def get_partner_app_token(org_id) do
-    case fetch_cached_token(org_id, "partner_app_token", fn -> fetch_partner_app_token(org_id) end) do
-      {:ok, partner_app_token} ->
-        {:ok, %{partner_app_token: partner_app_token}}
-
-      {:error, reason} when is_binary(reason) ->
-        {:error, reason}
-
-      {:error, reason} ->
-        {:error, "Could not fetch the partner app token: #{SafeLog.safe_inspect(reason)}"}
+    case get_universal_token() do
+      {:ok, universal_token} -> {:ok, %{partner_app_token: "Bearer " <> universal_token}}
+      {:error, _reason} -> stored_partner_app_token(org_id)
     end
   end
 
   # Caches.fetch runs one loader per key while concurrent cold-cache callers wait for it, so a
   # burst of requests mints one token instead of exhausting Gupshup's rate limit and token cap.
-  @spec fetch_cached_token(non_neg_integer, String.t(), (-> {:ok, String.t()} | {:error, any()})) ::
-          {:ok, String.t()} | {:error, any()}
+  @spec fetch_cached_token(
+          non_neg_integer,
+          String.t(),
+          (-> {:ok, String.t() | atom(), pos_integer} | {:error, any()})
+        ) :: {:ok, String.t() | atom()} | {:error, any()}
   defp fetch_cached_token(org_id, key, load_fn) do
     case Caches.fetch(org_id, key, fn _key ->
-           with {:ok, token} <- load_fn.(), do: {:ignore, token}
+           with {:ok, value, ttl} <- load_fn.(), do: {:commit, value, ttl: ttl}
          end) do
-      {status, token} when status in [:ok, :ignore] and is_binary(token) -> {:ok, token}
+      {:commit, value, _options} -> {:ok, value}
+      {status, value} when status in [:ok, :commit] and not is_nil(value) -> {:ok, value}
       {:error, reason} -> {:error, reason}
       other -> {:error, other}
-    end
-  end
-
-  @spec fetch_partner_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
-  defp fetch_partner_app_token(org_id) do
-    # The cache loader runs in a Cachex process that has no organization in its process state.
-    Repo.put_organization_id(org_id)
-
-    with :none <- stored_universal_app_token(org_id) do
-      case mint_universal_app_token(org_id) do
-        {:ok, authorization} ->
-          store_universal_app_token(org_id, authorization)
-
-        {:error, :universal_token_not_configured} ->
-          stored_partner_app_token(org_id, :timer.hours(22))
-
-        {:error, reason} ->
-          Glific.log_error(
-            "Universal app token mint failed for org #{org_id}, using the stored app token: " <>
-              SafeLog.safe_inspect(reason)
-          )
-
-          # Short TTL so a transient mint failure is retried soon instead of pinning the legacy token.
-          stored_partner_app_token(org_id, :timer.minutes(5))
-      end
-    end
-  end
-
-  # A universal app token lives 24h. Gupshup allows 10 app token mints a minute, so each org
-  # renews at a random point in its last hours instead of every org that minted together (e.g.
-  # after a deploy) renewing in the same minute.
-  @app_token_min_ttl :timer.hours(20)
-  @app_token_max_ttl :timer.hours(23)
-
-  @spec app_token_ttl :: pos_integer()
-  defp app_token_ttl,
-    do: @app_token_min_ttl + :rand.uniform(@app_token_max_ttl - @app_token_min_ttl)
-
-  # Restarts clear the cache; reusing the stored token avoids a mint per org on every deploy,
-  # which would hit Gupshup's mint rate limit and its cap of 3 active app tokens per app.
-  @spec stored_universal_app_token(non_neg_integer) :: {:ok, String.t()} | :none
-  defp stored_universal_app_token(org_id) do
-    with {:ok,
-          %{
-            secrets: %{
-              "universal_app_token" => token,
-              "universal_app_token_refresh_at" => refresh_at
-            }
-          }}
-         when is_binary(token) and is_integer(refresh_at) <-
-           Partners.get_credential(%{organization_id: org_id, shortcode: "gupshup"}),
-         ttl when ttl > 0 <- refresh_at - System.system_time(:millisecond) do
-      Caches.set(org_id, "partner_app_token", token, ttl: ttl)
-    else
-      _ -> :none
-    end
-  end
-
-  @spec store_universal_app_token(non_neg_integer, String.t()) :: {:ok, String.t()}
-  defp store_universal_app_token(org_id, authorization) do
-    ttl = app_token_ttl()
-    refresh_at = System.system_time(:millisecond) + ttl
-
-    with {:error, reason} <-
-           Partners.put_gupshup_universal_app_token(org_id, authorization, refresh_at) do
-      Glific.log_error(
-        "Could not store the universal app token for org #{org_id}: " <>
-          SafeLog.safe_inspect(reason)
-      )
-    end
-
-    Caches.set(org_id, "partner_app_token", authorization, ttl: ttl)
-  end
-
-  @doc """
-  Mints a universal app token for the organization's Gupshup app, returned as a `Bearer` value.
-  """
-  @spec mint_universal_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, any()}
-  def mint_universal_app_token(org_id) do
-    with {:ok, universal_token} <- get_universal_token(),
-         {:ok, app_url} <- app_url(org_id) do
-      (app_url <> "/token")
-      |> post(%{"name" => token_name()},
-        headers: [{"Authorization", "Bearer " <> universal_token}]
-      )
-      |> case do
-        {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
-          decode_minted_token(body, "Bearer ")
-
-        {:ok, %Tesla.Env{status: 401} = response} ->
-          clear_universal_token()
-          {:error, response}
-
-        error ->
-          {:error, error}
-      end
     end
   end
 
   # Gupshup caps a universal token at 60 days on its own clock, so stay a day under that.
   @universal_token_lifetime :timer.hours(24 * 59)
   @universal_token_renew_before :timer.hours(48)
+  # Gupshup allows 3 universal token mints a minute, so a failed mint is retried after a pause
+  # instead of on every request.
+  @universal_token_retry_after :timer.minutes(15)
 
   @doc """
   Returns the partner universal token from the cache, else the one stored in the SaaS credentials, else a newly minted one.
   """
   @spec get_universal_token :: {:ok, String.t()} | {:error, any()}
   def get_universal_token do
-    fetch_cached_token(@global_organization_id, "universal_token", &load_universal_token/0)
+    case fetch_cached_token(@global_organization_id, "universal_token", &load_universal_token/0) do
+      {:ok, token} when is_binary(token) -> {:ok, token}
+      {:ok, :unavailable} -> {:error, :universal_token_unavailable}
+      error -> error
+    end
   end
 
-  @spec load_universal_token :: {:ok, String.t()} | {:error, any()}
+  @spec load_universal_token :: {:ok, String.t() | :unavailable, pos_integer} | {:error, any()}
   defp load_universal_token do
     partner_id = Application.get_env(:glific, :gupshup_partner_id)
     client_secret = Application.get_env(:glific, :gupshup_partner_client_secret)
@@ -633,20 +541,76 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     else
       # Restarts clear the cache; reusing the stored token keeps each environment at one
       # active universal token instead of orphaning one per restart against Gupshup's cap of 3.
-      with :none <- stored_universal_token(), do: mint_universal_token(partner_id, client_secret)
+      case stored_universal_token() do
+        {:ok, token, expires_at} ->
+          case expires_at - @universal_token_renew_before - System.system_time(:millisecond) do
+            ttl when ttl > 0 -> {:ok, token, ttl}
+            _ -> refresh_universal_token(partner_id, client_secret, {token, expires_at})
+          end
+
+        :none ->
+          refresh_universal_token(partner_id, client_secret, nil)
+      end
     end
   end
 
-  @spec stored_universal_token :: {:ok, String.t()} | :none
+  @spec stored_universal_token :: {:ok, String.t(), integer()} | :none
   defp stored_universal_token do
     with %{"universal_token" => encrypted_token, "universal_token_expires_at" => expires_at}
          when is_binary(encrypted_token) and is_integer(expires_at) <- Saas.isv_credentials(),
-         ttl when ttl > 0 <-
-           expires_at - @universal_token_renew_before - System.system_time(:millisecond),
+         true <- expires_at > System.system_time(:millisecond),
          {:ok, token} <- decrypt_universal_token(encrypted_token) do
-      Caches.set(@global_organization_id, "universal_token", token, ttl: ttl)
+      {:ok, token, expires_at}
     else
       _ -> :none
+    end
+  end
+
+  @spec refresh_universal_token(String.t(), String.t(), {String.t(), integer()} | nil) ::
+          {:ok, String.t() | :unavailable, pos_integer}
+  defp refresh_universal_token(partner_id, client_secret, current) do
+    case mint_universal_token(partner_id, client_secret) do
+      {:ok, token, ttl} ->
+        revoke_replaced_universal_token(partner_id, token, current)
+        {:ok, token, ttl}
+
+      {:error, reason} ->
+        Glific.log_error("Gupshup universal token mint failed: " <> SafeLog.safe_inspect(reason))
+        retry_universal_token_later(current)
+    end
+  end
+
+  # A token still inside its renewal window remains valid, so it keeps serving until a retry
+  # succeeds; with no usable token callers fall back to the stored app token meanwhile.
+  @spec retry_universal_token_later({String.t(), integer()} | nil) ::
+          {:ok, String.t() | :unavailable, pos_integer}
+  defp retry_universal_token_later(nil), do: {:ok, :unavailable, @universal_token_retry_after}
+
+  defp retry_universal_token_later({token, expires_at}) do
+    remaining = expires_at - System.system_time(:millisecond)
+    {:ok, token, max(min(@universal_token_retry_after, remaining), 1)}
+  end
+
+  # Staging and production share the partner admin's cap of 3 active universal tokens, so the
+  # replaced token is revoked instead of holding a slot until it expires.
+  @spec revoke_replaced_universal_token(String.t(), String.t(), {String.t(), integer()} | nil) ::
+          :ok | :error
+  defp revoke_replaced_universal_token(_partner_id, _token, nil), do: :ok
+
+  defp revoke_replaced_universal_token(partner_id, token, {replaced_token, _expires_at}) do
+    "https://partner.gupshup.io/partner/#{partner_id}/auth/revoke"
+    |> post(%{"token" => replaced_token}, headers: [{"Authorization", "Bearer " <> token}])
+    |> case do
+      {:ok, %Tesla.Env{status: status}} when status in 200..299 or status == 410 ->
+        :ok
+
+      error ->
+        Glific.log_error(
+          "Could not revoke the replaced Gupshup universal token: " <>
+            SafeLog.safe_inspect(error)
+        )
+
+        :error
     end
   end
 
@@ -670,14 +634,16 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     _ -> :error
   end
 
-  @spec mint_universal_token(String.t(), String.t()) :: {:ok, String.t()} | {:error, any()}
+  @spec mint_universal_token(String.t(), String.t()) ::
+          {:ok, String.t(), pos_integer} | {:error, any()}
   defp mint_universal_token(partner_id, client_secret) do
     expires_at = System.system_time(:millisecond) + @universal_token_lifetime
 
     request_params = %{
       "email" => Saas.isv_credentials()["email"],
       "clientSecret" => client_secret,
-      "name" => token_name(),
+      # Gupshup rejects a name already used by an active token, so every mint gets a fresh one.
+      "name" => "glific-#{System.system_time(:millisecond)}",
       "expiry" => expires_at
     }
 
@@ -685,7 +651,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     |> post(request_params, headers: [])
     |> case do
       {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
-        with {:ok, token} <- decode_minted_token(body, ""),
+        with {:ok, token} <- decode_minted_token(body),
              {:ok, encrypted_token} <- encrypt_universal_token(token),
              {:ok, _saas} <-
                Saas.update_isv_credentials(
@@ -694,9 +660,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
                    "universal_token_expires_at" => expires_at
                  })
                ) do
-          Caches.set(@global_organization_id, "universal_token", token,
-            ttl: @universal_token_lifetime - @universal_token_renew_before
-          )
+          {:ok, token, @universal_token_lifetime - @universal_token_renew_before}
         end
 
       error ->
@@ -704,32 +668,35 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     end
   end
 
-  @spec clear_universal_token :: any()
-  defp clear_universal_token do
-    Caches.remove(@global_organization_id, ["universal_token"])
-
-    Saas.update_isv_credentials(&Map.drop(&1, ["universal_token", "universal_token_expires_at"]))
-  end
-
-  @spec decode_minted_token(String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  defp decode_minted_token(body, prefix) do
+  @spec decode_minted_token(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp decode_minted_token(body) do
     case Jason.decode(body) do
-      {:ok, %{"token" => token}} when is_binary(token) and token != "" -> {:ok, prefix <> token}
+      {:ok, %{"token" => token}} when is_binary(token) and token != "" -> {:ok, token}
       _ -> {:error, "Token missing in Gupshup mint response"}
     end
   end
 
-  # Gupshup rejects a name already used by an active token, so every mint gets a fresh one.
-  @spec token_name :: String.t()
-  defp token_name, do: "glific-#{System.system_time(:millisecond)}"
+  @spec stored_partner_app_token(non_neg_integer) ::
+          {:ok, %{partner_app_token: String.t()}} | {:error, String.t()}
+  defp stored_partner_app_token(org_id) do
+    case fetch_cached_token(org_id, "partner_app_token", fn -> load_partner_app_token(org_id) end) do
+      {:ok, app_token} ->
+        {:ok, %{partner_app_token: app_token}}
 
-  @spec stored_partner_app_token(non_neg_integer, non_neg_integer) ::
-          {:ok, String.t()} | {:error, String.t()}
-  defp stored_partner_app_token(org_id, ttl) do
+      {:error, reason} when is_binary(reason) ->
+        {:error, reason}
+
+      {:error, reason} ->
+        {:error, "Could not fetch the partner app token: #{SafeLog.safe_inspect(reason)}"}
+    end
+  end
+
+  @spec load_partner_app_token(non_neg_integer) ::
+          {:ok, String.t(), pos_integer} | {:error, String.t()}
+  defp load_partner_app_token(org_id) do
     case Partners.organization(org_id).services["bsp"] do
       %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
-        Caches.set(org_id, "partner_app_token", app_token, ttl: ttl)
-        {:ok, app_token}
+        {:ok, app_token, :timer.hours(22)}
 
       _ ->
         Glific.log_exception(%Error{
