@@ -23,12 +23,14 @@ defmodule Glific.OpenAI do
 
   @doc """
   Model a request is sent to: the given model (or the configured default), with a
-  deprecated model swapped for its replacement.
+  deprecated model, or a dated snapshot of one (e.g. `gpt-4o-2024-08-06`), swapped for its
+  replacement.
   """
   @spec resolve_model(String.t() | nil) :: String.t()
   def resolve_model(model) do
     model = model || gpt_model()
-    Map.get(@model_replacements, model, model)
+    base_model = String.replace(model, ~r/-\d{4}-\d{2}-\d{2}$/, "")
+    Map.get(@model_replacements, base_model, model)
   end
 
   @doc """

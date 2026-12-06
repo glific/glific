@@ -37,7 +37,14 @@ defmodule Glific.OpenAITest do
       assert OpenAI.resolve_model("gpt-4.1-mini") == "gpt-6-luna"
     end
 
+    test "replaces dated snapshots of deprecated models" do
+      assert OpenAI.resolve_model("gpt-4o-2024-08-06") == "gpt-6-luna"
+      assert OpenAI.resolve_model("gpt-4o-mini-2024-07-18") == "gpt-6-luna"
+      assert OpenAI.resolve_model("gpt-5-2025-08-07") == "gpt-6.2-sol"
+    end
+
     test "keeps other models and falls back to the configured model" do
+      assert OpenAI.resolve_model("gpt-6-luna-2026-10-01") == "gpt-6-luna-2026-10-01"
       assert OpenAI.resolve_model("gpt-6.1-sol") == "gpt-6.1-sol"
       assert OpenAI.resolve_model(nil) == Application.fetch_env!(:glific, OpenAI)[:gpt_model]
     end
