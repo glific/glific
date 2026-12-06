@@ -15,7 +15,8 @@ defmodule Glific.OpenAI do
     "gpt-4o" => "gpt-6-luna",
     "gpt-4o-mini" => "gpt-6-luna",
     "gpt-4.1" => "gpt-6-luna",
-    "gpt-4.1-mini" => "gpt-6-luna"
+    "gpt-4.1-mini" => "gpt-6-luna",
+    "gpt-4.1-nano" => "gpt-6-luna"
   }
 
   @spec gpt_model() :: String.t()
@@ -124,8 +125,11 @@ defmodule Glific.OpenAI do
   @spec parse_response_format(map()) :: {:ok, map()} | {:error, String.t()}
   def parse_response_format(%{"response_format" => response_format} = fields) do
     case response_format do
-      %{"type" => "json_schema"} ->
+      %{"type" => "json_schema", "json_schema" => json_schema} when is_map(json_schema) ->
         {:ok, fields}
+
+      %{"type" => "json_schema"} ->
+        {:error, "json_schema should be an object"}
 
       %{"type" => "json_object"} ->
         {:ok, fields}

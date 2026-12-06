@@ -35,6 +35,7 @@ defmodule Glific.OpenAITest do
       assert OpenAI.resolve_model("gpt-4o-mini") == "gpt-6-luna"
       assert OpenAI.resolve_model("gpt-4.1") == "gpt-6-luna"
       assert OpenAI.resolve_model("gpt-4.1-mini") == "gpt-6-luna"
+      assert OpenAI.resolve_model("gpt-4.1-nano") == "gpt-6-luna"
     end
 
     test "replaces dated snapshots of deprecated models" do
@@ -46,7 +47,37 @@ defmodule Glific.OpenAITest do
     test "keeps other models and falls back to the configured model" do
       assert OpenAI.resolve_model("gpt-6-luna-2026-10-01") == "gpt-6-luna-2026-10-01"
       assert OpenAI.resolve_model("gpt-6.1-sol") == "gpt-6.1-sol"
-      assert OpenAI.resolve_model(nil) == Application.fetch_env!(:glific, OpenAI)[:gpt_model]
+      configured_model = Application.fetch_env!(:glific, OpenAI)[:gpt_model]
+      assert OpenAI.resolve_model(nil) == OpenAI.resolve_model(configured_model)
+    end
+  end
+
+  describe "parse_response_format/1" do
+    test "accepts json_schema with an object, json_object and none" do
+      json_schema = %{"type" => "json_schema", "json_schema" => %{"name" => "answer"}}
+      assert {:ok, _} = OpenAI.parse_response_format(%{"response_format" => json_schema})
+
+      assert {:ok, _} =
+               OpenAI.parse_response_format(%{"response_format" => %{"type" => "json_object"}})
+
+      assert {:ok, %{"response_format" => nil}} = OpenAI.parse_response_format(%{})
+    end
+
+    test "rejects json_schema that is not an object" do
+      for json_schema <- [nil, "answer"] do
+        response_format = %{"type" => "json_schema", "json_schema" => json_schema}
+
+        assert {:error, "json_schema should be an object"} =
+                 OpenAI.parse_response_format(%{"response_format" => response_format})
+      end
+
+      assert {:error, "json_schema should be an object"} =
+               OpenAI.parse_response_format(%{"response_format" => %{"type" => "json_schema"}})
+    end
+
+    test "rejects other format types" do
+      assert {:error, "response_format type should be" <> _} =
+               OpenAI.parse_response_format(%{"response_format" => %{"type" => "text"}})
     end
   end
 
