@@ -69,16 +69,20 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 200,
               body: %{
-                "choices" => [
+                "output" => [
                   %{
-                    "message" => %{
-                      "content" =>
-                        "{\"summary\":\"A car on a road\",\"detected_objects\":[\"car\",\"road\"]}"
-                    }
+                    "type" => "message",
+                    "content" => [
+                      %{
+                        "type" => "output_text",
+                        "text" =>
+                          "{\"summary\":\"A car on a road\",\"detected_objects\":[\"car\",\"road\"]}"
+                      }
+                    ]
                   }
                 ]
               }
@@ -133,7 +137,7 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 500,
               body: Jason.encode!(%{"error" => %{"message" => "Internal Server Error"}})
@@ -183,15 +187,19 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 200,
               body: %{
-                "choices" => [
+                "output" => [
                   %{
-                    "message" => %{
-                      "content" => "```json\n{\n  \"steps\": 4,\n  \"answer\": 10\n}\n```"
-                    }
+                    "type" => "message",
+                    "content" => [
+                      %{
+                        "type" => "output_text",
+                        "text" => "```json\n{\n  \"steps\": 4,\n  \"answer\": 10\n}\n```"
+                      }
+                    ]
                   }
                 ]
               }
@@ -223,12 +231,20 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 200,
               body: %{
-                "choices" => [
-                  %{"message" => %{"content" => "{\n  \"steps\": 4,\n  \"answer\": 10\n}"}}
+                "output" => [
+                  %{
+                    "type" => "message",
+                    "content" => [
+                      %{
+                        "type" => "output_text",
+                        "text" => "{\n  \"steps\": 4,\n  \"answer\": 10\n}"
+                      }
+                    ]
+                  }
                 ]
               }
             }
@@ -256,12 +272,20 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 200,
               body: %{
-                "choices" => [
-                  %{"message" => %{"content" => "{\n  \"steps\": 4,\n  \"answer\": 10\n}"}}
+                "output" => [
+                  %{
+                    "type" => "message",
+                    "content" => [
+                      %{
+                        "type" => "output_text",
+                        "text" => "{\n  \"steps\": 4,\n  \"answer\": 10\n}"
+                      }
+                    ]
+                  }
                 ]
               }
             }
@@ -289,13 +313,19 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 200,
               body: %{
-                "choices" => [
+                "output" => [
                   %{
-                    "message" => %{"content" => "{\n  \"steps\": \"4\",\n  \"answer\": \"10\"\n}"}
+                    "type" => "message",
+                    "content" => [
+                      %{
+                        "type" => "output_text",
+                        "text" => "{\n  \"steps\": \"4\",\n  \"answer\": \"10\"\n}"
+                      }
+                    ]
                   }
                 ]
               }
@@ -339,17 +369,20 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 200,
               body: %{
-                "choices" => [
+                "output" => [
                   %{
-                    "message" => %{
-                      "content" => nil,
-                      "refusal" =>
-                        "I'm sorry, but I can't provide the information from the document."
-                    }
+                    "type" => "message",
+                    "content" => [
+                      %{
+                        "type" => "refusal",
+                        "refusal" =>
+                          "I'm sorry, but I can't provide the information from the document."
+                      }
+                    ]
                   }
                 ]
               }
@@ -392,13 +425,30 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
           %{method: :get, url: "https://example.com/image.png"} ->
             %Tesla.Env{status: 200, body: image_bytes, headers: [{"content-type", "image/png"}]}
 
-          %{method: :post, url: "https://api.openai.com/v1/chat/completions", body: body} ->
-            assert body =~ "data:image/png;base64,#{Base.encode64(image_bytes)}"
+          %{method: :post, url: "https://api.openai.com/v1/responses", body: body} ->
+            request = Jason.decode!(body)
+            [%{"content" => [_text, image]}] = request["input"]
+
+            assert image == %{
+                     "type" => "input_image",
+                     "image_url" => "data:image/png;base64,#{Base.encode64(image_bytes)}",
+                     "detail" => "high"
+                   }
+
+            assert request["model"] == "gpt-6-luna"
+            assert request["reasoning"] == %{"effort" => "low"}
             refute body =~ "https://example.com/image.png"
 
             %Tesla.Env{
               status: 200,
-              body: %{"choices" => [%{"message" => %{"content" => "{\"answer\": 10}"}}]}
+              body: %{
+                "output" => [
+                  %{
+                    "type" => "message",
+                    "content" => [%{"type" => "output_text", "text" => "{\"answer\": 10}"}]
+                  }
+                ]
+              }
             }
         end)
 
@@ -443,7 +493,7 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
               headers: [{"content-type", "image/jpeg"}]
             }
 
-          %{url: "https://api.openai.com/v1/chat/completions"} ->
+          %{url: "https://api.openai.com/v1/responses"} ->
             %Tesla.Env{
               status: 400,
               body: %{

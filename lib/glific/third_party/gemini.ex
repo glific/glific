@@ -8,7 +8,7 @@ defmodule Glific.ThirdParty.Gemini do
   alias Glific.Flows.Translate.GoogleTranslate
   alias Glific.GCS.GcsWorker
   alias Glific.Metrics
-  alias Glific.OpenAI.ChatGPT
+  alias Glific.OpenAI
   alias Glific.Partners
   alias Glific.Providers.Gupshup.ApiClient, as: GupshupClient
   alias Glific.SafeLog
@@ -216,7 +216,7 @@ defmodule Glific.ThirdParty.Gemini do
 
   @spec choose_engine_and_do_tts(String.t(), non_neg_integer(), String.t()) :: map()
   defp choose_engine_and_do_tts("open_ai", organization_id, translated_text),
-    do: ChatGPT.text_to_speech_with_open_ai(organization_id, translated_text)
+    do: OpenAI.text_to_speech_with_open_ai(organization_id, translated_text)
 
   # Use Gemini in any other case
   defp choose_engine_and_do_tts(_speech_engine, organization_id, translated_text),

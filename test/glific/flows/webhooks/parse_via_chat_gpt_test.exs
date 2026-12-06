@@ -52,12 +52,17 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
   describe "parse_via_chat_gpt" do
     test "happy path returns success and parsed_msg in webhook log and resumes flow", attrs do
       Tesla.Mock.mock(fn
-        %{method: :post, url: "https://api.openai.com/v1/chat/completions"} ->
+        %{method: :post, url: "https://api.openai.com/v1/responses"} ->
           %Tesla.Env{
             status: 200,
             body: %{
-              "choices" => [
-                %{"message" => %{"content" => "This is the parsed message"}}
+              "output" => [
+                %{
+                  "type" => "message",
+                  "content" => [
+                    %{"type" => "output_text", "text" => "This is the parsed message"}
+                  ]
+                }
               ]
             }
           }
@@ -102,7 +107,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
     test "failure - OpenAI returns 500, webhook log records error and flow takes failure branch",
          attrs do
       Tesla.Mock.mock(fn
-        %{method: :post, url: "https://api.openai.com/v1/chat/completions"} ->
+        %{method: :post, url: "https://api.openai.com/v1/responses"} ->
           %Tesla.Env{
             status: 500,
             body: Jason.encode!(%{"error" => %{"message" => "Internal Server Error"}})
@@ -157,16 +162,20 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       }
 
       Tesla.Mock.mock(fn
-        %{url: "https://api.openai.com/v1/chat/completions"} ->
+        %{url: "https://api.openai.com/v1/responses"} ->
           %Tesla.Env{
             status: 200,
             body: %{
-              "choices" => [
+              "output" => [
                 %{
-                  "message" => %{
-                    "content" =>
-                      "1^2 = 1\n2^2 = 4\n3^2 = 9\n4^2 = 16\n5^2 = 25\n6^2 = 36\n7^2 = 49\n8^2 = 64\n9^2 = 81\n10^2 = 100\n\nMin: 1\nMax: 100"
-                  }
+                  "type" => "message",
+                  "content" => [
+                    %{
+                      "type" => "output_text",
+                      "text" =>
+                        "1^2 = 1\n2^2 = 4\n3^2 = 9\n4^2 = 16\n5^2 = 25\n6^2 = 36\n7^2 = 49\n8^2 = 64\n9^2 = 81\n10^2 = 100\n\nMin: 1\nMax: 100"
+                    }
+                  ]
                 }
               ]
             }
@@ -189,16 +198,20 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       }
 
       Tesla.Mock.mock(fn
-        %{url: "https://api.openai.com/v1/chat/completions"} ->
+        %{url: "https://api.openai.com/v1/responses"} ->
           %Tesla.Env{
             status: 200,
             body: %{
-              "choices" => [
+              "output" => [
                 %{
-                  "message" => %{
-                    "content" =>
-                      "{\n  \"min\": {\n    \"number\": 1,\n    \"square\": 1\n  },\n  \"max\": {\n    \"number\": 10,\n    \"square\": 100\n  }\n}"
-                  }
+                  "type" => "message",
+                  "content" => [
+                    %{
+                      "type" => "output_text",
+                      "text" =>
+                        "{\n  \"min\": {\n    \"number\": 1,\n    \"square\": 1\n  },\n  \"max\": {\n    \"number\": 10,\n    \"square\": 100\n  }\n}"
+                    }
+                  ]
                 }
               ]
             }
@@ -238,15 +251,19 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       }
 
       Tesla.Mock.mock(fn
-        %{url: "https://api.openai.com/v1/chat/completions"} ->
+        %{url: "https://api.openai.com/v1/responses"} ->
           %Tesla.Env{
             status: 200,
             body: %{
-              "choices" => [
+              "output" => [
                 %{
-                  "message" => %{
-                    "content" => "{\"maximum_value\":\"10\",\"minimum_value\":\"1\"}"
-                  }
+                  "type" => "message",
+                  "content" => [
+                    %{
+                      "type" => "output_text",
+                      "text" => "{\"maximum_value\":\"10\",\"minimum_value\":\"1\"}"
+                    }
+                  ]
                 }
               ]
             }
@@ -256,6 +273,39 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       assert {:ok,
               %{success: true, parsed_msg: %{"minimum_value" => "1", "maximum_value" => "10"}}} =
                Dispatcher.dispatch("parse_via_chat_gpt", fields)
+    end
+
+    test "sends the question to the Responses API on gpt-6-luna, ignoring temperature" do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{url: "https://api.openai.com/v1/responses", body: body} ->
+        send(test_pid, {:request_body, Jason.decode!(body)})
+
+        %Tesla.Env{
+          status: 200,
+          body: %{
+            "output" => [
+              %{"type" => "message", "content" => [%{"type" => "output_text", "text" => "ok"}]}
+            ]
+          }
+        }
+      end)
+
+      fields = %{"question_text" => "hello", "prompt" => "Be terse.", "temperature" => 0.2}
+
+      assert {:ok, %{success: true, parsed_msg: "ok"}} =
+               Dispatcher.dispatch("parse_via_chat_gpt", fields)
+
+      assert_received {:request_body, body}
+      assert body["model"] == "gpt-6-luna"
+      assert body["instructions"] == "Be terse."
+      assert body["reasoning"] == %{"effort" => "low"}
+
+      assert body["input"] == [
+               %{"role" => "user", "content" => [%{"type" => "input_text", "text" => "hello"}]}
+             ]
+
+      refute Map.has_key?(body, "temperature")
     end
   end
 end

@@ -6,7 +6,7 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVision do
   use Glific.Flows.Webhooks.Sync, name: "parse_via_gpt_vision"
 
   alias Glific.Flows.Webhooks.ErrorType
-  alias Glific.OpenAI.ChatGPT
+  alias Glific.OpenAI
   alias Glific.Providers.Gupshup.ApiClient, as: GupshupClient
 
   @impl true
@@ -18,9 +18,9 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVision do
 
     with %{is_valid: true} <- Glific.Messages.validate_media(url, "image"),
          {:ok, fields} <- inline_image(fields, url, org_id),
-         {:ok, fields} <- ChatGPT.parse_response_format(fields),
-         {:ok, response} <- ChatGPT.gpt_vision(fields) do
-      {:ok, %{success: true, response: ChatGPT.parse_gpt_response(response)}}
+         {:ok, fields} <- OpenAI.parse_response_format(fields),
+         {:ok, response} <- fields |> build_params() |> OpenAI.responses() do
+      {:ok, %{success: true, response: OpenAI.parse_gpt_response(response)}}
     else
       %{is_valid: false, message: message} ->
         {:error, :invalid_media_url, message}
@@ -28,6 +28,18 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVision do
       {:error, message} ->
         {:error, :unknown, message}
     end
+  end
+
+  @spec build_params(map()) :: map()
+  defp build_params(fields) do
+    %{
+      "input" => [
+        %{"type" => "input_text", "text" => fields["prompt"]},
+        %{"type" => "input_image", "image_url" => fields["url"], "detail" => "high"}
+      ],
+      "model" => fields["model"],
+      "response_format" => fields["response_format"]
+    }
   end
 
   @spec parse_org_id(map()) :: non_neg_integer() | nil

@@ -1,6 +1,6 @@
-defmodule Glific.OpenAI.ChatGPT do
+defmodule Glific.OpenAI do
   @moduledoc """
-  Glific chatGPT module for all API calls to chatGPT
+  OpenAI API calls: Responses API text and vision requests, and text to speech.
   """
 
   alias Glific.GCS.GcsWorker
@@ -8,156 +8,122 @@ defmodule Glific.OpenAI.ChatGPT do
 
   @endpoint "https://api.openai.com/v1"
 
-  @default_params %{
-    "temperature" => 0.7,
-    "top_p" => 1,
-    "frequency_penalty" => 0,
-    "presence_penalty" => 0
+  @reasoning_effort "low"
+
+  @model_replacements %{
+    "gpt-5" => "gpt-6.2-sol",
+    "gpt-4o" => "gpt-6-luna",
+    "gpt-4o-mini" => "gpt-6-luna",
+    "gpt-4.1" => "gpt-6-luna",
+    "gpt-4.1-mini" => "gpt-6-luna"
   }
 
   @spec gpt_model() :: String.t()
   defp gpt_model, do: Application.fetch_env!(:glific, __MODULE__)[:gpt_model]
 
   @doc """
-  API call to GPT for translation with text only
+  Model a request is sent to: the given model (or the configured default), with a
+  deprecated model swapped for its replacement.
   """
-  @spec parse(String.t(), String.t(), map()) :: tuple()
-  def parse(api_key, question_text, params) do
-    data =
-      @default_params
-      |> Map.merge(params)
-      |> Map.put("question_text", question_text)
-
-    parse(api_key, data)
+  @spec resolve_model(String.t() | nil) :: String.t()
+  def resolve_model(model) do
+    model = model || gpt_model()
+    Map.get(@model_replacements, model, model)
   end
 
   @doc """
-  API call to GPT
+  Send a request to the OpenAI Responses API and return the output text.
+
+  `params`: `"input"` (list of content parts, e.g. `input_text`, `input_image`), and optional
+  `"model"`, `"instructions"` and `"response_format"` (`json_schema` / `json_object`).
+
+  ## Examples
+
+      iex> Glific.OpenAI.responses(%{"input" => [%{"type" => "input_text", "text" => "hi"}]})
+      {:ok, "Hello!"}
   """
-  @spec parse(String.t(), map()) :: tuple()
-  def parse(api_key, params) do
-    url = @endpoint <> "/chat/completions"
-
-    data =
-      @default_params
-      |> Map.merge(%{
-        "messages" => add_prompt(params),
-        "model" => params["model"] || gpt_model(),
-        "temperature" => params["temperature"],
-        "response_format" => params["response_format"]
-      })
-
-    middleware =
-      [
-        Tesla.Middleware.JSON
-      ] ++ get_tesla_middlewares(api_key)
-
-    middleware
-    |> Tesla.client()
-    |> Tesla.post(url, data, opts: [adapter: [recv_timeout: 120_000]])
-    |> handle_response()
+  @spec responses(map()) :: {:ok, String.t()} | {:error, String.t()}
+  def responses(params) do
+    params
+    |> build_request()
+    |> post_response(Glific.get_open_ai_key())
   end
 
-  @spec add_prompt(map()) :: list()
-  defp add_prompt(params) do
+  # Reasoning models reject temperature and other sampling params, so none are sent even if the
+  # flow sets them.
+  @spec build_request(map()) :: map()
+  defp build_request(params) do
     %{
-      "role" => "user",
-      "content" => params["question_text"]
+      "model" => resolve_model(params["model"]),
+      "input" => [%{"role" => "user", "content" => params["input"]}],
+      "reasoning" => %{"effort" => @reasoning_effort}
     }
-    |> add_system_prompt(params)
+    |> put_instructions(params["instructions"])
+    |> put_text_format(params["response_format"])
   end
 
-  @spec add_system_prompt(map(), map()) :: list()
-  defp add_system_prompt(message, %{"prompt" => nil} = _params), do: [message]
+  @spec put_instructions(map(), String.t() | nil) :: map()
+  defp put_instructions(request, instructions) when instructions in [nil, ""], do: request
+  defp put_instructions(request, instructions), do: Map.put(request, "instructions", instructions)
 
-  defp add_system_prompt(message, params),
-    do: [
-      %{
-        "role" => "system",
-        "content" => params["prompt"]
-      },
-      message
-    ]
+  @spec put_text_format(map(), map() | nil) :: map()
+  defp put_text_format(request, %{"type" => "json_schema", "json_schema" => json_schema}),
+    do: Map.put(request, "text", %{"format" => Map.put(json_schema, "type", "json_schema")})
 
-  @doc """
-  API call to GPT-4 Turbo with Vision
-  """
-  @spec gpt_vision(map()) :: tuple()
-  def gpt_vision(params \\ %{}) do
-    url = @endpoint <> "/chat/completions"
-    api_key = Glific.get_open_ai_key()
-    model = Map.get(params, "model", gpt_model())
+  defp put_text_format(request, %{"type" => "json_object"}),
+    do: Map.put(request, "text", %{"format" => %{"type" => "json_object"}})
 
-    data =
-      %{
-        "model" => model,
-        "messages" => [
-          %{
-            "role" => "user",
-            "content" => [
-              %{
-                "type" => "text",
-                "text" => params["prompt"]
-              },
-              %{
-                "type" => "image_url",
-                "image_url" => %{
-                  "url" => params["url"],
-                  "detail" => "high"
-                }
-              }
-            ]
-          }
-        ],
-        "response_format" => params["response_format"]
-      }
+  defp put_text_format(request, _response_format), do: request
 
-    middleware = [Tesla.Middleware.JSON] ++ get_tesla_middlewares(api_key)
-
-    middleware
+  @spec post_response(map(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp post_response(request, api_key) do
+    ([Tesla.Middleware.JSON] ++ get_tesla_middlewares(api_key))
     |> Tesla.client()
-    |> Tesla.post(url, data, opts: [adapter: [recv_timeout: 120_000]])
+    |> Tesla.post(@endpoint <> "/responses", request, opts: [adapter: [recv_timeout: 120_000]])
     |> handle_response()
   end
 
-  @spec handle_response(tuple()) :: tuple()
+  @spec handle_response(tuple()) :: {:ok, String.t()} | {:error, String.t()}
   defp handle_response(response) do
-    response
-    |> case do
-      {:ok, %Tesla.Env{status: 200, body: %{"choices" => []} = body}} ->
-        {:error, "Got empty response #{Glific.SafeLog.safe_inspect(body)}"}
-
-      {:ok, %Tesla.Env{status: 200, body: %{"choices" => choices} = _body}} ->
-        case hd(choices)["message"]["content"] do
-          nil -> {:error, hd(choices)["message"]["refusal"]}
-          msg -> {:ok, msg}
-        end
+    case response do
+      {:ok, %Tesla.Env{status: 200, body: %{"output" => output} = body}} when is_list(output) ->
+        output_text(output, body)
 
       {:ok, %Tesla.Env{status: 200, body: body}} ->
         {:error, "Got different response #{Glific.SafeLog.safe_inspect(body)}"}
 
       {_status, %Tesla.Env{status: status, body: error}} when status in 400..499 ->
-        error_message = get_in(error, ["error", "message"])
-        {:error, error_message}
+        {:error, get_in(error, ["error", "message"])}
 
       {_status, response} ->
         {:error, "Invalid response #{Glific.SafeLog.safe_inspect(response)}"}
     end
   end
 
-  @doc """
-  Normalise the OpenAI `response_format` option for a webhook request.
+  @spec output_text(list(map()), map()) :: {:ok, String.t()} | {:error, String.t()}
+  defp output_text(output, body) do
+    parts =
+      output
+      |> Enum.filter(&(&1["type"] == "message"))
+      |> Enum.flat_map(&(&1["content"] || []))
 
-  `json_schema` is only supported since `gpt-4o-2024-08-06`, so pin the model when it is
-  requested; `json_object` and no format pass through unchanged. Returns `{:error, reason}`
-  for an unrecognised format type.
+    case {for(%{"type" => "output_text", "text" => text} <- parts, do: text),
+          for(%{"type" => "refusal", "refusal" => refusal} <- parts, do: refusal)} do
+      {[_ | _] = texts, _refusals} -> {:ok, Enum.join(texts)}
+      {[], [refusal | _]} -> {:error, refusal}
+      {[], []} -> {:error, "Got empty response #{Glific.SafeLog.safe_inspect(body)}"}
+    end
+  end
+
+  @doc """
+  Validate the OpenAI `response_format` option for a webhook request: `json_schema`,
+  `json_object` or none. Returns `{:error, reason}` for an unrecognised format type.
   """
   @spec parse_response_format(map()) :: {:ok, map()} | {:error, String.t()}
   def parse_response_format(%{"response_format" => response_format} = fields) do
     case response_format do
       %{"type" => "json_schema"} ->
-        # Support for json_schema is only since gpt-4o-2024-08-06
-        {:ok, Map.put(fields, "model", "gpt-4o-2024-08-06")}
+        {:ok, fields}
 
       %{"type" => "json_object"} ->
         {:ok, fields}

@@ -1,0 +1,155 @@
+defmodule Glific.OpenAITest do
+  use Glific.DataCase
+
+  alias Glific.OpenAI
+
+  @responses_url "https://api.openai.com/v1/responses"
+  @text_input [%{"type" => "input_text", "text" => "hello"}]
+
+  defp output(parts), do: %{"output" => [%{"type" => "message", "content" => parts}]}
+
+  defp mock_and_capture(response) do
+    test_pid = self()
+
+    Tesla.Mock.mock(fn %{method: :post, url: @responses_url, body: body} ->
+      send(test_pid, {:request_body, Jason.decode!(body)})
+      response
+    end)
+  end
+
+  defp request_body(params) do
+    mock_and_capture(%Tesla.Env{
+      status: 200,
+      body: output([%{"type" => "output_text", "text" => "ok"}])
+    })
+
+    assert {:ok, "ok"} = OpenAI.responses(params)
+    assert_received {:request_body, body}
+    body
+  end
+
+  describe "resolve_model/1" do
+    test "replaces deprecated models" do
+      assert OpenAI.resolve_model("gpt-5") == "gpt-6.2-sol"
+      assert OpenAI.resolve_model("gpt-4o") == "gpt-6-luna"
+      assert OpenAI.resolve_model("gpt-4o-mini") == "gpt-6-luna"
+      assert OpenAI.resolve_model("gpt-4.1") == "gpt-6-luna"
+      assert OpenAI.resolve_model("gpt-4.1-mini") == "gpt-6-luna"
+    end
+
+    test "keeps other models and falls back to the configured model" do
+      assert OpenAI.resolve_model("gpt-6.1-sol") == "gpt-6.1-sol"
+      assert OpenAI.resolve_model(nil) == Application.fetch_env!(:glific, OpenAI)[:gpt_model]
+    end
+  end
+
+  describe "responses/1 request" do
+    test "sends input, mapped model and low reasoning effort, without sampling params" do
+      body =
+        request_body(%{
+          "input" => @text_input,
+          "model" => "gpt-4o",
+          "temperature" => 0.7
+        })
+
+      assert body["model"] == "gpt-6-luna"
+      assert body["input"] == [%{"role" => "user", "content" => @text_input}]
+      assert body["reasoning"] == %{"effort" => "low"}
+      refute Map.has_key?(body, "temperature")
+      refute Map.has_key?(body, "instructions")
+      refute Map.has_key?(body, "text")
+    end
+
+    test "sends instructions when given" do
+      body = request_body(%{"input" => @text_input, "instructions" => "Be terse."})
+      assert body["instructions"] == "Be terse."
+    end
+
+    test "converts a json_schema response_format to text.format" do
+      schema = %{"type" => "object", "properties" => %{}, "additionalProperties" => false}
+
+      body =
+        request_body(%{
+          "input" => @text_input,
+          "response_format" => %{
+            "type" => "json_schema",
+            "json_schema" => %{"name" => "answer", "strict" => true, "schema" => schema}
+          }
+        })
+
+      assert body["text"] == %{
+               "format" => %{
+                 "type" => "json_schema",
+                 "name" => "answer",
+                 "strict" => true,
+                 "schema" => schema
+               }
+             }
+    end
+
+    test "converts a json_object response_format to text.format" do
+      body =
+        request_body(%{"input" => @text_input, "response_format" => %{"type" => "json_object"}})
+
+      assert body["text"] == %{"format" => %{"type" => "json_object"}}
+    end
+  end
+
+  describe "responses/1 response" do
+    test "joins output text across message parts" do
+      mock_and_capture(%Tesla.Env{
+        status: 200,
+        body: %{
+          "output" => [
+            %{"type" => "reasoning", "summary" => []},
+            %{
+              "type" => "message",
+              "content" => [
+                %{"type" => "output_text", "text" => "Hello "},
+                %{"type" => "output_text", "text" => "world"}
+              ]
+            }
+          ]
+        }
+      })
+
+      assert {:ok, "Hello world"} = OpenAI.responses(%{"input" => @text_input})
+    end
+
+    test "returns a refusal as an error" do
+      mock_and_capture(%Tesla.Env{
+        status: 200,
+        body: output([%{"type" => "refusal", "refusal" => "I can't help with that."}])
+      })
+
+      assert {:error, "I can't help with that."} = OpenAI.responses(%{"input" => @text_input})
+    end
+
+    test "returns an error when there is no output text" do
+      mock_and_capture(%Tesla.Env{status: 200, body: %{"output" => []}})
+      assert {:error, "Got empty response" <> _} = OpenAI.responses(%{"input" => @text_input})
+    end
+
+    test "returns an error for an unexpected body" do
+      mock_and_capture(%Tesla.Env{status: 200, body: %{"choices" => []}})
+
+      assert {:error, "Got different response" <> _} =
+               OpenAI.responses(%{"input" => @text_input})
+    end
+
+    test "returns the provider message on a 4xx" do
+      mock_and_capture(%Tesla.Env{
+        status: 400,
+        body: %{"error" => %{"message" => "Unsupported parameter: 'temperature'"}}
+      })
+
+      assert {:error, "Unsupported parameter: 'temperature'"} =
+               OpenAI.responses(%{"input" => @text_input})
+    end
+
+    test "returns an error on a 5xx" do
+      mock_and_capture(%Tesla.Env{status: 500, body: "oops"})
+      assert {:error, "Invalid response" <> _} = OpenAI.responses(%{"input" => @text_input})
+    end
+  end
+end
