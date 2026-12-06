@@ -8,6 +8,8 @@ defmodule Glific.OpenAI.ChatGPT do
 
   @endpoint "https://api.openai.com/v1"
 
+  @json_schema_model "gpt-6-luna"
+
   @default_params %{
     "temperature" => 0.7,
     "top_p" => 1,
@@ -46,6 +48,7 @@ defmodule Glific.OpenAI.ChatGPT do
         "temperature" => params["temperature"],
         "response_format" => params["response_format"]
       })
+      |> put_reasoning_effort(params["reasoning_effort"])
 
     middleware =
       [
@@ -111,6 +114,7 @@ defmodule Glific.OpenAI.ChatGPT do
         ],
         "response_format" => params["response_format"]
       }
+      |> put_reasoning_effort(params["reasoning_effort"])
 
     middleware = [Tesla.Middleware.JSON] ++ get_tesla_middlewares(api_key)
 
@@ -119,6 +123,10 @@ defmodule Glific.OpenAI.ChatGPT do
     |> Tesla.post(url, data, opts: [adapter: [recv_timeout: 120_000]])
     |> handle_response()
   end
+
+  @spec put_reasoning_effort(map(), String.t() | nil) :: map()
+  defp put_reasoning_effort(data, nil), do: data
+  defp put_reasoning_effort(data, effort), do: Map.put(data, "reasoning_effort", effort)
 
   @spec handle_response(tuple()) :: tuple()
   defp handle_response(response) do
@@ -148,7 +156,7 @@ defmodule Glific.OpenAI.ChatGPT do
   @doc """
   Normalise the OpenAI `response_format` option for a webhook request.
 
-  `json_schema` is only supported since `gpt-4o-2024-08-06`, so pin the model when it is
+  `json_schema` needs a model that supports structured outputs, so pin one when it is
   requested; `json_object` and no format pass through unchanged. Returns `{:error, reason}`
   for an unrecognised format type.
   """
@@ -156,8 +164,11 @@ defmodule Glific.OpenAI.ChatGPT do
   def parse_response_format(%{"response_format" => response_format} = fields) do
     case response_format do
       %{"type" => "json_schema"} ->
-        # Support for json_schema is only since gpt-4o-2024-08-06
-        {:ok, Map.put(fields, "model", "gpt-4o-2024-08-06")}
+        # The pinned model rejects a non-default temperature unless reasoning effort is "none".
+        {:ok,
+         fields
+         |> Map.put("model", @json_schema_model)
+         |> Map.put("reasoning_effort", "none")}
 
       %{"type" => "json_object"} ->
         {:ok, fields}

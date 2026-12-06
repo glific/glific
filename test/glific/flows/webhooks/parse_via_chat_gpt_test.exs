@@ -49,6 +49,20 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
     {Repo.preload(context, [:contact, :flow]), flow_attrs}
   end
 
+  defp capture_request_body(fields) do
+    test_pid = self()
+
+    Tesla.Mock.mock(fn %{url: "https://api.openai.com/v1/chat/completions", body: body} ->
+      send(test_pid, {:request_body, Jason.decode!(body)})
+
+      %Tesla.Env{status: 200, body: %{"choices" => [%{"message" => %{"content" => "ok"}}]}}
+    end)
+
+    assert {:ok, %{success: true}} = Dispatcher.dispatch("parse_via_chat_gpt", fields)
+    assert_received {:request_body, body}
+    body
+  end
+
   describe "parse_via_chat_gpt" do
     test "happy path returns success and parsed_msg in webhook log and resumes flow", attrs do
       Tesla.Mock.mock(fn
@@ -256,6 +270,35 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       assert {:ok,
               %{success: true, parsed_msg: %{"minimum_value" => "1", "maximum_value" => "10"}}} =
                Dispatcher.dispatch("parse_via_chat_gpt", fields)
+    end
+
+    test "defaults to gpt-6-luna with reasoning effort none so temperature is accepted" do
+      body = capture_request_body(%{"question_text" => "hello"})
+
+      assert body["model"] == "gpt-6-luna"
+      assert body["reasoning_effort"] == "none"
+      assert body["temperature"] == 0
+    end
+
+    test "a model set by the flow is sent as is, without reasoning effort" do
+      body = capture_request_body(%{"question_text" => "hello", "model" => "gpt-4.1"})
+
+      assert body["model"] == "gpt-4.1"
+      refute Map.has_key?(body, "reasoning_effort")
+    end
+
+    test "json_schema pins gpt-6-luna with reasoning effort none" do
+      body =
+        capture_request_body(%{
+          "question_text" => "hello",
+          "model" => "gpt-4.1",
+          "temperature" => 0.2,
+          "response_format" => %{"type" => "json_schema", "json_schema" => %{"name" => "x"}}
+        })
+
+      assert body["model"] == "gpt-6-luna"
+      assert body["reasoning_effort"] == "none"
+      assert body["temperature"] == 0.2
     end
   end
 end

@@ -131,20 +131,13 @@ defmodule Glific.PromptGeneratorTest do
       assert provider == "openai"
     end
 
-    test "model is 'gpt-4o'" do
+    test "model is 'gpt-6-luna' and no temperature is sent" do
       payload =
         PromptGenerator.build_llm_payload(@valid_answers, "https://cb.example.com", "req-1")
 
-      model = get_in(payload, [:config, :blob, :completion, :params, :model])
-      assert model == "gpt-4o"
-    end
-
-    test "temperature is 0.7" do
-      payload =
-        PromptGenerator.build_llm_payload(@valid_answers, "https://cb.example.com", "req-1")
-
-      temperature = get_in(payload, [:config, :blob, :completion, :params, :temperature])
-      assert temperature == 0.7
+      params = get_in(payload, [:config, :blob, :completion, :params])
+      assert params.model == "gpt-6-luna"
+      refute Map.has_key?(params, :temperature)
     end
 
     test "embeds callback_url and request_id" do
