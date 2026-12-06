@@ -342,7 +342,7 @@ defmodule Glific.PromptGenerator do
   Builds the Kaapi LLM API payload for prompt generation.
 
   The `query.input` field is the formatted answers string. The `config` blob
-  specifies the OpenAI `gpt-6-luna` completion. The callback URL and a unique
+  specifies the OpenAI `gpt-4o` completion. The callback URL and a unique
   `request_id` (for correlation) are embedded in the envelope.
 
   ## Examples
@@ -360,8 +360,9 @@ defmodule Glific.PromptGenerator do
             provider: "openai",
             type: "text",
             params: %{
-              model: "gpt-6-luna",
-              instructions: @meta_prompt
+              model: "gpt-4o",
+              instructions: @meta_prompt,
+              temperature: 0.7
             }
           }
         }
