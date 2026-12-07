@@ -2372,7 +2372,7 @@ heading: 20. Built-in Webhooks Reference › 20.1 `parse_via_chat_gpt` — call 
 ```
 
 - `question_text` is **required** — an empty one errors with _"question_text is empty"_.
-- The model key is `model`, not `gpt_model`. It is optional and defaults to `gpt-6-luna`. Retired models (`gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5`) are switched to their replacement automatically.
+- The model key is `model`, not `gpt_model`. It is optional: when omitted, the server's configured default model is used (`OPEN_AI_MODEL`, `gpt-6-luna` unless set). Retired models (`gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5`) are switched to their replacement automatically.
 - `temperature` is ignored: the newer models don't accept it.
 - `response_format` is optional — use it for structured JSON responses.
 

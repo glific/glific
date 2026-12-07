@@ -301,7 +301,9 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       configured_model = Application.fetch_env!(:glific, OpenAI)[:gpt_model]
       assert body["model"] == OpenAI.resolve_model(configured_model)
       assert body["instructions"] == "Be terse."
-      assert body["reasoning"] == %{"effort" => "low"}
+
+      assert body["reasoning"] ==
+               if(OpenAI.reasoning_model?(body["model"]), do: %{"effort" => "low"})
 
       assert body["input"] == [
                %{"role" => "user", "content" => [%{"type" => "input_text", "text" => "hello"}]}
