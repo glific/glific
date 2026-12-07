@@ -1,25 +1,27 @@
 defmodule Glific.Flows.Webhooks.ParseViaGptVision do
   @moduledoc """
-  Parse an image via OpenAI GPT Vision (`parse_via_gpt_vision` node).
+  Parse an image via OpenAI GPT Vision (`parse_via_gpt_vision` node): the Responses API with
+  `open_ai_responses_api_enabled`, Chat Completions without it.
   """
 
   use Glific.Flows.Webhooks.Sync, name: "parse_via_gpt_vision"
 
+  alias Glific.{Flags, Partners, Repo}
   alias Glific.Flows.Webhooks.ErrorType
   alias Glific.OpenAI
+  alias Glific.OpenAI.ChatCompletions
   alias Glific.Providers.Gupshup.ApiClient, as: GupshupClient
 
   @impl true
   @spec call(map(), Glific.Flows.Webhooks.Behaviour.ctx()) ::
           {:ok, map()} | {:error, ErrorType.t(), String.t()}
-  def call(fields, _ctx) do
+  def call(fields, ctx) do
     url = fields["url"]
     org_id = parse_org_id(fields)
 
     with %{is_valid: true} <- Glific.Messages.validate_media(url, "image"),
          {:ok, fields} <- inline_image(fields, url, org_id),
-         {:ok, fields} <- OpenAI.parse_response_format(fields),
-         {:ok, response} <- fields |> build_params() |> OpenAI.responses() do
+         {:ok, response} <- request(fields, responses_api_enabled?(ctx)) do
       {:ok, %{success: true, response: OpenAI.parse_gpt_response(response)}}
     else
       %{is_valid: false, message: message} ->
@@ -30,16 +32,34 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVision do
     end
   end
 
-  @spec build_params(map()) :: map()
-  defp build_params(fields) do
-    %{
-      "input" => [
-        %{"type" => "input_text", "text" => fields["prompt"]},
-        %{"type" => "input_image", "image_url" => fields["url"], "detail" => "high"}
-      ],
-      "model" => fields["model"],
-      "response_format" => fields["response_format"]
-    }
+  @spec request(map(), boolean()) :: {:ok, String.t()} | {:error, String.t()}
+  defp request(fields, true = _responses_api_enabled?) do
+    with {:ok, fields} <- OpenAI.parse_response_format(fields) do
+      OpenAI.responses(%{
+        "input" => [
+          %{"type" => "input_text", "text" => fields["prompt"]},
+          %{"type" => "input_image", "image_url" => fields["url"], "detail" => "high"}
+        ],
+        "model" => fields["model"],
+        "response_format" => fields["response_format"]
+      })
+    end
+  end
+
+  defp request(fields, false = _responses_api_enabled?) do
+    with {:ok, fields} <- ChatCompletions.parse_response_format(fields) do
+      ChatCompletions.gpt_vision(fields)
+    end
+  end
+
+  @spec responses_api_enabled?(map()) :: boolean()
+  defp responses_api_enabled?(ctx) do
+    organization_id = ctx[:organization_id] || Repo.get_organization_id()
+
+    Flags.get_flag_enabled(
+      :open_ai_responses_api_enabled,
+      Partners.organization(organization_id)
+    )
   end
 
   @spec parse_org_id(map()) :: non_neg_integer() | nil

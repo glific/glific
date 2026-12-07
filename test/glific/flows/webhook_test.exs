@@ -18,6 +18,7 @@ defmodule Glific.Flows.WebhookTest do
   setup do
     default_provider = SeedsDev.seed_providers()
     SeedsDev.seed_organizations(default_provider)
+    FunWithFlags.disable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
     :ok
   end
 
@@ -540,19 +541,15 @@ defmodule Glific.Flows.WebhookTest do
   test "execute a webhook where url is parse_via_gpt_vision, consecutive webhook calls should work",
        attrs do
     Tesla.Mock.mock(fn
-      %{url: "https://api.openai.com/v1/responses"} ->
+      %{url: "https://api.openai.com/v1/chat/completions"} ->
         %Tesla.Env{
           status: 200,
           body: %{
-            "output" => [
+            "choices" => [
               %{
-                "type" => "message",
-                "content" => [
-                  %{
-                    "type" => "output_text",
-                    "text" => "{\"maximum_value\":\"10\",\"minimum_value\":\"1\"}"
-                  }
-                ]
+                "message" => %{
+                  "content" => "{\"maximum_value\":\"10\",\"minimum_value\":\"1\"}"
+                }
               }
             ]
           }
@@ -674,19 +671,15 @@ defmodule Glific.Flows.WebhookTest do
   test "after executing a webhook the uuids_seen value should be preserved",
        attrs do
     Tesla.Mock.mock(fn
-      %{url: "https://api.openai.com/v1/responses"} ->
+      %{url: "https://api.openai.com/v1/chat/completions"} ->
         %Tesla.Env{
           status: 200,
           body: %{
-            "output" => [
+            "choices" => [
               %{
-                "type" => "message",
-                "content" => [
-                  %{
-                    "type" => "output_text",
-                    "text" => "{\"maximum_value\":\"10\",\"minimum_value\":\"1\"}"
-                  }
-                ]
+                "message" => %{
+                  "content" => "{\"maximum_value\":\"10\",\"minimum_value\":\"1\"}"
+                }
               }
             ]
           }

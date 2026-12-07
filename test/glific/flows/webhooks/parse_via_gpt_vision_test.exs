@@ -22,6 +22,7 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
   setup do
     default_provider = SeedsDev.seed_providers()
     SeedsDev.seed_organizations(default_provider)
+    FunWithFlags.enable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
     :ok
   end
 
@@ -528,6 +529,57 @@ defmodule Glific.Flows.Webhooks.ParseViaGptVisionTest do
 
         assert {:error, _type, "Invalid schema for response_format" <> _} =
                  Dispatcher.dispatch("parse_via_gpt_vision", fields)
+      end
+    end
+  end
+
+  describe "parse_via_gpt_vision without open_ai_responses_api_enabled" do
+    setup do
+      FunWithFlags.disable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
+      :ok
+    end
+
+    test "sends the prompt and inline image to Chat Completions" do
+      with_mock(Messages, validate_media: fn _, _ -> %{is_valid: true, message: "success"} end) do
+        image_bytes = <<137, 80, 78, 71, 13, 10, 26, 10>>
+        test_pid = self()
+
+        Tesla.Mock.mock(fn
+          %{method: :get, url: "https://example.com/image.png"} ->
+            %Tesla.Env{status: 200, body: image_bytes, headers: [{"content-type", "image/png"}]}
+
+          %{method: :post, url: "https://api.openai.com/v1/chat/completions", body: body} ->
+            send(test_pid, {:request_body, Jason.decode!(body)})
+
+            %Tesla.Env{
+              status: 200,
+              body: %{"choices" => [%{"message" => %{"content" => "{\"answer\": 10}"}}]}
+            }
+        end)
+
+        fields = %{
+          "prompt" => "what's the answer",
+          "url" => "https://example.com/image.png",
+          "organization_id" => "1",
+          "response_format" => %{"type" => "json_schema", "json_schema" => %{"name" => "a"}}
+        }
+
+        assert {:ok, %{success: true, response: %{"answer" => 10}}} =
+                 Dispatcher.dispatch("parse_via_gpt_vision", fields)
+
+        assert_received {:request_body, body}
+        assert body["model"] == "gpt-4o-2024-08-06"
+
+        assert [%{"role" => "user", "content" => [text, image]}] = body["messages"]
+        assert text == %{"type" => "text", "text" => "what's the answer"}
+
+        assert image == %{
+                 "type" => "image_url",
+                 "image_url" => %{
+                   "url" => "data:image/png;base64,#{Base.encode64(image_bytes)}",
+                   "detail" => "high"
+                 }
+               }
       end
     end
   end

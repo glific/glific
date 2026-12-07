@@ -267,8 +267,11 @@ defmodule Glific.OpenAI do
     end
   end
 
+  @doc """
+  Tesla middlewares for an OpenAI request: bearer auth, telemetry and retries.
+  """
   @spec get_tesla_middlewares(String.t()) :: list()
-  defp get_tesla_middlewares(api_key) do
+  def get_tesla_middlewares(api_key) do
     [{Tesla.Middleware.Headers, [{"authorization", "Bearer " <> api_key}]}] ++
       get_tesla_telemetry_middlewares()
   end

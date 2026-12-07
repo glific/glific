@@ -20,6 +20,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
   setup do
     default_provider = SeedsDev.seed_providers()
     SeedsDev.seed_organizations(default_provider)
+    FunWithFlags.enable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
     :ok
   end
 
@@ -310,6 +311,56 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
              ]
 
       refute Map.has_key?(body, "temperature")
+    end
+  end
+
+  describe "parse_via_chat_gpt without open_ai_responses_api_enabled" do
+    setup do
+      FunWithFlags.disable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
+      :ok
+    end
+
+    defp mock_chat_completions(content) do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{url: "https://api.openai.com/v1/chat/completions", body: body} ->
+        send(test_pid, {:request_body, Jason.decode!(body)})
+        %Tesla.Env{status: 200, body: %{"choices" => [%{"message" => %{"content" => content}}]}}
+      end)
+    end
+
+    test "sends the question and prompt to Chat Completions on gpt-4o with temperature 0" do
+      mock_chat_completions("ok")
+      fields = %{"question_text" => "hello", "prompt" => "Be terse."}
+
+      assert {:ok, %{success: true, parsed_msg: "ok"}} =
+               Dispatcher.dispatch("parse_via_chat_gpt", fields)
+
+      assert_received {:request_body, body}
+      assert body["model"] == "gpt-4o"
+      assert body["temperature"] == 0
+
+      assert body["messages"] == [
+               %{"role" => "system", "content" => "Be terse."},
+               %{"role" => "user", "content" => "hello"}
+             ]
+    end
+
+    test "pins gpt-4o-2024-08-06 for a json_schema response_format" do
+      mock_chat_completions("{\"answer\": 1}")
+
+      fields = %{
+        "question_text" => "hello",
+        "model" => "gpt-4o-mini",
+        "response_format" => %{"type" => "json_schema", "json_schema" => %{"name" => "answer"}}
+      }
+
+      assert {:ok, %{success: true, parsed_msg: %{"answer" => 1}}} =
+               Dispatcher.dispatch("parse_via_chat_gpt", fields)
+
+      assert_received {:request_body, body}
+      assert body["model"] == "gpt-4o-2024-08-06"
+      assert body["messages"] == [%{"role" => "user", "content" => "hello"}]
     end
   end
 end
