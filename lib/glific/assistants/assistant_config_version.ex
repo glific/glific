@@ -34,6 +34,8 @@ defmodule Glific.Assistants.AssistantConfigVersion do
           status: AssistantConfigVersionStatus.t(),
           failure_reason: String.t() | nil,
           deleted_at: DateTime.t() | nil,
+          deprecated_at: DateTime.t() | nil,
+          deprecation_reason: String.t() | nil,
           organization_id: non_neg_integer() | nil,
           organization: Organization.t() | Ecto.Association.NotLoaded.t() | nil,
           knowledge_base_versions: [KnowledgeBaseVersion.t()] | Ecto.Association.NotLoaded.t(),
@@ -59,6 +61,8 @@ defmodule Glific.Assistants.AssistantConfigVersion do
     :bump_type,
     :kaapi_version_number,
     :deleted_at,
+    :deprecated_at,
+    :deprecation_reason,
     :input_guardrails,
     :output_guardrails
   ]
@@ -80,6 +84,8 @@ defmodule Glific.Assistants.AssistantConfigVersion do
     field(:status, AssistantConfigVersionStatus, default: :in_progress)
     field(:failure_reason, :string)
     field(:deleted_at, :utc_datetime_usec)
+    field(:deprecated_at, :utc_datetime_usec)
+    field(:deprecation_reason, :string)
 
     belongs_to(:assistant, Assistant)
     belongs_to(:organization, Organization)
