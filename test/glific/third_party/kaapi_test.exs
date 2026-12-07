@@ -350,20 +350,20 @@ defmodule Glific.ThirdParty.KaapiTest do
       end)
     end
 
-    test "annotates recommended, all and to-be-deprecated models" do
-      mock_models(["gpt-4o", "gpt-4.1", "gpt-5-nano", "gpt-5.6-luna"])
+    test "annotates recommended, all and deprecated models" do
+      mock_models(["gpt-4o", "gpt-5.6-luna", "gpt-5-nano", "gpt-6-luna"])
 
       assert {:ok, models} = Kaapi.list_models_with_metadata(1)
 
       assert Enum.map(models, &{&1.model_name, &1.category, &1.badge}) == [
-               {"gpt-5.6-luna", "recommended", "Best value"},
-               {"gpt-5-nano", "recommended", "Fastest"},
-               {"gpt-4.1", "all", nil},
-               {"gpt-4o", "to_be_deprecated", "Deprecating"}
+               {"gpt-6-luna", "recommended", "Best value"},
+               {"gpt-5.6-luna", "all", nil},
+               {"gpt-4o", "deprecated", "Deprecated"},
+               {"gpt-5-nano", "deprecated", "Deprecated"}
              ]
     end
 
-    test "orders recommended by the curated order, then all alphabetically, then to-be-deprecated" do
+    test "orders recommended first, then all alphabetically, then deprecated" do
       mock_models([
         "gpt-4o-mini",
         "o3",
@@ -371,19 +371,19 @@ defmodule Glific.ThirdParty.KaapiTest do
         "gpt-5.4",
         "gpt-5.2-pro",
         "gpt-5-mini",
-        "gpt-5.6-luna"
+        "gpt-6-luna"
       ])
 
       assert {:ok, models} = Kaapi.list_models_with_metadata(1)
 
       assert Enum.map(models, &{&1.model_name, &1.category, &1.badge}) == [
-               {"gpt-5.6-luna", "recommended", "Best value"},
-               {"gpt-5-mini", "recommended", "Budget"},
-               {"gpt-5.4", "recommended", "All-rounder"},
+               {"gpt-6-luna", "recommended", "Best value"},
                {"gpt-5.2-pro", "all", nil},
+               {"gpt-5.4", "all", nil},
                {"o3", "all", nil},
-               {"gpt-4o", "to_be_deprecated", "Deprecating"},
-               {"gpt-4o-mini", "to_be_deprecated", "Deprecating"}
+               {"gpt-4o", "deprecated", "Deprecated"},
+               {"gpt-4o-mini", "deprecated", "Deprecated"},
+               {"gpt-5-mini", "deprecated", "Deprecated"}
              ]
     end
 
@@ -394,8 +394,8 @@ defmodule Glific.ThirdParty.KaapiTest do
       assert Enum.map(models, & &1.model_name) == ["gpt-4.1"]
     end
 
-    test "keeps the default model unchanged until the recommended list is adopted" do
-      assert Kaapi.default_model() == "gpt-4o"
+    test "defaults to gpt-6-luna" do
+      assert Kaapi.default_model() == "gpt-6-luna"
     end
 
     test "propagates the error when the model list cannot be fetched" do
