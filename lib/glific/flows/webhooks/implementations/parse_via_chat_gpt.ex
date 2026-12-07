@@ -6,7 +6,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGpt do
 
   use Glific.Flows.Webhooks.Sync, name: "parse_via_chat_gpt"
 
-  alias Glific.{Flags, Partners, Repo}
+  alias Glific.{Flags, Repo}
   alias Glific.Flows.Webhooks.ErrorType
   alias Glific.OpenAI
   alias Glific.OpenAI.ChatCompletions
@@ -14,9 +14,9 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGpt do
   @impl true
   @spec call(map(), Glific.Flows.Webhooks.Behaviour.ctx()) ::
           {:ok, map()} | {:error, ErrorType.t(), String.t()}
-  def call(fields, ctx) do
+  def call(fields, _ctx) do
     with :ok <- validate_question(fields),
-         {:ok, text} <- request(fields, responses_api_enabled?(ctx)) do
+         {:ok, text} <- request(fields, responses_api_enabled?()) do
       {:ok, %{success: true, parsed_msg: OpenAI.parse_gpt_response(text)}}
     else
       {:error, error_type, message} -> {:error, error_type, message}
@@ -40,9 +40,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGpt do
       "response_format" => fields["response_format"]
     }
 
-    with {:ok, params} <- OpenAI.parse_response_format(params) do
-      OpenAI.responses(params)
-    end
+    OpenAI.responses(params)
   end
 
   defp request(fields, false = _responses_api_enabled?) do
@@ -59,13 +57,10 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGpt do
     end
   end
 
-  @spec responses_api_enabled?(map()) :: boolean()
-  defp responses_api_enabled?(ctx) do
-    organization_id = ctx[:organization_id] || Repo.get_organization_id()
-
-    Flags.get_flag_enabled(
-      :open_ai_responses_api_enabled,
-      Partners.organization(organization_id)
-    )
+  # The job's tenant, not the body's organization_id: looking an organization up switches the
+  # process tenant, which would break the webhook log update after the call.
+  @spec responses_api_enabled?() :: boolean()
+  defp responses_api_enabled? do
+    Flags.get_flag_enabled(:open_ai_responses_api_enabled, %{id: Repo.get_organization_id()})
   end
 end

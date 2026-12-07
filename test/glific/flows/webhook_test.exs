@@ -1,5 +1,5 @@
 defmodule Glific.Flows.WebhookTest do
-  use Glific.DataCase, async: true
+  use Glific.DataCase, async: false
   use Oban.Pro.Testing, repo: Glific.Repo
 
   alias Glific.Flows.{

@@ -47,9 +47,11 @@ defmodule Glific.OpenAI do
   """
   @spec responses(map()) :: {:ok, String.t()} | {:error, String.t()}
   def responses(params) do
-    params
-    |> build_request()
-    |> post_response(Glific.get_open_ai_key())
+    with {:ok, params} <- parse_response_format(params) do
+      params
+      |> build_request()
+      |> post_response(Glific.get_open_ai_key())
+    end
   end
 
   # Reasoning models reject temperature and other sampling params, so none are sent even if the
@@ -73,9 +75,10 @@ defmodule Glific.OpenAI do
     Regex.match?(~r/^(gpt-[5-9]|o\d)/, model) and not String.contains?(model, "-chat")
   end
 
+  # Pro models reject a low effort (gpt-5-pro takes only high), so they keep their default.
   @spec put_reasoning(map(), String.t()) :: map()
   defp put_reasoning(request, model) do
-    if reasoning_model?(model),
+    if reasoning_model?(model) and not String.contains?(model, "-pro"),
       do: Map.put(request, "reasoning", %{"effort" => @reasoning_effort}),
       else: request
   end

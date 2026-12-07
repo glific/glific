@@ -133,6 +133,29 @@ defmodule Glific.OpenAITest do
       refute Map.has_key?(body, "reasoning")
     end
 
+    test "omits reasoning for pro models, which reject a low effort" do
+      for model <- ["gpt-5-pro", "gpt-5.2-pro"] do
+        body = request_body(%{"input" => @text_input, "model" => model})
+        refute Map.has_key?(body, "reasoning"), model
+      end
+
+      body = request_body(%{"input" => @text_input, "model" => "gpt-5.2"})
+      assert body["reasoning"] == %{"effort" => "low"}
+    end
+
+    test "returns an error for an invalid response_format without calling OpenAI" do
+      Tesla.Mock.mock(fn _env -> flunk("OpenAI should not be called") end)
+
+      assert {:error, "json_schema should be an object"} =
+               OpenAI.responses(%{
+                 "input" => @text_input,
+                 "response_format" => %{"type" => "json_schema", "json_schema" => nil}
+               })
+
+      assert {:error, "response_format type should be" <> _} =
+               OpenAI.responses(%{"input" => @text_input, "response_format" => %{"type" => "x"}})
+    end
+
     test "sends instructions when given" do
       body = request_body(%{"input" => @text_input, "instructions" => "Be terse."})
       assert body["instructions"] == "Be terse."

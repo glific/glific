@@ -314,6 +314,28 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
     end
   end
 
+  describe "parse_via_chat_gpt flag lookup" do
+    test "reads the flag for the job's organization, not the body's, and keeps the tenant" do
+      Tesla.Mock.mock(fn %{url: "https://api.openai.com/v1/responses"} ->
+        %Tesla.Env{
+          status: 200,
+          body: %{
+            "output" => [
+              %{"type" => "message", "content" => [%{"type" => "output_text", "text" => "ok"}]}
+            ]
+          }
+        }
+      end)
+
+      fields = %{"question_text" => "hello", "organization_id" => "999999"}
+
+      assert {:ok, %{success: true, parsed_msg: "ok"}} =
+               Dispatcher.dispatch("parse_via_chat_gpt", fields)
+
+      assert Repo.get_organization_id() == 1
+    end
+  end
+
   describe "parse_via_chat_gpt without open_ai_responses_api_enabled" do
     setup do
       FunWithFlags.disable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
