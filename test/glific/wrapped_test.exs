@@ -1,0 +1,262 @@
+defmodule Glific.WrappedTest do
+  use Glific.DataCase
+  import Mock
+
+  alias Glific.{Caches, Fixtures, Partners, Stats, Wrapped}
+
+  @year 2025
+
+  setup do
+    Caches.remove(1, [{:wrapped, @year}])
+    :ok
+  end
+
+  defp create_stat(attrs) do
+    {:ok, stat} =
+      %{organization_id: 1, hour: 0}
+      |> Map.merge(attrs)
+      |> Stats.create_stat()
+
+    stat
+  end
+
+  defp seed_year_stats do
+    create_stat(%{
+      period: "day",
+      date: ~D[2025-03-02],
+      messages: 100,
+      inbound: 40,
+      outbound: 60,
+      hsm: 10,
+      contacts: 5,
+      flows_started: 20,
+      flows_completed: 15
+    })
+
+    create_stat(%{
+      period: "day",
+      date: ~D[2025-07-14],
+      messages: 90,
+      inbound: 30,
+      outbound: 60,
+      hsm: 10,
+      contacts: 3,
+      flows_started: 10,
+      flows_completed: 10
+    })
+
+    create_stat(%{
+      period: "day",
+      date: ~D[2025-07-20],
+      messages: 80,
+      inbound: 40,
+      outbound: 40,
+      hsm: 10,
+      contacts: 2,
+      flows_started: 10,
+      flows_completed: 10
+    })
+
+    create_stat(%{period: "day", date: ~D[2024-12-31], messages: 9999})
+    create_stat(%{period: "month", date: ~D[2025-01-01], messages: 5000})
+    create_stat(%{period: "hour", date: ~D[2025-07-14], hour: 10, messages: 70})
+    create_stat(%{period: "hour", date: ~D[2025-07-15], hour: 10, messages: 20})
+    create_stat(%{period: "hour", date: ~D[2025-07-14], hour: 3, messages: 50})
+  end
+
+  defp local_hour(utc_hour) do
+    now = Timex.now(Partners.organization_timezone(1))
+    offset_minutes = div(now.utc_offset + now.std_offset, 60)
+    rem(utc_hour * 60 + offset_minutes + 24 * 60, 24 * 60) |> div(60)
+  end
+
+  defp enable_bigquery do
+    service_account =
+      ~s({"project_id": "WRAPPEDPROJECT", "private_key": "KEY", "client_email": "bq@example.com"})
+
+    {:ok, _credential} =
+      Partners.create_credential(%{
+        secrets: %{"service_account" => service_account},
+        is_active: true,
+        shortcode: "bigquery",
+        organization_id: 1
+      })
+  end
+
+  defp query_response(columns, rows) do
+    %Tesla.Env{
+      status: 200,
+      body:
+        Jason.encode!(%{
+          "jobComplete" => true,
+          "totalRows" => to_string(length(rows)),
+          "schema" => %{"fields" => Enum.map(columns, &%{"name" => &1, "type" => "STRING"})},
+          "rows" => Enum.map(rows, fn row -> %{"f" => Enum.map(row, &%{"v" => &1})} end)
+        })
+    }
+  end
+
+  defp mock_bigquery(template_uuid) do
+    Tesla.Mock.mock(fn
+      %{method: :post, url: url, body: body} = env ->
+        if String.ends_with?(url, "/queries"),
+          do: bigquery_rows(Jason.decode!(body)["query"], template_uuid),
+          else: %{env | status: 200, body: "{}"}
+
+      env ->
+        %{env | status: 200, body: "{}"}
+    end)
+  end
+
+  defp bigquery_rows(query, template_uuid) do
+    cond do
+      query =~ "AS reached" ->
+        query_response(["reached", "responded"], [["900", "600"]])
+
+      query =~ "flow_name" ->
+        query_response(["flow_id", "name", "contacts", "messages"], [
+          ["12", "Registration", "420", "3810"],
+          ["7", "Quiz", "100", "900"]
+        ])
+
+      query =~ "template_uuid" ->
+        query_response(["template_uuid", "sends"], [
+          [template_uuid, "98"],
+          ["not-a-uuid", "3"]
+        ])
+
+      query =~ "contact_phone" ->
+        query_response(["contact_phone", "name", "messages"], [["919876543210", "Asha", "41"]])
+
+      query =~ "user_name" ->
+        query_response(["name", "messages"], [["Ravi", "230"]])
+
+      query =~ "EXTRACT(HOUR" ->
+        query_response(["hour", "messages"], [["19", "500"]])
+    end
+  end
+
+  defp with_goth_token(fun) do
+    with_mock Goth.Token, [:passthrough],
+      fetch: fn _source ->
+        {:ok, %{token: "0xFAKETOKEN_Q=", expires: System.system_time(:second) + 120}}
+      end do
+      fun.()
+    end
+  end
+
+  test "build/2 totals the year's stats and leaves rankings empty without BigQuery" do
+    seed_year_stats()
+
+    wrapped = Wrapped.build(1, @year)
+
+    assert wrapped.source == :stats
+    assert wrapped.complete
+    assert wrapped.messages == 270
+    assert wrapped.inbound == 110
+    assert wrapped.outbound == 160
+    assert wrapped.hsm == 30
+    assert wrapped.new_contacts == 10
+    assert wrapped.flows_started == 40
+    assert wrapped.flows_completed == 35
+    assert wrapped.busiest_month == ~D[2025-07-01]
+    assert wrapped.busiest_month_messages == 170
+    assert wrapped.busiest_day == ~D[2025-03-02]
+    assert wrapped.busiest_day_messages == 100
+    assert wrapped.busiest_hour == local_hour(10)
+    assert wrapped.top_flows == nil
+    assert wrapped.top_contact == nil
+  end
+
+  test "build/2 returns empty totals for a year with no stats" do
+    wrapped = Wrapped.build(1, 2021)
+
+    assert wrapped.messages == 0
+    assert wrapped.busiest_month == nil
+    assert wrapped.busiest_day == nil
+    assert wrapped.busiest_hour == nil
+    assert wrapped.messages_percentile == nil
+  end
+
+  test "build/2 ranks the organization's messages against other organizations" do
+    seed_year_stats()
+    quieter = Fixtures.organization_fixture(%{name: "Quieter", shortcode: "quieter"})
+    busier = Fixtures.organization_fixture(%{name: "Busier", shortcode: "busier"})
+
+    create_stat(%{
+      organization_id: quieter.id,
+      period: "day",
+      date: ~D[2025-05-01],
+      messages: 50
+    })
+
+    create_stat(%{
+      organization_id: busier.id,
+      period: "day",
+      date: ~D[2025-05-01],
+      messages: 900
+    })
+
+    assert Wrapped.build(1, @year).messages_percentile == 33
+  end
+
+  test "build/2 fills the rankings from BigQuery" do
+    seed_year_stats()
+    template = Fixtures.session_template_fixture(%{label: "Weekly reminder"})
+
+    wrapped =
+      with_goth_token(fn ->
+        mock_bigquery(template.uuid)
+        enable_bigquery()
+        Wrapped.build(1, @year)
+      end)
+
+    assert wrapped.source == :bigquery
+    assert wrapped.complete
+    assert wrapped.contacts_reached == 900
+    assert wrapped.contacts_responded == 600
+
+    assert [%{id: "12", name: "Registration", contacts: 420, messages: 3810}, %{id: "7"}] =
+             wrapped.top_flows
+
+    assert [%{label: "Weekly reminder", sends: 98}, %{label: nil, sends: 3}] =
+             wrapped.top_templates
+
+    assert wrapped.top_contact == %{name: "Asha", phone: "9198765*****", messages: 41}
+    assert wrapped.top_staff == %{name: "Ravi", messages: 230}
+    assert wrapped.busiest_hour == 19
+  end
+
+  test "build/2 marks the result incomplete when BigQuery fails" do
+    seed_year_stats()
+
+    wrapped =
+      with_goth_token(fn ->
+        Tesla.Mock.mock(fn %{url: url} = env ->
+          if String.ends_with?(url, "/queries"),
+            do: %{env | status: 500, body: "{}"},
+            else: %{env | status: 200, body: "{}"}
+        end)
+
+        enable_bigquery()
+        Wrapped.build(1, @year)
+      end)
+
+    assert wrapped.source == :bigquery_error
+    refute wrapped.complete
+    assert wrapped.messages == 270
+    assert wrapped.top_flows == nil
+    assert wrapped.busiest_hour == local_hour(10)
+  end
+
+  test "get/2 caches the result per organization and year" do
+    seed_year_stats()
+
+    assert Wrapped.get(1, @year).messages == 270
+
+    create_stat(%{period: "day", date: ~D[2025-09-01], messages: 1000})
+
+    assert Wrapped.get(1, @year).messages == 270
+    assert Wrapped.build(1, @year).messages == 1270
+  end
+end

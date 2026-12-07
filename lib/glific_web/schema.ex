@@ -70,6 +70,7 @@ defmodule GlificWeb.Schema do
   import_types(__MODULE__.WhatsappFormResponseTypes)
   import_types(__MODULE__.WhatsappFormsRevisionTypes)
   import_types(__MODULE__.AskGlificTypes)
+  import_types(__MODULE__.WrappedTypes)
 
   query do
     import_fields(:profile_queries)
@@ -154,6 +155,8 @@ defmodule GlificWeb.Schema do
     import_fields(:ask_glific_queries)
 
     import_fields(:prompt_generator_queries)
+
+    import_fields(:wrapped_queries)
   end
 
   mutation do
