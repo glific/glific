@@ -52,6 +52,34 @@ defmodule Glific.OpenAITest do
     end
   end
 
+  describe "reasoning_model?/1" do
+    test "true for gpt-5+ and o-series models" do
+      for model <- [
+            "gpt-5",
+            "gpt-5.1",
+            "gpt-5-mini",
+            "gpt-6-luna",
+            "gpt-6.2-sol",
+            "o3",
+            "o4-mini"
+          ] do
+        assert OpenAI.reasoning_model?(model), model
+      end
+    end
+
+    test "false for chat variants, older models and fine-tunes" do
+      for model <- [
+            "gpt-5-chat-latest",
+            "gpt-4o-2024-05-13",
+            "gpt-4-turbo",
+            "gpt-3.5-turbo",
+            "ft:gpt-4o-mini-2024-07-18:org::abc123"
+          ] do
+        refute OpenAI.reasoning_model?(model), model
+      end
+    end
+  end
+
   describe "parse_response_format/1" do
     test "accepts json_schema with an object, json_object and none" do
       json_schema = %{"type" => "json_schema", "json_schema" => %{"name" => "answer"}}
@@ -96,6 +124,13 @@ defmodule Glific.OpenAITest do
       refute Map.has_key?(body, "temperature")
       refute Map.has_key?(body, "instructions")
       refute Map.has_key?(body, "text")
+    end
+
+    test "omits reasoning for models that don't support it" do
+      fine_tuned_model = "ft:gpt-4o-mini-2024-07-18:org::abc123"
+      body = request_body(%{"input" => @text_input, "model" => fine_tuned_model})
+      assert body["model"] == fine_tuned_model
+      refute Map.has_key?(body, "reasoning")
     end
 
     test "sends instructions when given" do

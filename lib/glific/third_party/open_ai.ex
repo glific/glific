@@ -56,13 +56,28 @@ defmodule Glific.OpenAI do
   # flow sets them.
   @spec build_request(map()) :: map()
   defp build_request(params) do
-    %{
-      "model" => resolve_model(params["model"]),
-      "input" => [%{"role" => "user", "content" => params["input"]}],
-      "reasoning" => %{"effort" => @reasoning_effort}
-    }
+    model = resolve_model(params["model"])
+
+    %{"model" => model, "input" => [%{"role" => "user", "content" => params["input"]}]}
+    |> put_reasoning(model)
     |> put_instructions(params["instructions"])
     |> put_text_format(params["response_format"])
+  end
+
+  @doc """
+  Whether a model accepts `reasoning.effort`: the gpt-5+ and o-series families, except their
+  `-chat` variants. Other models (e.g. gpt-4o snapshots, fine-tunes) reject the parameter.
+  """
+  @spec reasoning_model?(String.t()) :: boolean()
+  def reasoning_model?(model) do
+    Regex.match?(~r/^(gpt-[5-9]|o\d)/, model) and not String.contains?(model, "-chat")
+  end
+
+  @spec put_reasoning(map(), String.t()) :: map()
+  defp put_reasoning(request, model) do
+    if reasoning_model?(model),
+      do: Map.put(request, "reasoning", %{"effort" => @reasoning_effort}),
+      else: request
   end
 
   @spec put_instructions(map(), String.t() | nil) :: map()
