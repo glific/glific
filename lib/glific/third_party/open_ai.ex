@@ -75,10 +75,17 @@ defmodule Glific.OpenAI do
     Regex.match?(~r/^(gpt-[5-9]|o\d)/, model) and not String.contains?(model, "-chat")
   end
 
-  # Pro models reject a low effort (gpt-5-pro takes only high), so they keep their default.
+  @doc """
+  Whether a request to this model gets `reasoning.effort: "low"`: reasoning models except the
+  `-pro` ones, which reject a low effort (gpt-5-pro takes only high) and keep their default.
+  """
+  @spec low_reasoning_effort?(String.t()) :: boolean()
+  def low_reasoning_effort?(model),
+    do: reasoning_model?(model) and not String.contains?(model, "-pro")
+
   @spec put_reasoning(map(), String.t()) :: map()
   defp put_reasoning(request, model) do
-    if reasoning_model?(model) and not String.contains?(model, "-pro"),
+    if low_reasoning_effort?(model),
       do: Map.put(request, "reasoning", %{"effort" => @reasoning_effort}),
       else: request
   end

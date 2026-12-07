@@ -304,7 +304,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
       assert body["instructions"] == "Be terse."
 
       assert body["reasoning"] ==
-               if(OpenAI.reasoning_model?(body["model"]), do: %{"effort" => "low"})
+               if(OpenAI.low_reasoning_effort?(body["model"]), do: %{"effort" => "low"})
 
       assert body["input"] == [
                %{"role" => "user", "content" => [%{"type" => "input_text", "text" => "hello"}]}

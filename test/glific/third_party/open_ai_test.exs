@@ -80,6 +80,16 @@ defmodule Glific.OpenAITest do
     end
   end
 
+  describe "low_reasoning_effort?/1" do
+    test "true for reasoning models except pro ones" do
+      assert OpenAI.low_reasoning_effort?("gpt-6-luna")
+      assert OpenAI.low_reasoning_effort?("gpt-5.2")
+      refute OpenAI.low_reasoning_effort?("gpt-5-pro")
+      refute OpenAI.low_reasoning_effort?("gpt-5.2-pro")
+      refute OpenAI.low_reasoning_effort?("gpt-4o-2024-05-13")
+    end
+  end
+
   describe "parse_response_format/1" do
     test "accepts json_schema with an object, json_object and none" do
       json_schema = %{"type" => "json_schema", "json_schema" => %{"name" => "answer"}}
