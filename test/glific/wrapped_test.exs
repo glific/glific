@@ -114,7 +114,7 @@ defmodule Glific.WrappedTest do
         query_response(["reached", "responded"], [["900", "600"]])
 
       query =~ "flow_name" ->
-        query_response(["flow_id", "name", "contacts", "messages"], [
+        query_response(["flow_uuid", "name", "contacts", "messages"], [
           ["12", "Registration", "420", "3810"],
           ["7", "Quiz", "100", "900"]
         ])
@@ -129,7 +129,7 @@ defmodule Glific.WrappedTest do
         query_response(["contact_phone", "name", "messages"], [["919876543210", "Asha", "41"]])
 
       query =~ "user_name" ->
-        query_response(["name", "messages"], [["Ravi", "230"]])
+        query_response(["user_phone", "name", "messages"], [["919800000000", "Ravi", "230"]])
 
       query =~ "EXTRACT(HOUR" ->
         query_response(["hour", "messages"], [["19", "500"]])
@@ -247,6 +247,22 @@ defmodule Glific.WrappedTest do
     assert wrapped.messages == 270
     assert wrapped.top_flows == nil
     assert wrapped.busiest_hour == local_hour(10)
+  end
+
+  test "build/2 marks the result incomplete when the BigQuery token can't be fetched" do
+    seed_year_stats()
+
+    Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
+    with_goth_token(&enable_bigquery/0)
+
+    wrapped =
+      with_mock Partners, [:passthrough],
+        get_goth_token: fn _organization_id, _shortcode -> nil end do
+        Wrapped.build(1, @year)
+      end
+
+    assert wrapped.source == :bigquery_error
+    refute wrapped.complete
   end
 
   test "get/2 caches the result per organization and year" do

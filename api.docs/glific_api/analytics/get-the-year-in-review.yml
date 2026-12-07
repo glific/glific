@@ -58,7 +58,7 @@ graphql:
 docs: |
   Returns the organization's year in review: message and contact totals, its busiest month,
   day and hour, and its top flows, templates, contact and staff member. The result is cached
-  for a week, or for an hour when BigQuery fails.
+  for a week, or for an hour when there are no messages yet or BigQuery fails.
 
   Totals and busiest periods come from Glific's stats rollups. The rankings
   (`contactsReached`, `contactsResponded`, `topFlows`, `topTemplates`, `topContact`,

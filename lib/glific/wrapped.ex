@@ -176,8 +176,12 @@ defmodule Glific.Wrapped do
       {:ok, %{conn: _, project_id: _, dataset_id: _} = credentials} ->
         bigquery_rankings(credentials, organization_id, year)
 
-      _not_active_or_invalid ->
+      {:ok, _not_active} ->
         {:stats, @empty_rankings}
+
+      # Credentials that fail now may recover, so keep the result short-lived.
+      {:error, _reason} ->
+        {:bigquery_error, @empty_rankings}
     end
   end
 
@@ -224,10 +228,10 @@ defmodule Glific.Wrapped do
   @spec top_flows_sql(String.t(), String.t()) :: String.t()
   defp top_flows_sql(table, in_year) do
     """
-    SELECT flow_id, ANY_VALUE(flow_name) AS name,
+    SELECT flow_uuid, ANY_VALUE(flow_name) AS name,
       COUNT(DISTINCT contact_phone) AS contacts, COUNT(DISTINCT id) AS messages
-    FROM #{table} WHERE #{in_year} AND flow_id IS NOT NULL
-    GROUP BY flow_id ORDER BY contacts DESC, messages DESC LIMIT #{@top_limit}
+    FROM #{table} WHERE #{in_year} AND flow_uuid IS NOT NULL
+    GROUP BY flow_uuid ORDER BY contacts DESC, messages DESC LIMIT #{@top_limit}
     """
   end
 
@@ -250,13 +254,14 @@ defmodule Glific.Wrapped do
   end
 
   # Flow and broadcast messages also carry a user, so only manual sends count as staff work.
+  # Staff names aren't unique, so group by phone and show the name.
   @spec top_staff_sql(String.t(), String.t()) :: String.t()
   defp top_staff_sql(table, in_year) do
     """
-    SELECT user_name AS name, COUNT(DISTINCT id) AS messages
-    FROM #{table} WHERE #{in_year} AND flow = 'outbound' AND user_name IS NOT NULL
-      AND flow_id IS NULL AND message_broadcast_id IS NULL
-    GROUP BY user_name ORDER BY messages DESC LIMIT 1
+    SELECT user_phone, ANY_VALUE(user_name) AS name, COUNT(DISTINCT id) AS messages
+    FROM #{table} WHERE #{in_year} AND flow = 'outbound' AND user_phone IS NOT NULL
+      AND flow_uuid IS NULL AND message_broadcast_id IS NULL
+    GROUP BY user_phone ORDER BY messages DESC LIMIT 1
     """
   end
 
@@ -298,7 +303,7 @@ defmodule Glific.Wrapped do
   @spec flow_row(map()) :: map()
   defp flow_row(row) do
     %{
-      id: row["flow_id"],
+      id: row["flow_uuid"],
       name: row["name"],
       contacts: to_int(row["contacts"]),
       messages: to_int(row["messages"])
