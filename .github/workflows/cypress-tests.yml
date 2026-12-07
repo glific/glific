@@ -117,8 +117,8 @@ jobs:
           echo install mix dependencies if not Cached
           mix local.rebar --force
           mix local.hex --force
-          mix hex.repo add oban https://getoban.pro/repo --fetch-public-key ${{ secrets.OBAN_PUBLIC_KEY }} --auth-key ${{ secrets.OBAN_PRO_KEY }}
-          mix deps.get
+          mix hex.repo add oban https://oban.pro/repo --fetch-public-key ${{ secrets.OBAN_PUBLIC_KEY }} --auth-key ${{ secrets.OBAN_PRO_KEY }}
+          mix deps.
           echo done. start installing inotify-tools
           sudo apt-get install -y inotify-tools
           echo start mix setup
