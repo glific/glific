@@ -722,6 +722,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     org_id = Keyword.get(opts, :org_id)
 
     case get_app_token(org_id) do
+      # Gupshup rejects a universal token (401) when it is also sent in the `token` header.
+      {:ok, %{app_token: "Bearer " <> _universal_token = app_token}} ->
+        [{"Authorization", app_token}]
+
       {:ok, %{app_token: app_token}} ->
         [{"token", app_token}, {"Authorization", app_token}]
 

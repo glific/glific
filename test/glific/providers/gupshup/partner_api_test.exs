@@ -173,6 +173,14 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
                PartnerAPI.get_app_token(organization_id)
     end
 
+    test "sends the stored app token in both the token and Authorization headers",
+         %{organization_id: organization_id} do
+      Caches.set(organization_id, "partner_app_token", "cached-app-token")
+
+      assert [{"token", "cached-app-token"}, {"Authorization", "cached-app-token"}] =
+               PartnerAPI.headers(:app_token, org_id: organization_id)
+    end
+
     test "reads the token from the Gupshup credential and caches it",
          %{organization_id: organization_id} do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
@@ -260,6 +268,14 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
       assert {:ok, %{app_token: "Bearer cached-ut"}} =
                PartnerAPI.get_app_token(organization_id)
+    end
+
+    test "sends the universal token only in the Authorization header",
+         %{organization_id: organization_id} do
+      Caches.set(0, "universal_token", "cached-ut")
+
+      assert [{"Authorization", "Bearer cached-ut"}] =
+               PartnerAPI.headers(:app_token, org_id: organization_id)
     end
 
     test "mints a new universal token when the stored one cannot be decrypted",
