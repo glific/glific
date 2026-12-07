@@ -8,8 +8,6 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGpt do
   alias Glific.Flows.Webhooks.ErrorType
   alias Glific.OpenAI
 
-  @default_model "gpt-6-luna"
-
   @impl true
   @spec call(map(), Glific.Flows.Webhooks.Behaviour.ctx()) ::
           {:ok, map()} | {:error, ErrorType.t(), String.t()}
@@ -37,7 +35,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGpt do
        %{
          "input" => [%{"type" => "input_text", "text" => fields["question_text"]}],
          "instructions" => fields["prompt"],
-         "model" => Map.get(fields, "model", @default_model),
+         "model" => fields["model"],
          "response_format" => fields["response_format"]
        }}
     end

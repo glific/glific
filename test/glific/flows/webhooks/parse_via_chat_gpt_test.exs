@@ -12,6 +12,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
     Flows.Webhook,
     Flows.WebhookLog,
     Flows.Webhooks.Dispatcher,
+    OpenAI,
     Repo,
     Seeds.SeedsDev
   }
@@ -275,7 +276,7 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
                Dispatcher.dispatch("parse_via_chat_gpt", fields)
     end
 
-    test "sends the question to the Responses API on gpt-6-luna, ignoring temperature" do
+    test "sends the question to the Responses API on the configured model, ignoring temperature" do
       test_pid = self()
 
       Tesla.Mock.mock(fn %{url: "https://api.openai.com/v1/responses", body: body} ->
@@ -297,7 +298,8 @@ defmodule Glific.Flows.Webhooks.ParseViaChatGptTest do
                Dispatcher.dispatch("parse_via_chat_gpt", fields)
 
       assert_received {:request_body, body}
-      assert body["model"] == "gpt-6-luna"
+      configured_model = Application.fetch_env!(:glific, OpenAI)[:gpt_model]
+      assert body["model"] == OpenAI.resolve_model(configured_model)
       assert body["instructions"] == "Be terse."
       assert body["reasoning"] == %{"effort" => "low"}
 
