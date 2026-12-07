@@ -62,7 +62,9 @@ docs: |
 
   Totals and busiest periods come from Glific's stats rollups. The rankings
   (`contactsReached`, `contactsResponded`, `topFlows`, `topTemplates`, `topContact`,
-  `topStaff`) need the organization's BigQuery export and are `null` without it.
+  `topStaff`) need the organization's BigQuery export and are `null` without it. BigQuery is
+  billed to the organization, so the rankings are queried once per year and stored; later calls
+  reuse them, which means they reflect the data up to that first call.
 
   **Role:** staff
 
@@ -73,8 +75,9 @@ docs: |
   | `year`   | `Int` | No       | From 2020 to the current year. Defaults to the current year.   |
 
   `source` is `bigquery` when the rankings came from BigQuery, `stats` when the organization
-  has no BigQuery export, and `bigquery_error` when the BigQuery queries failed (then
-  `complete` is `false`). `busiestHour` is 0–23 in the organization's timezone.
+  has no BigQuery export, `bigquery_pending` while another request is still running the
+  BigQuery queries, and `bigquery_error` when they failed (`complete` is `false` for the last
+  two). `busiestHour` is 0–23 in the organization's timezone.
   `messagesPercentile` is the share of organizations that sent fewer messages that year.
   `topContact.phone` is masked.
 

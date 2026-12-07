@@ -6,7 +6,9 @@ defmodule Glific.Wrapped do
   Totals and busiest periods come from the `stats` rollups, which every org keeps for the whole
   year. Messages are purged from Postgres after two months, so the rankings that need raw
   messages come from the org's BigQuery export and stay `nil` for orgs without BigQuery.
-  Nothing is stored: the result is cached per org and year, briefly when it is partial or empty.
+
+  BigQuery queries are billed to the org, so the rankings are queried once per org and year and
+  kept in `organization_data`. The full result is also cached, briefly when partial or empty.
   """
 
   import Ecto.Query
@@ -15,6 +17,7 @@ defmodule Glific.Wrapped do
     BigQuery,
     Caches,
     Partners,
+    Partners.OrganizationData,
     Repo,
     RepoReplica,
     SafeLog,
@@ -27,6 +30,7 @@ defmodule Glific.Wrapped do
   @complete_ttl :timer.hours(24 * 7)
   @partial_ttl :timer.hours(1)
   @top_limit 5
+  @stale_claim_seconds 15 * 60
 
   @empty_rankings %{
     contacts_reached: nil,
@@ -61,9 +65,9 @@ defmodule Glific.Wrapped do
   @spec build(non_neg_integer, non_neg_integer) :: map()
   def build(organization_id, year) do
     stats = stats_summary(organization_id, year)
-    {source, rankings} = rankings(organization_id, year)
+    {source, rankings} = rankings(organization_id, year, stats.messages)
 
-    %{year: year, source: source, complete: source != :bigquery_error}
+    %{year: year, source: source, complete: source in [:stats, :bigquery]}
     |> Map.merge(stats)
     |> Map.merge(rankings, fn
       :busiest_hour, stats_hour, nil -> stats_hour
@@ -170,11 +174,21 @@ defmodule Glific.Wrapped do
     end
   end
 
-  @spec rankings(non_neg_integer, non_neg_integer) :: {atom(), map()}
-  defp rankings(organization_id, year) do
+  @spec rankings(non_neg_integer, non_neg_integer, non_neg_integer) :: {atom(), map()}
+  defp rankings(organization_id, year, messages) do
+    case stored_rankings(organization_id, year) do
+      {:done, rankings} -> {:bigquery, rankings}
+      :running -> {:bigquery_pending, @empty_rankings}
+      :none when messages == 0 -> {:stats, @empty_rankings}
+      :none -> fetch_rankings(organization_id, year)
+    end
+  end
+
+  @spec fetch_rankings(non_neg_integer, non_neg_integer) :: {atom(), map()}
+  defp fetch_rankings(organization_id, year) do
     case BigQuery.fetch_bigquery_credentials(organization_id) do
       {:ok, %{conn: _, project_id: _, dataset_id: _} = credentials} ->
-        bigquery_rankings(credentials, organization_id, year)
+        claim_and_query(credentials, organization_id, year)
 
       {:ok, _not_active} ->
         {:stats, @empty_rankings}
@@ -185,10 +199,98 @@ defmodule Glific.Wrapped do
     end
   end
 
+  @spec rankings_key(non_neg_integer) :: String.t()
+  defp rankings_key(year), do: "wrapped_rankings_#{year}"
+
+  @spec stored_rankings(non_neg_integer, non_neg_integer) :: {:done, map()} | :running | :none
+  defp stored_rankings(organization_id, year) do
+    OrganizationData
+    |> where([d], d.key == ^rankings_key(year))
+    |> order_by([d], asc: d.id)
+    |> limit(1)
+    |> Repo.one(organization_id: organization_id)
+    |> case do
+      %{json: %{"status" => "done", "rankings" => rankings}} ->
+        {:done, decode_rankings(rankings)}
+
+      %{json: %{"status" => "running"}} = claim ->
+        if DateTime.diff(DateTime.utc_now(), claim.updated_at) > @stale_claim_seconds do
+          Repo.delete(claim)
+          :none
+        else
+          :running
+        end
+
+      _missing ->
+        :none
+    end
+  end
+
+  # organization_data has no unique index on key, so concurrent requests (even on other nodes)
+  # each insert a claim and only the oldest one runs the queries.
+  @spec claim_and_query(map(), non_neg_integer, non_neg_integer) :: {atom(), map()}
+  defp claim_and_query(credentials, organization_id, year) do
+    {:ok, claim} =
+      Partners.create_organization_data(%{
+        key: rankings_key(year),
+        organization_id: organization_id,
+        description: "Glific Wrapped rankings from BigQuery",
+        json: %{"status" => "running"}
+      })
+
+    first_claim_id =
+      OrganizationData
+      |> where([d], d.key == ^rankings_key(year))
+      |> select([d], min(d.id))
+      |> Repo.one(organization_id: organization_id)
+
+    if first_claim_id == claim.id do
+      store_rankings(claim, bigquery_rankings(credentials, organization_id, year))
+    else
+      Repo.delete(claim)
+      {:bigquery_pending, @empty_rankings}
+    end
+  end
+
+  @spec store_rankings(OrganizationData.t(), {atom(), map()}) :: {atom(), map()}
+  defp store_rankings(claim, {:bigquery, rankings} = result) do
+    {:ok, _stored} =
+      claim
+      |> OrganizationData.changeset(%{json: %{"status" => "done", "rankings" => rankings}})
+      |> Repo.update()
+
+    result
+  end
+
+  defp store_rankings(claim, result) do
+    Repo.delete(claim)
+    result
+  end
+
+  @spec decode_rankings(map()) :: map()
+  defp decode_rankings(rankings) do
+    %{
+      contacts_reached: rankings["contacts_reached"],
+      contacts_responded: rankings["contacts_responded"],
+      top_flows:
+        Enum.map(rankings["top_flows"] || [], &atomize(&1, ~w(id name contacts messages))),
+      top_templates: Enum.map(rankings["top_templates"] || [], &atomize(&1, ~w(label sends))),
+      top_contact: atomize(rankings["top_contact"], ~w(name phone messages)),
+      top_staff: atomize(rankings["top_staff"], ~w(name messages)),
+      busiest_hour: rankings["busiest_hour"]
+    }
+  end
+
+  @spec atomize(map() | nil, [String.t()]) :: map() | nil
+  defp atomize(nil, _fields), do: nil
+  defp atomize(row, fields), do: Map.new(fields, &{String.to_existing_atom(&1), row[&1]})
+
   @spec bigquery_rankings(map(), non_neg_integer, non_neg_integer) :: {atom(), map()}
   defp bigquery_rankings(credentials, organization_id, year) do
     table = "`#{credentials.project_id}.#{credentials.dataset_id}.messages`"
-    in_year = "EXTRACT(YEAR FROM inserted_at) = #{year}"
+    # A range on the partition column lets BigQuery scan only this year's partitions.
+    in_year =
+      "inserted_at >= DATETIME '#{year}-01-01' AND inserted_at < DATETIME '#{year + 1}-01-01'"
 
     with {:ok, [reach]} <- query(credentials, reach_sql(table, in_year)),
          {:ok, flows} <- query(credentials, top_flows_sql(table, in_year)),
