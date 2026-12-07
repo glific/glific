@@ -35,6 +35,23 @@ defmodule Glific.Assistants.AssistantConfigVersionTest do
       assert get_change(changeset, :settings) == %{"temperature" => 0.7}
     end
 
+    test "changeset casts deprecated_at and deprecation_reason", %{valid_attrs: valid_attrs} do
+      deprecated_at = DateTime.utc_now()
+
+      changeset =
+        AssistantConfigVersion.changeset(
+          %AssistantConfigVersion{},
+          Map.merge(valid_attrs, %{
+            deprecated_at: deprecated_at,
+            deprecation_reason: "gpt-4o shutdown"
+          })
+        )
+
+      assert changeset.valid?
+      assert get_change(changeset, :deprecated_at) == deprecated_at
+      assert get_change(changeset, :deprecation_reason) == "gpt-4o shutdown"
+    end
+
     test "changeset without assistant_id returns error", %{valid_attrs: valid_attrs} do
       attrs = Map.delete(valid_attrs, :assistant_id)
       changeset = AssistantConfigVersion.changeset(%AssistantConfigVersion{}, attrs)
