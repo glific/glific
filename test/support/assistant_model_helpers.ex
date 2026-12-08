@@ -13,7 +13,8 @@ defmodule Glific.AssistantModelHelpers do
   Each posted Kaapi body reaches the calling process as `{:kaapi_body, map}` and each sheet
   append as `{:sheet_append, values}`. Options: `:post_status` (Kaapi version call status),
   `:failing_uuids` (Kaapi config ids whose version call fails), `:sheet_values` (what the sheet
-  holds, header row first; empty when omitted) and `:sheet_write_status`.
+  holds, header row first; empty when omitted), `:sheets` (the spreadsheet's tab properties) and
+  `:sheet_write_status`. Each sheet read or append reaches the caller as `{:sheet_range, range}`.
   """
   @spec mock_apis(keyword()) :: :ok
   def mock_apis(opts \\ []) do
@@ -46,7 +47,9 @@ defmodule Glific.AssistantModelHelpers do
     end
   end
 
-  defp sheets_response(%{method: :post, body: body}, opts, test_pid) do
+  defp sheets_response(%{method: :post, url: url, body: body}, opts, test_pid) do
+    send(test_pid, {:sheet_range, sheet_range(url)})
+
     case Keyword.get(opts, :sheet_write_status, 200) do
       200 ->
         send(test_pid, {:sheet_append, Jason.decode!(body)["values"]})
@@ -57,8 +60,10 @@ defmodule Glific.AssistantModelHelpers do
     end
   end
 
-  defp sheets_response(%{method: :get, url: url}, opts, _test_pid) do
+  defp sheets_response(%{method: :get, url: url}, opts, test_pid) do
     values = Keyword.get(opts, :sheet_values)
+    default_tabs = [%{sheetId: 0, title: "Sheet1", index: 0}]
+    if String.contains?(url, "/values/"), do: send(test_pid, {:sheet_range, sheet_range(url)})
 
     body =
       cond do
@@ -69,10 +74,18 @@ defmodule Glific.AssistantModelHelpers do
           %{values: values && [hd(values)]}
 
         true ->
-          %{sheets: [%{properties: %{sheetId: 0, title: "Sheet1", index: 0}}]}
+          %{sheets: Enum.map(Keyword.get(opts, :sheets, default_tabs), &%{properties: &1})}
       end
 
     %Tesla.Env{status: 200, body: Jason.encode!(body)}
+  end
+
+  defp sheet_range(url) do
+    url
+    |> URI.decode()
+    |> String.replace(~r{^.*/values/}, "")
+    |> String.replace(~r{:append.*$}, "")
+    |> String.replace(~r{\?.*$}, "")
   end
 
   @doc "Every row appended to the mocked sheet so far, header row first."

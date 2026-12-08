@@ -2,8 +2,11 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   @moduledoc """
   Reads and writes the Google Sheet that records an assistant model migration run.
 
-  Rows are appended to the first tab through one organization's `google_sheets` credential;
-  reading falls back to the public CSV export when that organization has no credential.
+  Rows are appended through one organization's `google_sheets` credential to the tab whose
+  `gid` is in the sheet URL (the first tab's `gid=0` when absent). The tab is resolved by its
+  `sheetId` from the spreadsheet metadata and every range is qualified with its title, so the
+  tab's position or visibility does not matter. Reading goes to the same `gid`, falling back to
+  the public CSV export when that organization has no credential.
   """
 
   alias Glific.Sheets
@@ -20,28 +23,32 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   def columns, do: @columns
 
   @doc """
-  Checks the sheet URL points at the first tab and that the sheet's header row matches
-  `columns/0`, writing the header when the sheet is empty.
+  Resolves the tab named by the URL's `gid` (an error if the spreadsheet has none) and checks
+  its header row matches `columns/0`, writing the header when the tab is empty. Returns the tab
+  title to pass to `append/4`.
   """
-  @spec preflight(non_neg_integer(), String.t()) :: :ok | {:error, any()}
+  @spec preflight(non_neg_integer(), String.t()) :: {:ok, String.t()} | {:error, any()}
   def preflight(sheet_org_id, sheet_url) do
-    with :ok <- validate_url(sheet_url) do
-      ensure_header(sheet_org_id, Sheets.extract_spreadsheet_id(sheet_url))
+    spreadsheet_id = Sheets.extract_spreadsheet_id(sheet_url)
+
+    with {:ok, tab} <- GoogleSheets.tab_title(sheet_org_id, spreadsheet_id, gid(sheet_url)),
+         :ok <- ensure_header(sheet_org_id, spreadsheet_id, tab) do
+      {:ok, tab}
     end
   end
 
   @doc """
-  Appends rows (maps keyed by column name) to the first tab. A write failure is logged and
-  returned, never raised.
+  Appends rows (maps keyed by column name) to the tab. A write failure is logged and returned,
+  never raised.
   """
-  @spec append(non_neg_integer(), String.t(), [map()]) :: :ok | {:error, any()}
-  def append(_sheet_org_id, _sheet_url, []), do: :ok
+  @spec append(non_neg_integer(), String.t(), String.t(), [map()]) :: :ok | {:error, any()}
+  def append(_sheet_org_id, _sheet_url, _tab, []), do: :ok
 
-  def append(sheet_org_id, sheet_url, rows) do
+  def append(sheet_org_id, sheet_url, tab, rows) do
     spreadsheet_id = Sheets.extract_spreadsheet_id(sheet_url)
 
     case GoogleSheets.insert_row(sheet_org_id, spreadsheet_id, %{
-           range: "A1",
+           range: cell_range(tab, "A1"),
            data: Enum.map(rows, &to_values/1)
          }) do
       {:ok, _response} ->
@@ -59,27 +66,14 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   @doc "Reads the run sheet back as maps keyed by header name."
   @spec read(non_neg_integer(), String.t()) :: {:ok, [map()]} | {:error, any()}
   def read(sheet_org_id, sheet_url) do
-    with :ok <- validate_url(sheet_url),
-         {:ok, rows} <- GoogleSheets.read_sheet_data(sheet_org_id, export_url(sheet_url)) do
+    with {:ok, rows} <- GoogleSheets.read_sheet_data(sheet_org_id, export_url(sheet_url)) do
       {:ok, for({:ok, row} <- rows, do: row)}
     end
   end
 
-  @spec validate_url(String.t()) :: :ok | {:error, String.t()}
-  defp validate_url(sheet_url) do
-    case Regex.run(~r/[#?&]gid=(\d+)/, sheet_url) do
-      [_, gid] when gid != "0" ->
-        {:error,
-         "sheet_url must point at the first tab (gid=0); rows are written to the first tab"}
-
-      _ ->
-        :ok
-    end
-  end
-
-  @spec ensure_header(non_neg_integer(), String.t()) :: :ok | {:error, any()}
-  defp ensure_header(sheet_org_id, spreadsheet_id) do
-    case GoogleSheets.get_headers(sheet_org_id, spreadsheet_id) do
+  @spec ensure_header(non_neg_integer(), String.t(), String.t()) :: :ok | {:error, any()}
+  defp ensure_header(sheet_org_id, spreadsheet_id, tab) do
+    case GoogleSheets.get_headers(sheet_org_id, spreadsheet_id, cell_range(tab, "1:1")) do
       {:ok, @columns} ->
         :ok
 
@@ -89,7 +83,7 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
       {:error, @no_headers} ->
         with {:ok, _response} <-
                GoogleSheets.insert_row(sheet_org_id, spreadsheet_id, %{
-                 range: "A1",
+                 range: cell_range(tab, "A1"),
                  data: [@columns]
                }),
              do: :ok
@@ -107,14 +101,19 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   defp text(<<first, _rest::binary>> = value) when first in [?=, ?+, ?-, ?@], do: "'" <> value
   defp text(value), do: value
 
+  @spec cell_range(String.t(), String.t()) :: String.t()
+  defp cell_range(tab, cells), do: "'" <> String.replace(tab, "'", "''") <> "'!" <> cells
+
+  @spec gid(String.t()) :: non_neg_integer()
+  defp gid(sheet_url) do
+    case Regex.run(~r/[#?&]gid=(\d+)/, sheet_url) do
+      [_, gid] -> String.to_integer(gid)
+      _ -> 0
+    end
+  end
+
   @spec export_url(String.t()) :: String.t()
   defp export_url(sheet_url) do
-    gid =
-      case Regex.run(~r/[#?&]gid=(\d+)/, sheet_url) do
-        [_, gid] -> gid
-        _ -> "0"
-      end
-
-    "https://docs.google.com/spreadsheets/d/#{Sheets.extract_spreadsheet_id(sheet_url)}/export?format=csv&gid=#{gid}"
+    "https://docs.google.com/spreadsheets/d/#{Sheets.extract_spreadsheet_id(sheet_url)}/export?format=csv&gid=#{gid(sheet_url)}"
   end
 end

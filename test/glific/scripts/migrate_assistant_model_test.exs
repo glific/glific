@@ -14,6 +14,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   alias Glific.Repo
   alias Glific.Scripts.AssistantMigrationSheet
   alias Glific.Scripts.MigrateAssistantModel, as: M
+  alias Glific.Sheets.GoogleSheets
   alias Glific.ThirdParty.Kaapi
 
   @sheet_url "https://docs.google.com/spreadsheets/d/1IeKH9O7rVyKmup3MHm98yh8MFp7VsRpx3r_SEjXNCk0/edit?gid=0#gid=0"
@@ -339,14 +340,72 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert length(versions_of(migrate)) == 1
     end
 
-    test "rejects a sheet url that selects another tab", %{organization_id: organization_id} do
+    test "writes to the tab named by the gid, wherever it sits and whatever it is called",
+         %{organization_id: organization_id} do
+      assistant(organization_id)
+
+      tabs = [
+        %{sheetId: 0, title: "Hidden first", index: 1},
+        %{sheetId: 456, title: "Bob's run", index: 0}
+      ]
+
+      url = "https://docs.google.com/spreadsheets/d/abc/edit?gid=456#gid=456"
+      mock_apis(sheets: tabs)
+
+      assert {:ok, _} = M.apply(plan!(organization_id), apply_opts(sheet_url: url))
+      assert_received {:sheet_range, "'Bob''s run'!1:1"}
+      assert_received {:sheet_range, "'Bob''s run'!A1"}
+      assert_received {:sheet_range, "'Bob''s run'!A1"}
+
+      mock_apis(sheets: tabs, sheet_values: [AssistantMigrationSheet.columns()])
+      assert {:ok, []} = M.rollback(url, sheet_org_id: 1, org_ids: [organization_id])
+      assert_received {:sheet_range, "'Bob''s run'!A:ZZ"}
+
+      mock_apis(sheets: tabs)
+      assert {:ok, _} = M.apply(plan!(organization_id), apply_opts(dry_run: true))
+      assert_received {:sheet_range, "'Hidden first'!1:1"}
+    end
+
+    test "uses gid 0 when the url names none, even if that tab is not first",
+         %{organization_id: organization_id} do
+      assistant(organization_id)
+
+      mock_apis(
+        sheets: [
+          %{sheetId: 9, title: "Other", index: 0},
+          %{sheetId: 0, title: "My Tab", index: 1}
+        ]
+      )
+
+      assert {:ok, _} =
+               M.apply(
+                 plan!(organization_id),
+                 apply_opts(sheet_url: "https://docs.google.com/spreadsheets/d/abc/edit")
+               )
+
+      assert_received {:sheet_range, "'My Tab'!A1"}
+    end
+
+    test "refuses to run when the header cannot be read", %{organization_id: organization_id} do
+      assistant(organization_id)
+
+      with_mock GoogleSheets, [:passthrough], get_headers: fn _, _, _ -> {:error, "boom"} end do
+        assert {:error, {:sheet_unusable, "boom"}} = M.apply(plan!(organization_id), apply_opts())
+      end
+    end
+
+    test "refuses a gid the spreadsheet does not have, for apply and rollback",
+         %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
       url = "https://docs.google.com/spreadsheets/d/abc/edit?gid=123#gid=123"
 
-      assert {:error, {:sheet_unusable, "sheet_url must point at the first tab" <> _}} =
+      assert {:error, {:sheet_unusable, "Sheet with gid 123 not found"}} =
                M.apply(plan!(organization_id), apply_opts(sheet_url: url))
 
-      assert {:error, "sheet_url must point at the first tab" <> _} =
+      assert {:error, "Sheet with gid 123 not found"} =
                M.rollback(url, sheet_org_id: 1, org_ids: [organization_id])
+
+      assert length(versions_of(migrate)) == 1
     end
 
     test "escapes values that would run as formulas", %{organization_id: organization_id} do
@@ -835,6 +894,17 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
                M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
     end
 
+    test "ignores unreadable organization ids and rejects unreadable assistant ids",
+         %{organization_id: organization_id} do
+      sheet_with([
+        row_values(%{"org_id" => "x", "assistant_id" => "1"}),
+        row_values(%{"org_id" => organization_id, "assistant_id" => "x"})
+      ])
+
+      assert {:ok, [%{outcome: :skipped_invalid_row}]} =
+               M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
+    end
+
     test "skips rows of unknown organizations and reports a failed repoint",
          %{organization_id: organization_id} do
       migrate = assistant(organization_id)
@@ -861,7 +931,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   describe "small branches" do
     test "verify rejects bad organization ids and the sheet ignores empty appends" do
       assert {:error, "org_ids must be :all or a list of ids"} = M.verify(:bogus)
-      assert :ok = AssistantMigrationSheet.append(1, @sheet_url, [])
+      assert :ok = AssistantMigrationSheet.append(1, @sheet_url, "Sheet1", [])
     end
 
     test "apply reports skipped assistants and names the PII-only copy",

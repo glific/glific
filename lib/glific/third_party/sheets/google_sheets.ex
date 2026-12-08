@@ -24,12 +24,13 @@ defmodule Glific.Sheets.GoogleSheets do
   ]
 
   @doc """
-  Get headers (first row) from the spreadsheet.
+  Get headers (first row) from the spreadsheet; `range` defaults to the first visible tab's row 1.
   """
-  @spec get_headers(non_neg_integer(), String.t()) :: {:ok, list(String.t())} | {:error, any()}
-  def get_headers(org_id, spreadsheet_id) do
+  @spec get_headers(non_neg_integer(), String.t(), String.t()) ::
+          {:ok, list(String.t())} | {:error, any()}
+  def get_headers(org_id, spreadsheet_id, range \\ "1:1") do
     with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
-      case Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, "1:1") do
+      case Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, range) do
         {:ok, %{values: [headers | _]}} when is_list(headers) ->
           {:ok, headers}
 
@@ -42,6 +43,17 @@ defmodule Glific.Sheets.GoogleSheets do
         {:error, reason} ->
           {:error, reason}
       end
+    end
+  end
+
+  @doc """
+  Title of the tab whose `sheetId` is `gid`, from the spreadsheet's metadata.
+  """
+  @spec tab_title(non_neg_integer(), String.t(), non_neg_integer()) ::
+          {:ok, String.t()} | {:error, any()}
+  def tab_title(org_id, spreadsheet_id, gid) do
+    with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
+      find_sheet_name(conn, spreadsheet_id, gid)
     end
   end
 
@@ -111,7 +123,7 @@ defmodule Glific.Sheets.GoogleSheets do
 
     with {:ok, %{conn: conn}} <- fetch_credentials(org_id),
          {:ok, sheet_name} <- find_sheet_name(conn, spreadsheet_id, gid),
-         range = "'#{sheet_name}'!A:ZZ",
+         range = "'#{String.replace(sheet_name, "'", "''")}'!A:ZZ",
          {:ok, %{values: values}} when not is_nil(values) <-
            Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, range),
          {:ok, rows} <- convert_rows_to_csv_format(values) do

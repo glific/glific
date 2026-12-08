@@ -63,7 +63,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   - `plan/3` and `summary/1` write nothing.
   - Each assistant's sheet row is written right after its change, so a crash mid-run still
     leaves a rollback record. The sheet header is verified before anything changes; if the
-    sheet is unusable the run refuses. The sheet URL must point at the first tab (`gid=0`).
+    sheet is unusable the run refuses. Rows go to the tab named by the URL's `gid` (the first
+    tab's `gid=0` when absent), looked up by its `sheetId`, so tab order and visibility do not
+    matter; an unknown `gid` is refused. Rollback reads the same `gid`.
     A sheet write failure is logged, reported in the result and does not stop the run. Share
     the sheet narrowly and do not edit rows: it is the rollback record.
   - After an organization runs, each assistant it changed is checked (live is the new version
@@ -170,12 +172,13 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
     with :ok <- validate_apply_options(opts),
          :ok <- ensure_plan_current(plan),
-         :ok <- preflight_sheet(opts) do
+         {:ok, sheet_tab} <- preflight_sheet(opts) do
       context = %{
         plan: plan,
         dry_run: dry_run,
         sheet_url: opts[:sheet_org_id] && opts[:sheet_url],
         sheet_org_id: opts[:sheet_org_id],
+        sheet_tab: sheet_tab,
         sleep_ms: Keyword.get(opts, :sleep_ms, 0),
         max_consecutive_failures: Keyword.get(opts, :max_consecutive_failures, 3),
         run_at: DateTime.to_iso8601(DateTime.utc_now())
@@ -295,14 +298,17 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       else: {:error, "sheet_url and sheet_org_id are required"}
   end
 
-  @spec preflight_sheet(keyword()) :: :ok | {:error, {:sheet_unusable, any()}}
+  @spec preflight_sheet(keyword()) ::
+          {:ok, String.t() | nil} | {:error, {:sheet_unusable, any()}}
   defp preflight_sheet(opts) do
     with url when is_binary(url) <- opts[:sheet_url],
-         org_id when not is_nil(org_id) <- opts[:sheet_org_id],
-         {:error, reason} <- AssistantMigrationSheet.preflight(org_id, url) do
-      {:error, {:sheet_unusable, reason}}
+         org_id when not is_nil(org_id) <- opts[:sheet_org_id] do
+      case AssistantMigrationSheet.preflight(org_id, url) do
+        {:ok, tab} -> {:ok, tab}
+        {:error, reason} -> {:error, {:sheet_unusable, reason}}
+      end
     else
-      _ -> :ok
+      _ -> {:ok, nil}
     end
   end
 
@@ -730,9 +736,14 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp record(result, _org, %{sheet_url: nil}), do: result
 
   defp record(result, org, context) do
-    case AssistantMigrationSheet.append(context.sheet_org_id, context.sheet_url, [
-           sheet_row(result, org, context)
-         ]) do
+    case AssistantMigrationSheet.append(
+           context.sheet_org_id,
+           context.sheet_url,
+           context.sheet_tab,
+           [
+             sheet_row(result, org, context)
+           ]
+         ) do
       :ok -> result
       {:error, reason} -> %{result | sheet_error: Glific.SafeLog.safe_inspect(reason)}
     end
