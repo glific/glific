@@ -7,14 +7,16 @@ defmodule Glific.AssistantModelHelpers do
     %{provider: "openai", model_name: "gpt-6-luna", config: %{effort: %{}, summary: %{}}}
   ]
 
+  @status_column 12
+
   @doc """
   Mocks Kaapi's model catalog and config version endpoint plus the Google Sheets API.
 
   Each posted Kaapi body reaches the calling process as `{:kaapi_body, map}` and each sheet
   append as `{:sheet_append, values}`. Options: `:post_status` (Kaapi version call status),
-  `:failing_uuids` (Kaapi config ids whose version call fails), `:sheet_values` (what the sheet
-  holds, header row first; empty when omitted), `:sheets` (the spreadsheet's tab properties) and
-  `:sheet_write_status` (append) and `:sheet_update_status` (header rewrite). Each sheet read or append reaches the caller as `{:sheet_range, range}`.
+  `:failing_uuids` (Kaapi config ids whose version call fails), `:raise_uuids` (ids whose call
+  raises), `:sheet_values` (what the sheet holds, header row first; empty when omitted) and
+  `:sheet_fail_status` (appends of a row with this status answer 500).
   """
   @spec mock_apis(keyword()) :: :ok
   def mock_apis(opts \\ []) do
@@ -32,13 +34,13 @@ defmodule Glific.AssistantModelHelpers do
     do: %Tesla.Env{status: 200, body: %{data: %{data: @models}}}
 
   defp kaapi_response(%{method: :post, url: url, body: body}, opts, test_pid) do
-    failing? =
-      Keyword.get(opts, :post_status, 200) != 200 or
-        Enum.any?(Keyword.get(opts, :failing_uuids, []), &String.contains?(url, &1))
+    if Enum.any?(Keyword.get(opts, :raise_uuids, []), &String.contains?(url, &1)),
+      do: raise("kaapi exploded")
 
-    if failing? do
+    if Keyword.get(opts, :post_status, 200) != 200 or
+         Enum.any?(Keyword.get(opts, :failing_uuids, []), &String.contains?(url, &1)) do
       %Tesla.Env{
-        status: failing_status(Keyword.get(opts, :post_status, 400)),
+        status: Keyword.get(opts, :post_status, 400),
         body: %{error: "kaapi rejected the version"}
       }
     else
@@ -47,61 +49,28 @@ defmodule Glific.AssistantModelHelpers do
     end
   end
 
-  defp failing_status(200), do: 400
-  defp failing_status(status), do: status
+  defp sheets_response(%{method: :post, body: body, query: query}, opts, test_pid) do
+    [row] = Jason.decode!(body)["values"]
 
-  defp sheets_response(%{method: :post, url: url, body: body, query: query}, opts, test_pid) do
-    send(test_pid, {:sheet_range, sheet_range(url)})
-
-    case Keyword.get(opts, :sheet_write_status, 200) do
-      200 ->
-        send(test_pid, {:sheet_append, Jason.decode!(body)["values"]})
-        send(test_pid, {:sheet_value_input_option, query[:valueInputOption]})
-        %Tesla.Env{status: 200, body: Jason.encode!(%{updates: %{updatedRows: 1}})}
-
-      status ->
-        %Tesla.Env{status: status, body: Jason.encode!(%{error: %{message: "denied"}})}
+    if Enum.at(row, @status_column) == Keyword.get(opts, :sheet_fail_status) do
+      %Tesla.Env{status: 500, body: Jason.encode!(%{error: %{message: "denied"}})}
+    else
+      send(test_pid, {:sheet_append, [row]})
+      send(test_pid, {:sheet_value_input_option, query[:valueInputOption]})
+      %Tesla.Env{status: 200, body: Jason.encode!(%{updates: %{updatedRows: 1}})}
     end
   end
 
-  defp sheets_response(%{method: :put, url: url}, opts, test_pid) do
-    send(test_pid, {:sheet_range, sheet_range(url)})
-
-    case Keyword.get(opts, :sheet_update_status, 200) do
-      200 -> %Tesla.Env{status: 200, body: Jason.encode!(%{updatedRows: 1})}
-      status -> %Tesla.Env{status: status, body: Jason.encode!(%{error: %{message: "denied"}})}
-    end
-  end
-
-  defp sheets_response(%{method: :get, url: url}, opts, test_pid) do
-    values = Keyword.get(opts, :sheet_values)
-    default_tabs = [%{sheetId: 0, title: "Sheet1", index: 0}]
-    if String.contains?(url, "/values/"), do: send(test_pid, {:sheet_range, sheet_range(url)})
-
+  defp sheets_response(%{method: :get, url: url}, opts, _test_pid) do
     body =
-      cond do
-        String.contains?(url, "ZZ") ->
-          %{values: values}
-
-        String.contains?(url, "/values/") ->
-          %{values: if(values in [nil, []], do: nil, else: [hd(values)])}
-
-        true ->
-          %{sheets: Enum.map(Keyword.get(opts, :sheets, default_tabs), &%{properties: &1})}
-      end
+      if String.contains?(url, "/values/"),
+        do: %{values: Keyword.get(opts, :sheet_values)},
+        else: %{sheets: [%{properties: %{sheetId: 0, title: "Sheet1", index: 0}}]}
 
     %Tesla.Env{status: 200, body: Jason.encode!(body)}
   end
 
-  defp sheet_range(url) do
-    url
-    |> URI.decode()
-    |> String.replace(~r{^.*/values/}, "")
-    |> String.replace(~r{:append.*$}, "")
-    |> String.replace(~r{\?.*$}, "")
-  end
-
-  @doc "Every row appended to the mocked sheet so far, header row first."
+  @doc "Every row appended to the mocked sheet so far."
   @spec appended_sheet_rows() :: [[String.t()]]
   def appended_sheet_rows, do: collect_sheet_rows([])
 

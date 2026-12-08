@@ -136,42 +136,18 @@ defmodule Glific.Assistants do
   @spec set_live_version(non_neg_integer(), non_neg_integer()) ::
           {:ok, map()} | {:error, any()}
   def set_live_version(assistant_id, version_id) do
-    Repo.transaction(fn ->
-      with :ok <- lock_assistant(assistant_id),
-           {:ok, assistant} <- Repo.fetch_by(Assistant, %{id: assistant_id}),
-           {:ok, version} <-
-             Repo.fetch_by(AssistantConfigVersion, %{id: version_id, assistant_id: assistant_id}),
-           :ok <- validate_version_ready(version),
-           {:ok, result} <- activate_version(assistant, version) do
-        result
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
-  end
-
-  @doc """
-  Takes the transaction-scoped lock that serialises every write moving an assistant's live
-  pointer or stamping its versions as deprecated. Call it inside a transaction.
-  """
-  @spec lock_assistant(non_neg_integer() | String.t()) :: :ok | {:error, String.t()}
-  def lock_assistant(assistant_id) do
-    case Integer.parse(to_string(assistant_id)) do
-      {id, ""} ->
-        Repo.query!("SELECT pg_advisory_xact_lock($1)", [id])
-        :ok
-
-      _ ->
-        {:error, "Resource not found"}
+    with {:ok, assistant} <- Repo.fetch_by(Assistant, %{id: assistant_id}),
+         {:ok, version} <-
+           Repo.fetch_by(AssistantConfigVersion, %{
+             id: version_id,
+             assistant_id: assistant_id
+           }),
+         :ok <- validate_version_ready(version) do
+      if version.minor_version == 0,
+        do: reactivate_version(assistant, version),
+        else: promote_draft_to_major(assistant, version)
     end
   end
-
-  @spec activate_version(Assistant.t(), AssistantConfigVersion.t()) ::
-          {:ok, map()} | {:error, any()}
-  defp activate_version(assistant, %AssistantConfigVersion{minor_version: 0} = version),
-    do: reactivate_version(assistant, version)
-
-  defp activate_version(assistant, version), do: promote_draft_to_major(assistant, version)
 
   @spec validate_version_ready(AssistantConfigVersion.t()) :: :ok | {:error, String.t()}
   defp validate_version_ready(%AssistantConfigVersion{deprecated_at: %DateTime{}}),
@@ -208,6 +184,9 @@ defmodule Glific.Assistants do
     knowledge_base_version = List.first(version.knowledge_base_versions)
 
     Multi.new()
+    |> Multi.run(:lock, fn repo, _changes ->
+      repo.query("SELECT pg_advisory_xact_lock($1)", [assistant.id])
+    end)
     |> Multi.insert(:config_version, build_promoted_config_version_changeset(version))
     |> maybe_link_knowledge_base(knowledge_base_version, version.organization_id)
     |> Multi.update(:updated_assistant, fn %{config_version: config_version} ->
@@ -275,459 +254,24 @@ defmodule Glific.Assistants do
   end
 
   @doc """
-  Says whether the live version of a preloaded assistant (`:config_versions` and
-  `active_config_version: :knowledge_base_versions`) can be copied to `model`, or why not.
+  Inserts an `:in_progress` new major version of the assistant from `kaapi_config`, linked to the
+  knowledge base version.
   """
-  @spec copy_eligibility(Assistant.t(), String.t() | nil) :: :copy | {:skip, atom()}
-  def copy_eligibility(%Assistant{active_config_version: nil}, _model),
-    do: {:skip, :no_live_version}
-
-  def copy_eligibility(%Assistant{active_config_version: live} = assistant, model) do
-    cond do
-      live.model == model and pii_guardrail?(live) ->
-        {:skip, :already_current}
-
-      Enum.any?(assistant.config_versions, &(&1.status == :in_progress)) ->
-        {:skip, :version_in_progress}
-
-      legacy_knowledge_base?(live) ->
-        {:skip, :legacy_knowledge_base}
-
-      is_nil(assistant.kaapi_uuid) ->
-        {:skip, :kaapi_uuid_missing}
-
-      knowledge_base_pending?(live) ->
-        {:skip, :knowledge_base_not_ready}
-
-      true ->
-        :copy
-    end
-  end
-
-  @doc """
-  Copies the live version of an assistant into a new major version on `model` with the PII
-  guardrail ensured, registers it with Kaapi and makes it live only once Kaapi accepts it.
-
-  `params` carries `:model` and `:expected_live_version_id`; the copy is refused with
-  `{:skip, :live_version_changed}` when the assistant is live on another version. A failed
-  Kaapi call leaves the new version `:failed` and the live version untouched.
-  """
-  @spec copy_live_version(non_neg_integer(), map()) ::
-          {:ok, map()}
-          | {:skip, atom()}
-          | {:skip, :live_version_changed, non_neg_integer()}
-          | {:error, %{reason: String.t(), failed_version_id: non_neg_integer() | nil}}
-  def copy_live_version(
-        assistant_id,
-        %{model: model, expected_live_version_id: expected} = params
-      ) do
-    with {:ok, assistant} <- Repo.fetch_by(Assistant, %{id: assistant_id}),
-         assistant = preload_for_copy(assistant),
-         :ok <- ensure_live_version(assistant, expected),
-         :copy <- copy_eligibility(assistant, model),
-         {:ok, kaapi_config, dropped_settings} <- build_copy_config(assistant, model, params) do
-      insert_and_activate_copy(assistant, kaapi_config, dropped_settings)
-    else
-      {:skip, reason} -> {:skip, reason}
-      {:error, reason} -> {:error, %{reason: copy_error_reason(reason), failed_version_id: nil}}
-    end
-  end
-
-  @spec ensure_live_version(Assistant.t(), non_neg_integer()) :: :ok | {:skip, atom()}
-  defp ensure_live_version(%Assistant{active_config_version_id: expected}, expected), do: :ok
-  defp ensure_live_version(_assistant, _expected), do: {:skip, :live_version_changed}
-
-  @doc "Previews what copying the live version to `model` would change, without writing anything."
-  @spec preview_copy(Assistant.t(), String.t()) ::
-          {:ok, %{pii_added: boolean(), dropped_settings: [String.t()]}} | {:error, String.t()}
-  def preview_copy(%Assistant{active_config_version: live} = assistant, model) do
-    with {:ok, _settings, dropped_settings} <-
-           copy_settings(live, model, assistant.organization_id) do
-      {:ok, %{pii_added: not pii_guardrail?(live), dropped_settings: dropped_settings}}
-    end
-  end
-
-  @spec preload_for_copy(Assistant.t()) :: Assistant.t()
-  defp preload_for_copy(assistant),
-    do:
-      Repo.preload(assistant, [
-        :config_versions,
-        active_config_version: :knowledge_base_versions
-      ])
-
-  @spec pii_guardrail?(AssistantConfigVersion.t()) :: boolean()
-  defp pii_guardrail?(config_version),
-    do: Enum.any?(config_version.input_guardrails, &(&1["type"] == "pii_remover"))
-
-  @spec legacy_knowledge_base?(AssistantConfigVersion.t()) :: boolean()
-  defp legacy_knowledge_base?(config_version),
-    do: Enum.any?(config_version.knowledge_base_versions, &is_nil(&1.kaapi_job_id))
-
-  @spec knowledge_base_pending?(AssistantConfigVersion.t()) :: boolean()
-  defp knowledge_base_pending?(config_version),
-    do: Enum.any?(config_version.knowledge_base_versions, &(&1.status != :completed))
-
-  @spec build_copy_config(Assistant.t(), String.t(), map()) ::
-          {:ok, map(), [String.t()]} | {:error, any()}
-  defp build_copy_config(assistant, model, params) do
-    live = assistant.active_config_version
-
-    with {:ok, settings, dropped_settings} <-
-           copy_settings(live, model, assistant.organization_id) do
-      kaapi_config = %{
-        settings: settings,
-        input_guardrails: ensure_pii_guardrail(live.input_guardrails),
-        output_guardrails: live.output_guardrails,
-        model: model,
-        organization_id: assistant.organization_id,
-        name: assistant.name,
-        description: params[:description] || "Model change: #{live.model} -> #{model}",
-        knowledge_base_ids: knowledge_base_ids(live),
-        prompt: live.prompt
-      }
-
-      {:ok, kaapi_config, dropped_settings}
-    end
-  end
-
-  @spec knowledge_base_ids(AssistantConfigVersion.t()) :: [String.t()]
-  defp knowledge_base_ids(config_version) do
-    case List.first(config_version.knowledge_base_versions) do
-      nil -> []
-      knowledge_base_version -> [knowledge_base_version.llm_service_id]
-    end
-  end
-
-  @spec ensure_pii_guardrail([map()]) :: [map()]
-  defp ensure_pii_guardrail(guardrails) do
-    if Enum.any?(guardrails, &(&1["type"] == "pii_remover")),
-      do: guardrails,
-      else: guardrails ++ @default_input_guardrails
-  end
-
-  # A model's Kaapi config lists the settings it accepts; reasoning models run at low effort.
-  @spec copy_settings(AssistantConfigVersion.t(), String.t(), non_neg_integer()) ::
-          {:ok, map(), [String.t()]} | {:error, String.t()}
-  defp copy_settings(%{model: model, settings: settings}, model, _organization_id),
-    do: {:ok, settings, []}
-
-  defp copy_settings(%{settings: settings}, model, organization_id) do
-    with {:ok, accepted_keys} <- accepted_setting_keys(model, organization_id) do
-      {kept, dropped} = Map.split_with(settings, fn {key, _value} -> key in accepted_keys end)
-      kept = if "effort" in accepted_keys, do: Map.put(kept, "effort", "low"), else: kept
-
-      {:ok, kept, dropped |> Map.keys() |> Enum.sort()}
-    end
-  end
-
-  @spec accepted_setting_keys(String.t(), non_neg_integer()) ::
-          {:ok, [String.t()]} | {:error, String.t()}
-  defp accepted_setting_keys(model, organization_id) do
-    with {:ok, models} <- Kaapi.list_models(organization_id) do
-      case Enum.find(models, &(&1.model_name == model)) do
-        %{config: config} -> {:ok, config |> Map.keys() |> Enum.map(&to_string/1)}
-        _ -> {:error, "Kaapi has no config for model #{model}"}
-      end
-    end
-  end
-
-  @spec insert_and_activate_copy(Assistant.t(), map(), [String.t()]) ::
-          {:ok, map()}
-          | {:skip, :live_version_changed, non_neg_integer()}
-          | {:error, map()}
-  defp insert_and_activate_copy(assistant, kaapi_config, dropped_settings) do
-    knowledge_base_version = List.first(assistant.active_config_version.knowledge_base_versions)
-
+  @spec insert_config_copy(Assistant.t(), map(), KnowledgeBaseVersion.t() | nil) ::
+          {:ok, AssistantConfigVersion.t()} | {:error, any()}
+  def insert_config_copy(assistant, kaapi_config, knowledge_base_version) do
     Multi.new()
-    |> Multi.run(:lock, fn repo, _changes ->
-      repo.query("SELECT pg_advisory_xact_lock($1)", [assistant.id])
-    end)
     |> Multi.insert(
       :config_version,
       assistant
       |> build_config_version_changeset(kaapi_config, knowledge_base_version)
       |> Ecto.Changeset.put_change(:bump_type, :major)
-      |> Ecto.Changeset.put_change(:status, :in_progress)
     )
     |> maybe_link_knowledge_base(knowledge_base_version, assistant.organization_id)
     |> Repo.transaction()
     |> case do
-      {:ok, %{config_version: config_version}} ->
-        register_and_activate_copy(assistant, config_version, kaapi_config, dropped_settings)
-
-      {:error, _failed, reason, _changes} ->
-        {:error, %{reason: copy_error_reason(reason), failed_version_id: nil}}
-    end
-  end
-
-  @spec register_and_activate_copy(
-          Assistant.t(),
-          AssistantConfigVersion.t(),
-          map(),
-          [String.t()]
-        ) ::
-          {:ok, map()}
-          | {:skip, :live_version_changed, non_neg_integer()}
-          | {:error, map()}
-  defp register_and_activate_copy(assistant, config_version, kaapi_config, dropped_settings) do
-    # Warms the organization cache so the Kaapi call needs no second connection under the lock.
-    _ = Kaapi.fetch_kaapi_creds(kaapi_config.organization_id)
-
-    outcome =
-      with_copy_registration_lock(config_version.id, fn ->
-        register_copy(assistant, config_version, kaapi_config, dropped_settings)
-      end)
-
-    case outcome do
-      {:ok, _copy} = ok ->
-        ok
-
-      {:live_version_changed, copy_id} ->
-        {:skip, :live_version_changed, copy_id}
-
-      {:failed, reason} ->
-        settle_failed_registration(assistant, config_version, dropped_settings, reason)
-    end
-  end
-
-  # The pointer move may have committed before the connection failed, so look before failing.
-  @spec settle_failed_registration(Assistant.t(), AssistantConfigVersion.t(), [String.t()], any()) ::
-          {:ok, map()} | {:error, map()}
-  defp settle_failed_registration(assistant, config_version, dropped_settings, reason) do
-    with true <- live_on_version?(assistant.id, config_version.id),
-         {:ok, copy} <- fetch_ready_copy(config_version.id) do
-      {:ok, copy_result(assistant.active_config_version, copy, dropped_settings)}
-    else
-      _ ->
-        fail_unfinished_copy(config_version.id, reason)
-        {:error, %{reason: copy_error_reason(reason), failed_version_id: config_version.id}}
-    end
-  end
-
-  @spec live_on_version?(non_neg_integer(), non_neg_integer()) :: boolean()
-  defp live_on_version?(assistant_id, version_id) do
-    Repo.exists?(
-      from(a in Assistant,
-        where: a.id == ^assistant_id and a.active_config_version_id == ^version_id
-      )
-    )
-  end
-
-  @spec copy_result(AssistantConfigVersion.t(), AssistantConfigVersion.t(), [String.t()]) ::
-          map()
-  defp copy_result(live, copy, dropped_settings) do
-    %{
-      from: live,
-      to: copy,
-      pii_added: not pii_guardrail?(live),
-      dropped_settings: dropped_settings
-    }
-  end
-
-  @spec register_copy(Assistant.t(), AssistantConfigVersion.t(), map(), [String.t()]) ::
-          {:ok, map()} | {:live_version_changed, non_neg_integer()} | {:failed, any()}
-  defp register_copy(assistant, config_version, kaapi_config, dropped_settings) do
-    live = assistant.active_config_version
-
-    with :ok <- ensure_copy_in_progress(config_version.id),
-         {:ok, _kaapi_config_id} <-
-           create_kaapi_config_version(assistant, config_version, kaapi_config),
-         {:ok, copy} <- fetch_ready_copy(config_version.id),
-         {:ok, _assistant} <- repoint_live_version(assistant.id, live.id, copy.id) do
-      {:ok, copy_result(live, copy, dropped_settings)}
-    else
-      {:error, :live_version_changed} -> {:live_version_changed, config_version.id}
-      {:error, reason} -> {:failed, reason}
-    end
-  rescue
-    exception ->
-      Glific.log_exception(exception)
-      {:failed, exception}
-  end
-
-  @registration_lock_class 41_001
-  # Covers the bounded Kaapi retry budget (3 attempts with delays) and the writes around it.
-  @registration_checkout_timeout :timer.minutes(5)
-
-  @doc """
-  Advisory lock key `{class, version_id}` held for the whole registration of a copied version.
-  """
-  @spec copy_registration_lock_key(non_neg_integer()) :: {integer(), non_neg_integer()}
-  def copy_registration_lock_key(version_id), do: {@registration_lock_class, version_id}
-
-  # A session lock on one checked-out connection: Postgres drops it if the process dies, because
-  # DBConnection disconnects a connection whose owner exits. A checkout that expires or loses its
-  # connection is reported as a failure, so the caller cleans up on a fresh connection.
-  @spec with_copy_registration_lock(non_neg_integer(), (-> tuple())) :: tuple()
-  defp with_copy_registration_lock(version_id, fun) do
-    {class, id} = copy_registration_lock_key(version_id)
-
-    Repo.checkout(
-      fn ->
-        Repo.query!("SELECT pg_advisory_lock($1, $2)", [class, id])
-
-        try do
-          fun.()
-        after
-          Repo.query!("SELECT pg_advisory_unlock($1, $2)", [class, id])
-        end
-      end,
-      timeout: @registration_checkout_timeout
-    )
-  rescue
-    exception in [DBConnection.ConnectionError, Postgrex.Error] ->
-      Glific.log_exception(exception)
-      {:failed, exception}
-  end
-
-  @doc """
-  Marks a copy `:failed` unless its registration is still running (`:active_registration`) or it
-  is no longer in progress (`:not_in_progress`).
-  """
-  @spec fail_copy_unless_registering(non_neg_integer(), String.t()) ::
-          :failed | :active_registration | :not_in_progress
-  def fail_copy_unless_registering(version_id, reason) do
-    {class, id} = copy_registration_lock_key(version_id)
-
-    Repo.checkout(
-      fn ->
-        %{rows: [[locked?]]} = Repo.query!("SELECT pg_try_advisory_lock($1, $2)", [class, id])
-
-        if locked? do
-          try do
-            fail_in_progress_copy(version_id, reason)
-          after
-            Repo.query!("SELECT pg_advisory_unlock($1, $2)", [class, id])
-          end
-        else
-          :active_registration
-        end
-      end,
-      timeout: @registration_checkout_timeout
-    )
-  end
-
-  @spec fail_in_progress_copy(non_neg_integer(), String.t()) :: :failed | :not_in_progress
-  defp fail_in_progress_copy(version_id, reason) do
-    {count, _} =
-      AssistantConfigVersion
-      |> where([v], v.id == ^version_id and v.status == :in_progress)
-      |> Repo.update_all(set: [status: :failed, failure_reason: reason])
-
-    if count == 1, do: :failed, else: :not_in_progress
-  end
-
-  @spec ensure_copy_in_progress(non_neg_integer()) :: :ok | {:error, String.t()}
-  defp ensure_copy_in_progress(config_version_id) do
-    if Repo.exists?(
-         from(v in AssistantConfigVersion,
-           where: v.id == ^config_version_id and v.status == :in_progress
-         )
-       ),
-       do: :ok,
-       else: {:error, "The copied version is no longer in progress"}
-  end
-
-  @spec fetch_ready_copy(non_neg_integer()) ::
-          {:ok, AssistantConfigVersion.t()} | {:error, String.t()}
-  defp fetch_ready_copy(config_version_id) do
-    case Repo.get(AssistantConfigVersion, config_version_id) do
-      %AssistantConfigVersion{status: :ready, kaapi_version_number: number} = copy
-      when not is_nil(number) ->
-        {:ok, copy}
-
-      _ ->
-        {:error, "The copied version is not ready in Kaapi"}
-    end
-  end
-
-  @spec fail_unfinished_copy(non_neg_integer(), any()) :: :ok
-  defp fail_unfinished_copy(config_version_id, reason) do
-    AssistantConfigVersion
-    |> where([v], v.id == ^config_version_id and v.status == :in_progress)
-    |> Repo.update_all(
-      set: [status: :failed, failure_reason: String.slice(copy_error_reason(reason), 0, 500)]
-    )
-
-    :ok
-  end
-
-  @spec copy_error_reason(any()) :: String.t()
-  defp copy_error_reason(reason) when is_binary(reason), do: reason
-  defp copy_error_reason(%{__exception__: true} = exception), do: Exception.message(exception)
-
-  defp copy_error_reason(reason) when is_atom(reason),
-    do: reason |> Atom.to_string() |> String.replace("_", " ")
-
-  defp copy_error_reason(%{body: %{error: message}}) when is_binary(message), do: message
-  defp copy_error_reason(reason), do: Glific.SafeLog.safe_inspect(reason)
-
-  @doc """
-  Moves the live pointer from `expected_live_id` to `new_live_id` under the assistant lock, in one
-  conditional update that also picks the latest completed evaluation of the new version. Only
-  while the assistant is still live on `expected_live_id` and the target is a `:ready`, not
-  deprecated version of the assistant with a Kaapi version number. Returns the updated row.
-  """
-  @spec repoint_live_version(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
-          {:ok, Assistant.t()} | {:error, :live_version_changed | any()}
-  def repoint_live_version(assistant_id, expected_live_id, new_live_id) do
-    Repo.transaction(fn ->
-      with :ok <- lock_assistant(assistant_id),
-           {:ok, assistant} <-
-             repoint_live_version_locked(assistant_id, expected_live_id, new_live_id) do
-        assistant
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
-  end
-
-  @doc """
-  The body of `repoint_live_version/3` for a caller that already holds `lock_assistant/1` inside
-  its own transaction, so a refusal does not roll that transaction back by itself.
-  """
-  @spec repoint_live_version_locked(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
-          {:ok, Assistant.t()} | {:error, :live_version_changed | any()}
-  def repoint_live_version_locked(assistant_id, expected_live_id, new_live_id) do
-    with {:ok, _version} <- fetch_repoint_target(assistant_id, new_live_id) do
-      update_live_pointer(assistant_id, expected_live_id, new_live_id)
-    end
-  end
-
-  @spec update_live_pointer(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
-          {:ok, Assistant.t()} | {:error, :live_version_changed}
-  defp update_live_pointer(assistant_id, expected_live_id, new_live_id) do
-    Assistant
-    |> where([a], a.id == ^assistant_id and a.active_config_version_id == ^expected_live_id)
-    |> select([a], a)
-    |> update([a],
-      set: [
-        active_config_version_id: ^new_live_id,
-        last_evaluation_run_id:
-          fragment(
-            "(SELECT e.id FROM ai_evaluations e WHERE e.assistant_config_version_id = ? AND e.status = 'completed' ORDER BY e.inserted_at DESC, e.id DESC LIMIT 1)",
-            ^new_live_id
-          ),
-        updated_at: ^DateTime.truncate(DateTime.utc_now(), :second)
-      ]
-    )
-    |> Repo.update_all([])
-    |> case do
-      {1, [assistant]} -> {:ok, assistant}
-      _ -> {:error, :live_version_changed}
-    end
-  end
-
-  @spec fetch_repoint_target(non_neg_integer(), non_neg_integer()) ::
-          {:ok, AssistantConfigVersion.t()} | {:error, any()}
-  defp fetch_repoint_target(assistant_id, version_id) do
-    with {:ok, version} <-
-           Repo.fetch_by(AssistantConfigVersion, %{id: version_id, assistant_id: assistant_id}) do
-      case version do
-        %{deprecated_at: %DateTime{}} -> {:error, "A deprecated version cannot be set as live"}
-        %{status: :ready, kaapi_version_number: number} when not is_nil(number) -> {:ok, version}
-        _ -> {:error, "Target version is not ready in Kaapi"}
-      end
+      {:ok, %{config_version: config_version}} -> {:ok, config_version}
+      {:error, _failed, reason, _changes} -> {:error, reason}
     end
   end
 
@@ -1287,43 +831,29 @@ defmodule Glific.Assistants do
     |> handle_update_transaction_result()
   end
 
+  @doc """
+  Registers a config version with Kaapi and marks it `:ready` with its Kaapi version number, or `:failed`.
+  """
   @spec create_kaapi_config_version(Assistant.t(), AssistantConfigVersion.t(), map()) ::
           {:ok, AssistantConfigVersion.t()} | {:error, any()}
-  defp create_kaapi_config_version(%{kaapi_uuid: nil}, _config_version, _kaapi_config),
+  def create_kaapi_config_version(%{kaapi_uuid: nil}, _config_version, _kaapi_config),
     do: {:error, "Assistant setup is still in progress"}
 
-  defp create_kaapi_config_version(assistant, config_version, kaapi_config) do
+  def create_kaapi_config_version(assistant, config_version, kaapi_config) do
     case Kaapi.create_config_version(
            assistant.kaapi_uuid,
            kaapi_config,
            kaapi_config.organization_id
          ) do
-      {:ok, %{data: %{version: kaapi_version_number}} = kaapi_response}
-      when is_integer(kaapi_version_number) ->
-        case mark_ready_if_in_progress(config_version, kaapi_version_number) do
-          :ok ->
-            {:ok, kaapi_response.data.id}
+      {:ok, kaapi_response} ->
+        kaapi_version_number = kaapi_response.data.version
 
-          :not_in_progress ->
-            message =
-              "Config version #{config_version.id} was not in progress when Kaapi confirmed"
+        update_config_version_status(config_version, %{
+          status: :ready,
+          kaapi_version_number: kaapi_version_number
+        })
 
-            Logger.error(message)
-
-            AssistantConfigVersion
-            |> where([v], v.id == ^config_version.id)
-            |> Repo.update_all(set: [kaapi_version_number: kaapi_version_number])
-
-            {:error, "The copy was failed by abandoned-copy recovery before it became ready"}
-        end
-
-      {:ok, _response} ->
-        reason = "Kaapi returned no version number"
-        Logger.error("Kaapi config version creation for assistant #{assistant.id}: #{reason}")
-
-        update_config_version_status(config_version, %{status: :failed, failure_reason: reason})
-
-        {:error, reason}
+        {:ok, kaapi_response.data.id}
 
       {:error, reason} ->
         Logger.error(
@@ -1337,32 +867,6 @@ defmodule Glific.Assistants do
         })
 
         {:error, reason}
-    end
-  end
-
-  # Compare-and-set: abandoned-copy recovery may have failed the version while Kaapi was called.
-  @spec mark_ready_if_in_progress(AssistantConfigVersion.t(), non_neg_integer()) ::
-          :ok | :not_in_progress
-  defp mark_ready_if_in_progress(config_version, kaapi_version_number) do
-    {count, _} =
-      AssistantConfigVersion
-      |> where([v], v.id == ^config_version.id and v.status == :in_progress)
-      |> Repo.update_all(
-        set: [
-          status: :ready,
-          kaapi_version_number: kaapi_version_number,
-          updated_at: DateTime.truncate(DateTime.utc_now(), :second)
-        ]
-      )
-
-    if count == 1 do
-      config_version.id
-      |> then(&Repo.get!(AssistantConfigVersion, &1))
-      |> publish_config_version_update()
-
-      :ok
-    else
-      :not_in_progress
     end
   end
 

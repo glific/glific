@@ -442,15 +442,6 @@ defmodule Glific.RepoHelpers do
         do: Process.get(@user_key)
 
       @doc false
-      @spec clear_process_state() :: :ok
-      def clear_process_state do
-        Logger.metadata(org_id: nil, user_id: nil)
-        Process.delete(@organization_key)
-        Process.delete(@user_key)
-        :ok
-      end
-
-      @doc false
       @spec put_process_state(non_neg_integer) :: non_neg_integer
       def put_process_state(organization_id) do
         put_organization_id(organization_id)

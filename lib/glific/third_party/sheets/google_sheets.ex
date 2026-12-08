@@ -24,13 +24,12 @@ defmodule Glific.Sheets.GoogleSheets do
   ]
 
   @doc """
-  Get headers (first row) from the spreadsheet; `range` defaults to the first visible tab's row 1.
+  Get headers (first row) from the spreadsheet.
   """
-  @spec get_headers(non_neg_integer(), String.t(), String.t()) ::
-          {:ok, list(String.t())} | {:error, any()}
-  def get_headers(org_id, spreadsheet_id, range \\ "1:1") do
+  @spec get_headers(non_neg_integer(), String.t()) :: {:ok, list(String.t())} | {:error, any()}
+  def get_headers(org_id, spreadsheet_id) do
     with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
-      case Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, range) do
+      case Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, "1:1") do
         {:ok, %{values: [headers | _]}} when is_list(headers) ->
           {:ok, headers}
 
@@ -47,19 +46,7 @@ defmodule Glific.Sheets.GoogleSheets do
   end
 
   @doc """
-  Title of the tab whose `sheetId` is `gid`, from the spreadsheet's metadata.
-  """
-  @spec tab_title(non_neg_integer(), String.t(), non_neg_integer()) ::
-          {:ok, String.t()} | {:error, any()}
-  def tab_title(org_id, spreadsheet_id, gid) do
-    with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
-      find_sheet_name(conn, spreadsheet_id, gid)
-    end
-  end
-
-  @doc """
-  Insert new row to the spreadsheet. `opts[:value_input_option]` is `"USER_ENTERED"` (default,
-  values are parsed as if typed) or `"RAW"` (stored exactly as sent).
+  Insert new row to the spreadsheet; `value_input_option: "RAW"` stores values exactly as sent.
   """
   @spec insert_row(non_neg_integer(), String.t(), map(), keyword()) ::
           {:ok, any()} | {:error, any()}
@@ -75,23 +62,6 @@ defmodule Glific.Sheets.GoogleSheets do
       ]
 
       Spreadsheets.sheets_spreadsheets_values_append(conn, spreadsheet_id, range, params)
-    end
-  end
-
-  @doc """
-  Overwrites the cells starting at `range` with `data`, without adding rows.
-  """
-  @spec update_row(non_neg_integer(), String.t(), map()) :: {:ok, any()} | {:error, any()}
-  def update_row(org_id, spreadsheet_id, %{range: range, data: data} = _params) do
-    with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
-      Glific.Metrics.increment("Sheets Write", org_id)
-
-      params = [
-        valueInputOption: "USER_ENTERED",
-        body: %{majorDimension: "ROWS", values: data}
-      ]
-
-      Spreadsheets.sheets_spreadsheets_values_update(conn, spreadsheet_id, range, params)
     end
   end
 
@@ -142,14 +112,14 @@ defmodule Glific.Sheets.GoogleSheets do
 
     with {:ok, %{conn: conn}} <- fetch_credentials(org_id),
          {:ok, sheet_name} <- find_sheet_name(conn, spreadsheet_id, gid),
-         range = "'#{String.replace(sheet_name, "'", "''")}'!A:ZZ",
+         range = "'#{sheet_name}'!A:ZZ",
          {:ok, %{values: values}} when not is_nil(values) <-
            Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, range),
          {:ok, rows} <- convert_rows_to_csv_format(values) do
       {:ok, rows}
     else
       {:error, "Google API is not active"} ->
-        ApiClient.fetch_csv_content(sheet_url)
+        {:ok, ApiClient.get_csv_content(url: sheet_url) |> Enum.to_list()}
 
       {:ok, %{values: nil}} ->
         {:ok, []}

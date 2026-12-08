@@ -3520,36 +3520,6 @@ defmodule Glific.AssistantsTest do
   end
 
   describe "set_live_version/2" do
-    test "takes the assistant lock before reading the version", %{
-      organization_id: organization_id
-    } do
-      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
-      test_pid = self()
-      handler = "set-live-version-queries-#{System.unique_integer()}"
-
-      :telemetry.attach(
-        handler,
-        [:glific, :repo, :query],
-        fn _event, _measurements, %{query: query}, _config -> send(test_pid, {:query, query}) end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(handler) end)
-
-      assert {:ok, _} =
-               Assistants.set_live_version(assistant.id, assistant.active_config_version_id)
-
-      queries = for _ <- 1..20, do: receive(do: ({:query, query} -> query), after: (0 -> nil))
-      queries = Enum.reject(queries, &is_nil/1)
-      lock = Enum.find_index(queries, &(&1 =~ "pg_advisory_xact_lock"))
-      read = Enum.find_index(queries, &(&1 =~ ~s(FROM "assistant_config_versions")))
-      assert lock != nil and read != nil and lock < read
-    end
-
-    test "rejects a non-numeric assistant id" do
-      assert {:error, "Resource not found"} = Assistants.set_live_version("abc", 1)
-    end
-
     test "refuses a deprecated version", %{organization_id: organization_id} do
       assistant = Fixtures.assistant_fixture(%{organization_id: organization_id})
 
