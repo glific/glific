@@ -1,0 +1,87 @@
+defmodule Glific.AssistantModelHelpers do
+  @moduledoc false
+
+  @models [
+    %{provider: "openai", model_name: "gpt-4o", config: %{temperature: %{}}},
+    %{provider: "openai", model_name: "gpt-4.1", config: %{temperature: %{}}},
+    %{provider: "openai", model_name: "gpt-6-luna", config: %{effort: %{}, summary: %{}}}
+  ]
+
+  @doc """
+  Mocks Kaapi's model catalog and config version endpoint plus the Google Sheets API.
+
+  Each posted Kaapi body reaches the calling process as `{:kaapi_body, map}` and each sheet
+  append as `{:sheet_append, values}`. Options: `:post_status` (Kaapi version call status),
+  `:failing_uuids` (Kaapi config ids whose version call fails), `:sheet_values` (what the sheet
+  holds, header row first; empty when omitted) and `:sheet_write_status`.
+  """
+  @spec mock_apis(keyword()) :: :ok
+  def mock_apis(opts \\ []) do
+    Cachex.del(:glific_cache, {:global, {:kaapi_models, "openai"}})
+    test_pid = self()
+
+    Tesla.Mock.mock(fn %{url: url} = env ->
+      if String.contains?(url, "sheets.googleapis.com"),
+        do: sheets_response(env, opts, test_pid),
+        else: kaapi_response(env, opts, test_pid)
+    end)
+  end
+
+  defp kaapi_response(%{method: :get}, _opts, _test_pid),
+    do: %Tesla.Env{status: 200, body: %{data: %{data: @models}}}
+
+  defp kaapi_response(%{method: :post, url: url, body: body}, opts, test_pid) do
+    failing? =
+      Keyword.get(opts, :post_status, 200) != 200 or
+        Enum.any?(Keyword.get(opts, :failing_uuids, []), &String.contains?(url, &1))
+
+    if failing? do
+      %Tesla.Env{
+        status: Keyword.get(opts, :post_status, 400),
+        body: %{error: "kaapi rejected the version"}
+      }
+    else
+      send(test_pid, {:kaapi_body, Jason.decode!(body)})
+      %Tesla.Env{status: 200, body: %{data: %{id: "kaapi-config-version", version: 7}}}
+    end
+  end
+
+  defp sheets_response(%{method: :post, body: body}, opts, test_pid) do
+    case Keyword.get(opts, :sheet_write_status, 200) do
+      200 ->
+        send(test_pid, {:sheet_append, Jason.decode!(body)["values"]})
+        %Tesla.Env{status: 200, body: Jason.encode!(%{updates: %{updatedRows: 1}})}
+
+      status ->
+        %Tesla.Env{status: status, body: Jason.encode!(%{error: %{message: "denied"}})}
+    end
+  end
+
+  defp sheets_response(%{method: :get, url: url}, opts, _test_pid) do
+    values = Keyword.get(opts, :sheet_values)
+
+    body =
+      cond do
+        String.contains?(url, "ZZ") ->
+          %{values: values}
+
+        String.contains?(url, "/values/") ->
+          %{values: values && [hd(values)]}
+
+        true ->
+          %{sheets: [%{properties: %{sheetId: 0, title: "Sheet1", index: 0}}]}
+      end
+
+    %Tesla.Env{status: 200, body: Jason.encode!(body)}
+  end
+
+  @doc "Every row appended to the mocked sheet so far, header row first."
+  @spec appended_sheet_rows() :: [[String.t()]]
+  def appended_sheet_rows(rows \\ []) do
+    receive do
+      {:sheet_append, values} -> appended_sheet_rows(rows ++ values)
+    after
+      0 -> rows
+    end
+  end
+end

@@ -104,6 +104,8 @@ defmodule Glific.Assistants do
            status: version.status,
            is_live: version.id == assistant.active_config_version_id,
            description: version.description,
+           deprecated_at: version.deprecated_at,
+           deprecation_reason: version.deprecation_reason,
            vector_store_data: build_vector_store_data(version),
            inserted_at: version.inserted_at,
            updated_at: version.updated_at
@@ -249,6 +251,225 @@ defmodule Glific.Assistants do
   end
 
   @doc """
+  Says whether the live version of a preloaded assistant (`:config_versions` and
+  `active_config_version: :knowledge_base_versions`) can be copied to `model`, or why not.
+  """
+  @spec copy_eligibility(Assistant.t(), String.t() | nil) :: :copy | {:skip, atom()}
+  def copy_eligibility(%Assistant{active_config_version: nil}, _model),
+    do: {:skip, :no_live_version}
+
+  def copy_eligibility(%Assistant{active_config_version: live} = assistant, model) do
+    cond do
+      live.model == model and pii_guardrail?(live) ->
+        {:skip, :already_current}
+
+      Enum.any?(assistant.config_versions, &(&1.status == :in_progress)) ->
+        {:skip, :version_in_progress}
+
+      is_nil(assistant.kaapi_uuid) ->
+        {:skip, :kaapi_uuid_missing}
+
+      knowledge_base_pending?(live) ->
+        {:skip, :knowledge_base_not_ready}
+
+      true ->
+        :copy
+    end
+  end
+
+  @doc """
+  Copies the live version of an assistant into a new major version on `model` with the PII
+  guardrail ensured, registers it with Kaapi and makes it live only once Kaapi accepts it.
+
+  A failed Kaapi call leaves the new version `:failed` and the live version untouched.
+  """
+  @spec copy_live_version(non_neg_integer(), map()) ::
+          {:ok, map()}
+          | {:skip, atom()}
+          | {:error, %{reason: String.t(), failed_version_id: non_neg_integer() | nil}}
+  def copy_live_version(assistant_id, %{model: model} = params) do
+    with {:ok, assistant} <- Repo.fetch_by(Assistant, %{id: assistant_id}),
+         assistant = preload_for_copy(assistant),
+         :copy <- copy_eligibility(assistant, model),
+         {:ok, kaapi_config, dropped_settings} <- build_copy_config(assistant, model, params) do
+      insert_and_activate_copy(assistant, kaapi_config, dropped_settings)
+    else
+      {:skip, reason} -> {:skip, reason}
+      {:error, reason} -> {:error, %{reason: copy_error_reason(reason), failed_version_id: nil}}
+    end
+  end
+
+  @doc "Previews what copying the live version to `model` would change, without writing anything."
+  @spec preview_copy(Assistant.t(), String.t()) ::
+          {:ok, %{pii_added: boolean(), dropped_settings: [String.t()]}} | {:error, String.t()}
+  def preview_copy(%Assistant{active_config_version: live} = assistant, model) do
+    with {:ok, _settings, dropped_settings} <-
+           copy_settings(live, model, assistant.organization_id) do
+      {:ok, %{pii_added: not pii_guardrail?(live), dropped_settings: dropped_settings}}
+    end
+  end
+
+  @spec preload_for_copy(Assistant.t()) :: Assistant.t()
+  defp preload_for_copy(assistant),
+    do:
+      Repo.preload(assistant, [
+        :config_versions,
+        active_config_version: :knowledge_base_versions
+      ])
+
+  @spec pii_guardrail?(AssistantConfigVersion.t()) :: boolean()
+  defp pii_guardrail?(config_version),
+    do: Enum.any?(config_version.input_guardrails, &(&1["type"] == "pii_remover"))
+
+  @spec knowledge_base_pending?(AssistantConfigVersion.t()) :: boolean()
+  defp knowledge_base_pending?(config_version),
+    do: Enum.any?(config_version.knowledge_base_versions, &(&1.status != :completed))
+
+  @spec build_copy_config(Assistant.t(), String.t(), map()) ::
+          {:ok, map(), [String.t()]} | {:error, any()}
+  defp build_copy_config(assistant, model, params) do
+    live = assistant.active_config_version
+
+    with {:ok, settings, dropped_settings} <-
+           copy_settings(live, model, assistant.organization_id) do
+      kaapi_config = %{
+        settings: settings,
+        input_guardrails: ensure_pii_guardrail(live.input_guardrails),
+        output_guardrails: live.output_guardrails,
+        model: model,
+        organization_id: assistant.organization_id,
+        name: assistant.name,
+        description: params[:description] || "Model change: #{live.model} -> #{model}",
+        knowledge_base_ids: Enum.map(live.knowledge_base_versions, & &1.llm_service_id),
+        prompt: live.prompt
+      }
+
+      {:ok, kaapi_config, dropped_settings}
+    end
+  end
+
+  @spec ensure_pii_guardrail([map()]) :: [map()]
+  defp ensure_pii_guardrail(guardrails) do
+    if Enum.any?(guardrails, &(&1["type"] == "pii_remover")),
+      do: guardrails,
+      else: guardrails ++ @default_input_guardrails
+  end
+
+  # A model's Kaapi config lists the settings it accepts; reasoning models run at low effort.
+  @spec copy_settings(AssistantConfigVersion.t(), String.t(), non_neg_integer()) ::
+          {:ok, map(), [String.t()]} | {:error, String.t()}
+  defp copy_settings(%{model: model, settings: settings}, model, _organization_id),
+    do: {:ok, settings, []}
+
+  defp copy_settings(%{settings: settings}, model, organization_id) do
+    with {:ok, accepted_keys} <- accepted_setting_keys(model, organization_id) do
+      {kept, dropped} = Map.split_with(settings, fn {key, _value} -> key in accepted_keys end)
+      kept = if "effort" in accepted_keys, do: Map.put(kept, "effort", "low"), else: kept
+
+      {:ok, kept, dropped |> Map.keys() |> Enum.sort()}
+    end
+  end
+
+  @spec accepted_setting_keys(String.t(), non_neg_integer()) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  defp accepted_setting_keys(model, organization_id) do
+    with {:ok, models} <- Kaapi.list_models(organization_id),
+         %{config: config} <- Enum.find(models, &(&1.model_name == model)) do
+      {:ok, config |> Map.keys() |> Enum.map(&to_string/1)}
+    else
+      _ -> {:error, "Kaapi has no config for model #{model}"}
+    end
+  end
+
+  @spec insert_and_activate_copy(Assistant.t(), map(), [String.t()]) ::
+          {:ok, map()} | {:error, map()}
+  defp insert_and_activate_copy(assistant, kaapi_config, dropped_settings) do
+    knowledge_base_version = List.first(assistant.active_config_version.knowledge_base_versions)
+
+    Multi.new()
+    |> Multi.run(:lock, fn repo, _changes ->
+      repo.query("SELECT pg_advisory_xact_lock($1)", [assistant.id])
+    end)
+    |> Multi.insert(
+      :config_version,
+      assistant
+      |> build_config_version_changeset(kaapi_config, knowledge_base_version)
+      |> Ecto.Changeset.put_change(:bump_type, :major)
+      |> Ecto.Changeset.put_change(:status, :in_progress)
+    )
+    |> maybe_link_knowledge_base(knowledge_base_version, assistant.organization_id)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{config_version: config_version}} ->
+        register_and_activate_copy(assistant, config_version, kaapi_config, dropped_settings)
+
+      {:error, _failed, reason, _changes} ->
+        {:error, %{reason: copy_error_reason(reason), failed_version_id: nil}}
+    end
+  end
+
+  @spec register_and_activate_copy(
+          Assistant.t(),
+          AssistantConfigVersion.t(),
+          map(),
+          [String.t()]
+        ) :: {:ok, map()} | {:error, map()}
+  defp register_and_activate_copy(assistant, config_version, kaapi_config, dropped_settings) do
+    live = assistant.active_config_version
+
+    with {:ok, _kaapi_config_id} <-
+           create_kaapi_config_version(assistant, config_version, kaapi_config),
+         copy = Repo.get!(AssistantConfigVersion, config_version.id),
+         {:ok, _assistant} <- repoint_live_version(assistant.id, live.id, copy.id) do
+      {:ok,
+       %{
+         from: live,
+         to: copy,
+         pii_added: not pii_guardrail?(live),
+         dropped_settings: dropped_settings
+       }}
+    else
+      {:error, reason} ->
+        {:error, %{reason: copy_error_reason(reason), failed_version_id: config_version.id}}
+    end
+  end
+
+  @spec copy_error_reason(any()) :: String.t()
+  defp copy_error_reason(reason) when is_binary(reason), do: reason
+  defp copy_error_reason(%{body: %{error: message}}) when is_binary(message), do: message
+  defp copy_error_reason(reason), do: Glific.SafeLog.safe_inspect(reason)
+
+  @doc """
+  Moves the live pointer from `expected_live_id` to `new_live_id`, only while the assistant is
+  still live on `expected_live_id`.
+  """
+  @spec repoint_live_version(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, Assistant.t()} | {:error, :live_version_changed | any()}
+  def repoint_live_version(assistant_id, expected_live_id, new_live_id) do
+    Multi.new()
+    |> Multi.run(:lock, fn repo, _changes ->
+      repo.query("SELECT pg_advisory_xact_lock($1)", [assistant_id])
+    end)
+    |> Multi.run(:assistant, fn repo, _changes ->
+      case repo.get(Assistant, assistant_id) do
+        %Assistant{active_config_version_id: ^expected_live_id} = assistant -> {:ok, assistant}
+        _ -> {:error, :live_version_changed}
+      end
+    end)
+    |> Multi.update(:updated_assistant, fn %{assistant: assistant} ->
+      Assistant.set_active_config_version_changeset(assistant, %{
+        active_config_version_id: new_live_id,
+        last_evaluation_run_id: latest_evaluation_run_id(new_live_id)
+      })
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{updated_assistant: assistant}} -> {:ok, assistant}
+      {:error, _failed, reason, _changes} -> {:error, reason}
+    end
+  end
+
+  @doc """
   Lists assistants from the unified API tables, transformed to legacy shape.
   """
 
@@ -325,7 +546,9 @@ defmodule Glific.Assistants do
     # migration, which lack a kaapi_job_id since they were synced directly
     # via the OpenAI API.
 
-    active_config_version = assistant.active_config_version
+    active_config_version =
+      assistant.active_config_version ||
+        %AssistantConfigVersion{status: nil, knowledge_base_versions: []}
 
     new_version_in_progress = assistant.config_versions != []
 
@@ -343,7 +566,7 @@ defmodule Glific.Assistants do
       output_guardrails: active_config_version.output_guardrails,
       model: active_config_version.model,
       instructions: active_config_version.prompt,
-      status: to_string(active_config_version.status),
+      status: active_config_version.status && to_string(active_config_version.status),
       new_version_in_progress: new_version_in_progress,
       live_version_label: AssistantConfigVersion.version_label(active_config_version),
       legacy: if(vector_store_data, do: vector_store_data.legacy, else: false),

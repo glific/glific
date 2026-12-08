@@ -1576,6 +1576,58 @@ defmodule Glific.Fixtures do
     assistant
   end
 
+  @doc """
+  Creates an assistant live on a config version of the given `:model`, `:settings`,
+  `:input_guardrails` and `:kaapi_uuid`, optionally linked to a knowledge base version in
+  `:knowledge_base_status`.
+  """
+  @spec model_assistant_fixture(map()) :: Assistant.t()
+  def model_assistant_fixture(attrs) do
+    organization_id = attrs.organization_id
+
+    assistant =
+      assistant_fixture(%{
+        organization_id: organization_id,
+        kaapi_uuid: Map.get(attrs, :kaapi_uuid, "kaapi_uuid_#{Ecto.UUID.generate()}")
+      })
+
+    config_version =
+      assistant_config_version_fixture(%{
+        assistant_id: assistant.id,
+        organization_id: organization_id,
+        kaapi_version_number: 1,
+        model: Map.get(attrs, :model, "gpt-4o"),
+        settings: Map.get(attrs, :settings, %{"temperature" => 1.0}),
+        input_guardrails: Map.get(attrs, :input_guardrails, [])
+      })
+
+    if status = attrs[:knowledge_base_status] do
+      knowledge_base_version =
+        knowledge_base_version_fixture(%{organization_id: organization_id, status: status})
+
+      now = Elixir.DateTime.truncate(Elixir.DateTime.utc_now(), :second)
+
+      Repo.insert_all("assistant_config_version_knowledge_base_versions", [
+        %{
+          assistant_config_version_id: config_version.id,
+          knowledge_base_version_id: knowledge_base_version.id,
+          organization_id: organization_id,
+          inserted_at: now,
+          updated_at: now
+        }
+      ])
+    end
+
+    {:ok, assistant} =
+      assistant
+      |> Assistant.set_active_config_version_changeset(%{
+        active_config_version_id: config_version.id
+      })
+      |> Repo.update()
+
+    assistant
+  end
+
   @doc "Creates a knowledge base fixture"
   @spec knowledge_base_fixture(map()) :: KnowledgeBase.t()
   def knowledge_base_fixture(attrs) do

@@ -3836,4 +3836,35 @@ defmodule Glific.AssistantsTest do
       assert Repo.get!(Assistant, assistant.id).last_evaluation_run_id == nil
     end
   end
+
+  describe "assistants without a live version" do
+    test "list_assistants/1 and get_assistant/1 return them without crashing",
+         %{organization_id: organization_id} do
+      assistant = Fixtures.assistant_fixture(%{organization_id: organization_id})
+
+      Fixtures.assistant_config_version_fixture(%{
+        assistant_id: assistant.id,
+        organization_id: organization_id
+      })
+
+      expected = %{
+        model: nil,
+        instructions: nil,
+        status: nil,
+        temperature: nil,
+        effort: nil,
+        live_version_label: nil,
+        vector_store_data: nil,
+        legacy: false,
+        active_config_version_id: nil
+      }
+
+      assert [listed] = Assistants.list_assistants(%{filter: %{name: assistant.name}})
+      assert Map.take(listed, Map.keys(expected)) == expected
+      assert listed.name == assistant.name
+
+      assert {:ok, fetched} = Assistants.get_assistant(assistant.id)
+      assert Map.take(fetched, Map.keys(expected)) == expected
+    end
+  end
 end
