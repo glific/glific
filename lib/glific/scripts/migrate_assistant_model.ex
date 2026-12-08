@@ -6,7 +6,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   For an assistant live on the source model, a new major version is copied from the live one
   (same prompt, knowledge base and guardrails, settings filtered to what the target accepts,
   reasoning `effort` kept, or `"low"` when unset), registered in Kaapi and only then made live.
-  Drafts of the assistant on the source model are stamped deprecated in the same transaction. A
+  Versions of the assistant on the source model are stamped deprecated in the same transaction. A
   live version on another model without the PII guardrail gets a copy on the same model (`add_pii`).
 
   Run it from IEx by one admin in a quiet window: the script takes no locks, so nobody should
@@ -36,7 +36,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   The first call is a dry run: it only prints the actions. `org_ids` is a list or `:all`;
   `sleep_ms` pauses between assistants. Rollback only moves the live pointer back, without
-  calling Kaapi, and leaves the draft stamps in place.
+  calling Kaapi, and leaves the stamps in place.
   """
 
   import Ecto.Query
@@ -52,7 +52,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   alias Glific.ThirdParty.Kaapi
 
   @columns ~w(run_id at org_id org assistant_id assistant action from_version_id from_model
-    to_model to_version_id deprecated_draft_ids status reason)a
+    to_model to_version_id deprecated_version_ids status reason)a
 
   @header_error "the sheet's first row must be the journal header (M.columns())"
 
@@ -103,7 +103,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @doc "Lists assistants live on `:source`, without the PII guardrail, or with unstamped source drafts."
+  @doc "Lists assistants live on `:source`, without the PII guardrail, or with unstamped source versions."
   @spec verify(keyword()) :: [map()] | {:error, any()}
   def verify(opts) do
     with {:ok, orgs} <- list_organizations(Keyword.get(opts, :org_ids, :all)) do
@@ -126,7 +126,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     for {problem, true} <- [
           live_on_source: live != nil and live.model == source,
           pii_guardrail_missing: live != nil and not pii?(live),
-          source_drafts_not_stamped: Enum.any?(versions, &unstamped_draft?(&1, source))
+          source_versions_not_stamped: Enum.any?(versions, &unstamped_source?(&1, live, source))
         ],
         do: problem
   end
@@ -350,8 +350,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
     with :ok <- append(ctx, started),
          {:ok, copy} <- create_copy(assistant, entry),
-         {:ok, draft_ids} <- go_live(assistant, copy.id, entry, ctx),
-         entry = %{entry | to_version_id: copy.id, deprecated_draft_ids: draft_ids},
+         {:ok, version_ids} <- go_live(assistant, copy.id, entry, ctx),
+         entry = %{entry | to_version_id: copy.id, deprecated_version_ids: version_ids},
          :ok <- append(ctx, journal_row(ctx, entry, :succeeded)) do
       {:ok, %{entry | status: :succeeded}}
     end
@@ -423,7 +423,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
                last_evaluation_run_id: nil
              })
              |> Repo.update() do
-        if entry.action == :migrate, do: stamp_source_drafts(assistant.id, ctx), else: []
+        if entry.action == :migrate,
+          do: stamp_source_versions(assistant.id, copy_id, ctx),
+          else: []
       else
         {:error, reason} -> Repo.rollback(reason)
         _not_ready -> Repo.rollback("The copied version is not ready in Kaapi")
@@ -431,11 +433,11 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end)
   end
 
-  @spec stamp_source_drafts(non_neg_integer(), map()) :: [non_neg_integer()]
-  defp stamp_source_drafts(assistant_id, ctx) do
+  @spec stamp_source_versions(non_neg_integer(), non_neg_integer(), map()) :: [non_neg_integer()]
+  defp stamp_source_versions(assistant_id, copy_id, ctx) do
     {_count, ids} =
       AssistantConfigVersion
-      |> where([v], v.assistant_id == ^assistant_id and v.minor_version > 0)
+      |> where([v], v.assistant_id == ^assistant_id and v.id != ^copy_id)
       |> where([v], v.model == ^ctx.source and is_nil(v.deprecated_at))
       |> select([v], v.id)
       |> Repo.update_all(
@@ -614,7 +616,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp journal_row(ctx, entry, status, extra \\ []) do
     entry
     |> Map.merge(%{run_id: ctx.run_id, at: now(), status: status})
-    |> Map.update!(:deprecated_draft_ids, &Enum.join(&1, ","))
+    |> Map.update!(:deprecated_version_ids, &Enum.join(&1, ","))
     |> Map.merge(Map.new(extra))
   end
 
@@ -633,7 +635,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         from_model: live && live.model,
         to_model: nil,
         to_version_id: nil,
-        deprecated_draft_ids: [],
+        deprecated_version_ids: [],
         status: if(action, do: :planned, else: :skipped),
         reason: nil
       },
@@ -653,9 +655,16 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @spec pii?(AssistantConfigVersion.t()) :: boolean()
   defp pii?(version), do: Enum.any?(version.input_guardrails, &(&1["type"] == "pii_remover"))
 
-  @spec unstamped_draft?(AssistantConfigVersion.t(), String.t() | nil) :: boolean()
-  defp unstamped_draft?(version, source),
-    do: version.minor_version > 0 and version.model == source and is_nil(version.deprecated_at)
+  @spec unstamped_source?(
+          AssistantConfigVersion.t(),
+          AssistantConfigVersion.t() | nil,
+          String.t() | nil
+        ) ::
+          boolean()
+  defp unstamped_source?(version, live, source),
+    do:
+      version.model == source and is_nil(version.deprecated_at) and
+        version.id != (live && live.id)
 
   @spec now() :: String.t()
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()

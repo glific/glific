@@ -145,11 +145,12 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   end
 
   describe "run/3" do
-    test "journals started then succeeded and stamps only source-model drafts", %{
+    test "journals started then succeeded and stamps every source-model version", %{
       organization_id: organization_id
     } do
       migrate = assistant(organization_id, %{settings: %{"temperature" => 0.5}})
       source_draft = draft(migrate)
+      older_major = draft(migrate, %{minor_version: 0})
       other_draft = draft(migrate, %{model: "gpt-4.1"})
       from_id = migrate.active_config_version_id
       Repo.update_all(Assistant, set: [last_evaluation_run_id: nil])
@@ -167,12 +168,17 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert %{deprecated_at: %DateTime{}, deprecation_reason: reason} = version(source_draft.id)
       assert reason =~ "gpt-4o"
       assert %{deprecated_at: nil} = version(other_draft.id)
-      assert %{deprecated_at: nil} = version(from_id)
+      assert %{deprecated_at: %DateTime{}} = version(from_id)
+      assert %{deprecated_at: %DateTime{}} = version(older_major.id)
+      assert %{deprecated_at: nil} = version(live.id)
 
       assert [started, succeeded] = appended_sheet_rows()
       assert statuses([started, succeeded]) == ["started", "succeeded"]
       assert Enum.at(succeeded, 10) == to_string(live.id)
-      assert Enum.at(succeeded, 11) == to_string(source_draft.id)
+
+      assert succeeded |> Enum.at(11) |> String.split(",") |> Enum.sort() ==
+               Enum.sort(Enum.map([from_id, source_draft.id, older_major.id], &to_string/1))
+
       assert Enum.at(started, 10) == ""
       assert_received {:sheet_value_input_option, "RAW"}
       assert Enum.all?(value_input_options(), &(&1 == "RAW"))
@@ -515,10 +521,24 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     end
   end
 
+  describe "rollback/2 stamps" do
+    test "the restored live version keeps its stamp", %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
+      from_id = migrate.active_config_version_id
+      assert {:ok, _report} = run!(organization_id)
+      mock_apis(sheet_values: journal())
+
+      assert {:ok, [%{status: :rolled_back}]} = M.rollback(@sheet_url, org_ids: [organization_id])
+      assert reload(migrate).active_config_version_id == from_id
+      assert %{deprecated_at: %DateTime{}} = version(from_id)
+    end
+  end
+
   describe "verify/1" do
-    test "lists live source, missing PII and unstamped source drafts, then comes clean", %{
-      organization_id: organization_id
-    } do
+    test "lists live source, missing PII and unstamped non-live source versions, then comes clean",
+         %{
+           organization_id: organization_id
+         } do
       migrate = assistant(organization_id)
       draft(migrate)
 
@@ -530,11 +550,18 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert problems == [
                :live_on_source,
                :pii_guardrail_missing,
-               :source_drafts_not_stamped
+               :source_versions_not_stamped
              ]
 
       assert {:ok, _report} = run!(organization_id)
       assert M.verify(source: "gpt-4o", org_ids: [organization_id]) == []
+    end
+
+    test "does not flag the live version as unstamped", %{organization_id: organization_id} do
+      assistant(organization_id)
+
+      assert [%{problems: [:live_on_source, :pii_guardrail_missing]}] =
+               M.verify(source: "gpt-4o", org_ids: [organization_id])
     end
   end
 end
