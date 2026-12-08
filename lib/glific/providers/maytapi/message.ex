@@ -267,6 +267,19 @@ defmodule Glific.Providers.Maytapi.Message do
     }
   end
 
+  @doc """
+  Maps a message-format poll vote onto the poll message it refers to and the option whose count changed
+  """
+  @spec receive_poll_vote(map()) :: map()
+  def receive_poll_vote(params) do
+    payload = params["message"]
+
+    %{
+      "msgId" => payload["parentMsgId"],
+      "option" => payload["currentVoteOption"]
+    }
+  end
+
   # Maytapi delivers a blank `user.phone` for participants in privacy-enabled
   # (LID) WhatsApp groups. When the participant is a regular `@c.us` user the
   # real number is still present as the trailing segment of the message id, so

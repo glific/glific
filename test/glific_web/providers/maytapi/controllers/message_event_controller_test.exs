@@ -13,7 +13,9 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
     Fixtures,
     Providers.Maytapi.Message,
     Repo,
+    WAGroup.PendingPollVoteWorker,
     WAGroup.PendingReactionWorker,
+    WAGroup.PollVoteRefreshWorker,
     WAGroup.WAMessage,
     WAGroup.WaReaction
   }
@@ -384,12 +386,181 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
     end
   end
 
+  describe "message-format poll vote" do
+    @poll_api_id "c41b7e10-c710-11ee-a8e7-5fbaaf152c1d"
+
+    setup %{organization_id: organization_id, wa_group: wa_group} do
+      poll =
+        Fixtures.wa_message_fixture(%{
+          organization_id: organization_id,
+          wa_group_id: wa_group.id,
+          flow: :outbound,
+          type: :poll,
+          bsp_id: @poll_api_id,
+          poll_content: %{
+            "text" => "Will you try this?",
+            "options" => [
+              %{"id" => 0, "name" => "Yes", "voters" => [], "votes" => 0},
+              %{"id" => 1, "name" => "No", "voters" => [], "votes" => 2}
+            ]
+          }
+        })
+
+      %{poll: poll}
+    end
+
+    defp poll_vote(option) do
+      %{
+        "type" => "message",
+        "conversation" => @group_bsp_id,
+        "receiver" => "917834811114",
+        "message" => %{
+          "id" => "false_#{@group_bsp_id}_VOTE01_#{@reactor_phone}@c.us",
+          "currentVoteOption" => option,
+          "only_one" => true,
+          "parentMsgId" => @poll_api_id,
+          "text" => "Will you try this?",
+          "type" => "pollVoteUpdate"
+        },
+        "user" => %{"id" => "#{@reactor_phone}@c.us", "phone" => @reactor_phone}
+      }
+    end
+
+    defp option_votes(poll_id) do
+      Repo.get!(WAMessage, poll_id).poll_content["options"]
+      |> Map.new(&{&1["name"], &1["votes"]})
+    end
+
+    defp wait_for_votes(poll_id, expected, attempts \\ 50)
+    defp wait_for_votes(poll_id, _expected, 0), do: option_votes(poll_id)
+
+    defp wait_for_votes(poll_id, expected, attempts) do
+      votes = option_votes(poll_id)
+
+      if votes == expected do
+        votes
+      else
+        Process.sleep(50)
+        wait_for_votes(poll_id, expected, attempts - 1)
+      end
+    end
+
+    test "is routed to the poll vote handler and sets the option's current count",
+         %{conn: conn, poll: poll} do
+      conn = post(conn, "/maytapi", poll_vote(%{"id" => 0, "name" => "Yes", "votes" => 3}))
+
+      assert conn.private.phoenix_action == :poll_vote
+      assert json_response(conn, 200) == nil
+      assert %{"Yes" => 3, "No" => 2} == wait_for_votes(poll.id, %{"Yes" => 3, "No" => 2})
+    end
+
+    test "a withdrawn vote lowers the option's count and keeps the other options",
+         %{organization_id: organization_id, poll: poll} do
+      assert {:ok, _poll} =
+               %{"id" => 1, "name" => "No", "votes" => 1}
+               |> poll_vote()
+               |> Message.receive_poll_vote()
+               |> GroupMessage.receive_poll_vote(organization_id)
+
+      assert %{"Yes" => 0, "No" => 1} == option_votes(poll.id)
+
+      assert [%{"voters" => []}, %{"voters" => []}] =
+               Repo.get!(WAMessage, poll.id).poll_content["options"]
+
+      assert_enqueued(
+        worker: PollVoteRefreshWorker,
+        args: %{wa_message_id: poll.id, organization_id: organization_id}
+      )
+    end
+
+    test "matches the poll by its WhatsApp id once the delivery ack stored the key id",
+         %{organization_id: organization_id, poll: poll} do
+      poll_key_id = "3EB0C0FFEE0000000009"
+      poll_whatsapp_id = "true_#{@group_bsp_id}_#{poll_key_id}_143851234567890@lid"
+
+      GroupMessage.update_bsp_status(
+        @poll_api_id,
+        :delivered,
+        organization_id,
+        "true_#{@group_bsp_id}_#{poll_key_id}_917834811114@c.us"
+      )
+
+      assert {:ok, _poll} =
+               %{"id" => 0, "name" => "Yes", "votes" => 1}
+               |> poll_vote()
+               |> put_in(["message", "parentMsgId"], poll_whatsapp_id)
+               |> Message.receive_poll_vote()
+               |> GroupMessage.receive_poll_vote(organization_id)
+
+      assert %{"Yes" => 1, "No" => 2} == option_votes(poll.id)
+    end
+
+    test "a vote for an unknown poll changes nothing",
+         %{organization_id: organization_id, poll: poll} do
+      assert {:error, :not_found} =
+               %{"id" => 0, "name" => "Yes", "votes" => 1}
+               |> poll_vote()
+               |> put_in(["message", "parentMsgId"], "d0000000-0000-0000-0000-000000000000")
+               |> Message.receive_poll_vote()
+               |> GroupMessage.receive_poll_vote(organization_id)
+
+      assert_enqueued(
+        worker: PendingPollVoteWorker,
+        args: %{msg_id: "d0000000-0000-0000-0000-000000000000"}
+      )
+
+      assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+    end
+
+    test "a vote for an option the poll does not have is left to the refresh, not skipped",
+         %{organization_id: organization_id, poll: poll} do
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, :unknown_poll_option} =
+                   %{"id" => 5, "name" => "Maybe", "votes" => 1}
+                   |> poll_vote()
+                   |> Message.receive_poll_vote()
+                   |> GroupMessage.receive_poll_vote(organization_id)
+        end)
+
+      refute log =~ "Skipping Maytapi poll vote"
+      assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+
+      assert_enqueued(
+        worker: PollVoteRefreshWorker,
+        args: %{wa_message_id: poll.id, organization_id: organization_id}
+      )
+    end
+
+    test "a vote without a usable option changes no count but still schedules a refresh",
+         %{organization_id: organization_id, poll: poll} do
+      for option <- [nil, %{"id" => 0, "votes" => 1}, %{"name" => "Yes", "votes" => "1"}] do
+        assert {:error, :missing_vote_option} =
+                 option
+                 |> poll_vote()
+                 |> Message.receive_poll_vote()
+                 |> GroupMessage.receive_poll_vote(organization_id)
+      end
+
+      assert %{"Yes" => 0, "No" => 2} == option_votes(poll.id)
+
+      assert_enqueued(
+        worker: PollVoteRefreshWorker,
+        args: %{wa_message_id: poll.id, organization_id: organization_id}
+      )
+    end
+  end
+
   describe "unhandled message events" do
     test "are acknowledged by the default controller", %{conn: conn} do
       poll_vote =
         @parent_whatsapp_id
         |> message_format_reaction()
-        |> put_in(["message", "type"], "pollVoteUpdate")
+        |> put_in(["message", "type"], "call_log")
 
       level = Logger.level()
       Logger.configure(level: :info)
@@ -400,11 +571,11 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventControllerTest do
           conn = post(conn, "/maytapi", poll_vote)
 
           assert conn.private.phoenix_controller == DefaultController
-          assert conn.params["unknown"] == ["message", "pollVoteUpdate"]
+          assert conn.params["unknown"] == ["message", "call_log"]
           assert json_response(conn, 200) == nil
         end)
 
-      assert log =~ "Unhandled Maytapi event message/pollVoteUpdate"
+      assert log =~ "Unhandled Maytapi event message/call_log"
     end
   end
 end

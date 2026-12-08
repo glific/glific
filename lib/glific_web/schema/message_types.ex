@@ -7,7 +7,8 @@ defmodule GlificWeb.Schema.MessageTypes do
 
   alias Glific.{
     Messages.Message,
-    Repo
+    Repo,
+    WAGroup.WAMessage
   }
 
   alias GlificWeb.{
@@ -143,7 +144,14 @@ defmodule GlificWeb.Schema.MessageTypes do
 
     field :group_id, :integer
     field :context_id, :string
-    field :poll_content, :json
+
+    field :poll_content, :json do
+      resolve(fn wa_message, _, %{context: %{current_user: user}} ->
+        if Enum.member?(user.roles, :staff),
+          do: {:ok, WAMessage.mask_poll_voters(wa_message.poll_content)},
+          else: {:ok, wa_message.poll_content}
+      end)
+    end
 
     field :context_message, :wa_message do
       resolve(dataloader(Repo, use_parent: true))
