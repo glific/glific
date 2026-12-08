@@ -128,7 +128,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @spec problems(Assistant.t(), String.t() | nil) :: [atom()]
+  @spec problems(Assistant.t(), [String.t()]) :: [atom()]
   defp problems(%Assistant{active_config_version: live, config_versions: versions}, sources) do
     for {problem, true} <- [
           live_on_deprecated_model: live != nil and live.model in sources,
@@ -323,10 +323,12 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   end
 
   defp run_action({action, to_model}, assistant, org, %{dry_run?: true} = ctx) do
+    live = assistant.active_config_version
+    pii = if pii?(live), do: "PII guardrail already on", else: "PII guardrail added"
+
     print(
       ctx,
-      "org #{org.id} assistant #{assistant.id}: #{action} " <>
-        "#{assistant.active_config_version.model} -> #{to_model}"
+      "org #{org.id} assistant #{assistant.id}: #{action} #{live.model} -> #{to_model}, #{pii}"
     )
 
     {:ok, [entry(org, assistant, action, to_model: to_model)]}
@@ -433,10 +435,24 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       model: entry.to_model,
       organization_id: assistant.organization_id,
       name: assistant.name,
-      description: "Model migration: #{live.model} -> #{entry.to_model}",
+      description: version_description(live, entry),
       knowledge_base_ids: Enum.map(List.wrap(knowledge_base_version), & &1.llm_service_id),
       prompt: live.prompt
     }
+  end
+
+  @spec version_description(AssistantConfigVersion.t(), map()) :: String.t()
+  defp version_description(live, entry) do
+    changes =
+      [
+        entry.action == :migrate &&
+          "model migrated from #{live.model} (deprecated) to #{entry.to_model}",
+        not pii?(live) && "PII guardrail added"
+      ]
+      |> Enum.filter(&is_binary/1)
+      |> Enum.join(" and ")
+
+    "Updated by System: #{changes}."
   end
 
   @spec copy_settings(AssistantConfigVersion.t(), String.t(), non_neg_integer()) ::

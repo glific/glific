@@ -170,6 +170,14 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   end
 
   describe "run/1 dry run" do
+    test "says when the PII guardrail is already on", %{organization_id: organization_id} do
+      assistant(organization_id, %{input_guardrails: [%{"type" => "pii_remover"}]})
+
+      output = capture_io(fn -> assert {:ok, [_entry]} = M.run(org_ids: [organization_id]) end)
+
+      assert output =~ "migrate gpt-4o -> gpt-6-luna, PII guardrail already on"
+    end
+
     test "prints the actions and writes nothing", %{organization_id: organization_id} do
       migrate = assistant(organization_id)
       draft(migrate)
@@ -181,7 +189,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
                    M.run(org_ids: [organization_id])
         end)
 
-      assert output =~ "migrate gpt-4o -> gpt-6-luna"
+      assert output =~ "migrate gpt-4o -> gpt-6-luna, PII guardrail added"
       assert appended_sheet_rows() == []
       assert versions_of(migrate) == before_versions
       assert reload(migrate).active_config_version_id == migrate.active_config_version_id
@@ -206,7 +214,11 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live.id != from_id
       assert %{model: "gpt-6-luna", settings: %{"effort" => "low"}, status: :ready} = live
       assert live.input_guardrails == [%{"type" => "pii_remover"}]
-      assert live.description == "Model migration: gpt-4o -> gpt-6-luna"
+
+      assert live.description ==
+               "Updated by System: model migrated from gpt-4o (deprecated) to gpt-6-luna " <>
+                 "and PII guardrail added."
+
       assert live.kaapi_version_number == 7
       assert is_nil(reload(migrate).last_evaluation_run_id)
 
@@ -260,6 +272,9 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert {:ok, [%{action: :add_pii, to_model: "gpt-5.4"}]} = run!(organization_id)
 
       assert %{model: "gpt-5.4", input_guardrails: [%{"type" => "pii_remover"}]} =
+               version(reload(add_pii).active_config_version_id)
+
+      assert %{description: "Updated by System: PII guardrail added."} =
                version(reload(add_pii).active_config_version_id)
 
       assert %{deprecated_at: nil} = version(draft.id)
@@ -501,6 +516,20 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert {:ok, []} = run!(organization_id)
     end
 
+    test "a version that already has PII only mentions the model", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id, %{input_guardrails: [%{"type" => "pii_remover"}]})
+
+      assert {:ok, [%{status: :succeeded}]} = run!(organization_id)
+
+      assert %{
+               description:
+                 "Updated by System: model migrated from gpt-4o (deprecated) to gpt-6-luna.",
+               input_guardrails: [%{"type" => "pii_remover"}]
+             } = version(reload(migrate).active_config_version_id)
+    end
+
     test "models overrides the default mapping", %{organization_id: organization_id} do
       migrate = assistant(organization_id, %{model: "gpt-5.4"})
 
@@ -529,7 +558,8 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
           assert untouched_id == untouched.id
         end)
 
-      assert output =~ "assistant #{untouched.id}: migrate gpt-4o -> gpt-6-luna"
+      assert output =~
+               "assistant #{untouched.id}: migrate gpt-4o -> gpt-6-luna, PII guardrail added"
     end
   end
 
