@@ -1631,6 +1631,30 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
                AIEvaluations.create_evaluation(nil, args.("no_number"), resolution)
     end
 
+    test "rejects a deprecated config version", %{
+      staff: user,
+      assistant_config_version: assistant_config_version,
+      golden_qa: golden_qa
+    } do
+      Repo.update_all(
+        from(v in Glific.Assistants.AssistantConfigVersion,
+          where: v.id == ^assistant_config_version.id
+        ),
+        set: [deprecated_at: DateTime.utc_now()]
+      )
+
+      args = %{
+        input: %{
+          golden_qa_id: golden_qa.id,
+          evaluation_name: "deprecated",
+          config_id: assistant_config_version.id
+        }
+      }
+
+      assert {:error, "A deprecated version cannot be evaluated"} =
+               AIEvaluations.create_evaluation(nil, args, %{context: %{current_user: user}})
+    end
+
     test "returns error when golden_qa_id does not exist", %{
       staff: user,
       assistant_config_version: assistant_config_version

@@ -46,6 +46,19 @@ defmodule Glific.Sheets.GoogleSheets do
   end
 
   @doc """
+  Get the values of `range` from the spreadsheet; an unqualified range reads its first tab.
+  """
+  @spec get_values(non_neg_integer(), String.t(), String.t()) ::
+          {:ok, list(list(String.t()))} | {:error, any()}
+  def get_values(org_id, spreadsheet_id, range) do
+    with {:ok, %{conn: conn}} <- fetch_credentials(org_id),
+         {:ok, response} <-
+           Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, range) do
+      {:ok, response.values || []}
+    end
+  end
+
+  @doc """
   Insert new row to the spreadsheet; `value_input_option: "RAW"` stores values exactly as sent.
   """
   @spec insert_row(non_neg_integer(), String.t(), map(), keyword()) ::

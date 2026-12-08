@@ -408,6 +408,7 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
               organization_id: user.organization_id
             })},
          {:config_ready, true} <- {:config_ready, evaluable_config_version?(config_version)},
+         {:config_current, true} <- {:config_current, is_nil(config_version.deprecated_at)},
          config_version = Repo.preload(config_version, :assistant),
          {:golden_qa, {:ok, golden_qa}} <-
            {:golden_qa,
@@ -448,6 +449,9 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
 
       {:config_ready, false} ->
         {:error, "The specified config version is not ready to be evaluated."}
+
+      {:config_current, false} ->
+        {:error, "A deprecated version cannot be evaluated"}
 
       {:golden_qa, {:error, _}} ->
         {:error,

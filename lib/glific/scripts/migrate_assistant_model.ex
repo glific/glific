@@ -427,13 +427,13 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   defp copy_settings(%{settings: settings}, model, organization_id) do
     with {:ok, models} <- Kaapi.list_models(organization_id),
-         %{config: config} <- Enum.find(models, &(&1.model_name == model)) do
+         %{config: %{} = config} <- Enum.find(models, &(&1.model_name == model)) do
       accepted = config |> Map.keys() |> Enum.map(&to_string/1)
       kept = Map.filter(settings, fn {key, _value} -> key in accepted end)
       {:ok, if("effort" in accepted, do: Map.put_new(kept, "effort", "low"), else: kept)}
     else
-      nil -> {:error, "Kaapi has no config for model #{model}"}
       {:error, reason} -> {:error, reason}
+      _no_config -> {:error, "Kaapi returned no config for model #{model}"}
     end
   end
 
@@ -557,10 +557,12 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     run_id = opts[:run_id]
 
     with true <- is_binary(run_id),
-         {:ok, rows} <- read_journal(opts[:sheet_url]) do
-      {:ok, for(%{"run_id" => ^run_id} = row <- rows, into: %{}, do: {row["assistant_id"], row})}
+         {:ok, rows} <- read_journal(opts[:sheet_url]),
+         [_ | _] = rows <- Enum.filter(rows, &(&1["run_id"] == run_id)) do
+      {:ok, Map.new(rows, &{&1["assistant_id"], &1})}
     else
       false -> {:ok, %{}}
+      [] -> {:error, "no journal rows for run_id #{run_id}"}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -577,11 +579,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
     with %AssistantConfigVersion{} <-
            Repo.get_by(AssistantConfigVersion, id: from_id, assistant_id: assistant_id),
-         %Assistant{} = assistant <- Repo.get(Assistant, assistant_id),
-         {:ok, _assistant} <-
-           assistant
-           |> Assistant.set_active_config_version_changeset(%{active_config_version_id: from_id})
-           |> Repo.update(),
+         {1, _} <- repoint(assistant_id, String.to_integer(row["to_version_id"]), from_id),
          :ok <- append(%{sheet_url: sheet_url}, rolled_back) do
       {:ok, [%{org_id: org_id, assistant_id: assistant_id, status: :rolled_back}]}
     else
@@ -589,9 +587,32 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         reason = "journal write failed: #{text(reason)}"
         {:stopped, %{org_id: org_id, assistant_id: assistant_id, reason: reason}}
 
+      {0, _} ->
+        {:ok,
+         [
+           %{
+             org_id: org_id,
+             assistant_id: assistant_id,
+             status: :skipped,
+             reason: :live_version_changed
+           }
+         ]}
+
       _skipped ->
         {:ok, [%{org_id: org_id, assistant_id: assistant_id, status: :skipped}]}
     end
+  end
+
+  @spec repoint(non_neg_integer(), non_neg_integer(), non_neg_integer()) :: {integer(), nil}
+  defp repoint(assistant_id, to_id, from_id) do
+    Assistant
+    |> where([a], a.id == ^assistant_id and a.active_config_version_id == ^to_id)
+    |> Repo.update_all(
+      set: [
+        active_config_version_id: from_id,
+        updated_at: DateTime.truncate(DateTime.utc_now(), :second)
+      ]
+    )
   end
 
   @spec pending_rollback?(map(), MapSet.t(), keyword()) :: boolean()
@@ -619,8 +640,14 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   @spec read_journal(String.t()) :: {:ok, [map()]} | {:error, any()}
   defp read_journal(sheet_url) do
-    with {:ok, rows} <- GoogleSheets.read_sheet_data(Saas.organization_id(), sheet_url),
-         do: {:ok, for({:ok, row} <- rows, do: row)}
+    range = "A:#{<<?A + length(@columns) - 1>>}"
+    spreadsheet_id = Sheets.extract_spreadsheet_id(sheet_url)
+    padding = List.duplicate("", length(@columns))
+
+    with {:ok, rows} <- GoogleSheets.get_values(Saas.organization_id(), spreadsheet_id, range) do
+      {:ok,
+       for(row <- Enum.drop(rows, 1), do: columns() |> Enum.zip(row ++ padding) |> Map.new())}
+    end
   end
 
   @spec append(map(), map()) :: :ok | {:error, {:sheet, any()}}

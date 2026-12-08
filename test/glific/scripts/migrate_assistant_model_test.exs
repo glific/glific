@@ -335,6 +335,16 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert reload(first).active_config_version_id == from_id
     end
 
+    test "a target model without a config stops the run", %{organization_id: organization_id} do
+      first = assistant(organization_id)
+      mock_apis(models: [%{provider: "openai", model_name: "gpt-6-luna"}])
+
+      assert {:stopped, %{reason: "Kaapi returned no config for model gpt-6-luna"}} =
+               run!(organization_id)
+
+      assert reload(first).active_config_version_id == first.active_config_version_id
+    end
+
     test "a failed started write stops before anything changes", %{
       organization_id: organization_id
     } do
@@ -389,6 +399,17 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   end
 
   describe "run/3 resume" do
+    test "refuses a run id the journal has no rows for", %{organization_id: organization_id} do
+      first = assistant(organization_id)
+      mock_apis(sheet_values: journal([journal_row(%{"run_id" => "other"})]))
+
+      assert {:error, "no journal rows for run_id run-typo"} =
+               run!(organization_id, run_id: "run-typo")
+
+      assert appended_sheet_rows() == []
+      assert reload(first).active_config_version_id == first.active_config_version_id
+    end
+
     test "finishes the assistants a stopped run left", %{organization_id: organization_id} do
       first = assistant(organization_id, %{kaapi_uuid: "uuid-first"})
       second = assistant(organization_id)
@@ -535,6 +556,39 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       assert reload(first).active_config_version_id == live_ids[first.id]
       assert reload(second).active_config_version_id == second.active_config_version_id
+    end
+  end
+
+  describe "rollback/2 guards" do
+    test "reads and writes the first tab whatever the url gid", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id)
+      from_id = migrate.active_config_version_id
+      url = String.replace(@sheet_url, "gid=0", "gid=123")
+
+      assert {:ok, _report} = run!(organization_id, sheet_url: url)
+      mock_apis(sheet_values: journal())
+
+      assert {:ok, [%{status: :rolled_back}]} = M.rollback(url, org_ids: [organization_id])
+      assert reload(migrate).active_config_version_id == from_id
+    end
+
+    test "skips an assistant whose live version changed since the migration", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id)
+      assert {:ok, _report} = run!(organization_id)
+      rows = appended_sheet_rows()
+      other = draft(migrate, %{model: "gpt-4.1"})
+      Repo.update_all(Assistant, set: [active_config_version_id: other.id])
+      mock_apis(sheet_values: journal(rows))
+
+      assert {:ok, [%{status: :skipped, reason: :live_version_changed}]} =
+               M.rollback(@sheet_url, org_ids: [organization_id])
+
+      assert reload(migrate).active_config_version_id == other.id
+      assert appended_sheet_rows() == []
     end
   end
 
