@@ -3,12 +3,15 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
   import Ecto.Query
   import Glific.AssistantModelHelpers
+  import Mock
 
   alias Glific.Assistants
   alias Glific.Assistants.Assistant
   alias Glific.Assistants.AssistantConfigVersion
+  alias Glific.Assistants.KnowledgeBaseVersion
   alias Glific.Fixtures
   alias Glific.Repo
+  alias Glific.ThirdParty.Kaapi
 
   setup %{organization_id: organization_id} do
     Fixtures.kaapi_credential_fixture(%{organization_id: organization_id})
@@ -19,6 +22,15 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
   defp versions(assistant),
     do: Repo.all(from(v in AssistantConfigVersion, where: v.assistant_id == ^assistant.id))
+
+  defp copy(assistant, model) do
+    live_id = Repo.get!(Assistant, assistant.id).active_config_version_id
+
+    Assistants.copy_live_version(assistant.id, %{
+      model: model,
+      expected_live_version_id: live_id
+    })
+  end
 
   describe "copy_live_version/2" do
     test "copies the live version to the target model without a knowledge base",
@@ -35,7 +47,7 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
       from_id = assistant.active_config_version_id
 
       assert {:ok, %{from: from, to: to, pii_added: true, dropped_settings: dropped}} =
-               Assistants.copy_live_version(assistant.id, %{model: "gpt-6-luna"})
+               copy(assistant, "gpt-6-luna")
 
       assert from.id == from_id
       assert dropped == ["temperature", "top_p"]
@@ -73,7 +85,7 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
       [knowledge_base_version] = live.knowledge_base_versions
 
-      assert {:ok, %{to: to}} = Assistants.copy_live_version(assistant.id, %{model: "gpt-6-luna"})
+      assert {:ok, %{to: to}} = copy(assistant, "gpt-6-luna")
 
       assert [linked] = Repo.preload(to, :knowledge_base_versions).knowledge_base_versions
       assert linked.id == knowledge_base_version.id
@@ -92,12 +104,12 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
         })
 
       assert {:ok, %{to: to, pii_added: false}} =
-               Assistants.copy_live_version(assistant.id, %{model: "gpt-6-luna"})
+               copy(assistant, "gpt-6-luna")
 
       assert to.input_guardrails == [%{"type" => "pii_remover"}]
 
       assert {:skip, :already_current} =
-               Assistants.copy_live_version(assistant.id, %{model: "gpt-6-luna"})
+               copy(assistant, "gpt-6-luna")
 
       assert length(versions(assistant)) == 2
     end
@@ -114,7 +126,7 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
         })
 
       assert {:ok, %{to: to, pii_added: true, dropped_settings: []}} =
-               Assistants.copy_live_version(assistant.id, %{model: "gpt-4o"})
+               copy(assistant, "gpt-4o")
 
       assert to.settings == %{"temperature" => 0.4}
     end
@@ -126,7 +138,7 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
       from_id = assistant.active_config_version_id
 
       assert {:error, %{reason: reason, failed_version_id: failed_id}} =
-               Assistants.copy_live_version(assistant.id, %{model: "gpt-6-luna"})
+               copy(assistant, "gpt-6-luna")
 
       assert is_binary(reason)
       failed = Repo.get!(AssistantConfigVersion, failed_id)
@@ -141,9 +153,157 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
       assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
 
       assert {:error, %{reason: "Kaapi has no config for model gpt-9", failed_version_id: nil}} =
-               Assistants.copy_live_version(assistant.id, %{model: "gpt-9"})
+               copy(assistant, "gpt-9")
 
       assert length(versions(assistant)) == 1
+    end
+
+    test "refuses when live is no longer the planned version", %{organization_id: organization_id} do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+
+      assert {:skip, :live_version_changed} =
+               Assistants.copy_live_version(assistant.id, %{
+                 model: "gpt-6-luna",
+                 expected_live_version_id: assistant.active_config_version_id + 1
+               })
+
+      assert length(versions(assistant)) == 1
+    end
+
+    test "marks the copy failed and keeps live when Kaapi raises",
+         %{organization_id: organization_id} do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      with_mock Kaapi, [:passthrough], create_config_version: fn _, _, _ -> raise "boom" end do
+        assert {:error, %{reason: "boom", failed_version_id: failed_id}} =
+                 copy(assistant, "gpt-6-luna")
+
+        assert %{status: :failed} = Repo.get!(AssistantConfigVersion, failed_id)
+      end
+
+      assert live_version_id(assistant) == from_id
+    end
+
+    test "fails the copy when the ready status cannot be written",
+         %{organization_id: organization_id} do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      with_mock AssistantConfigVersion, [:passthrough],
+        changeset: fn version, attrs ->
+          changeset = passthrough([version, attrs])
+
+          if attrs[:status] == :ready,
+            do: Ecto.Changeset.add_error(changeset, :status, "rejected"),
+            else: changeset
+        end do
+        assert {:error, %{reason: "Could not record the Kaapi config version"}} =
+                 copy(assistant, "gpt-6-luna")
+      end
+
+      assert live_version_id(assistant) == from_id
+      assert Enum.any?(versions(assistant), &(&1.status == :failed))
+    end
+
+    test "reports an insert failure without creating a version", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+
+      with_mock AssistantConfigVersion, [:passthrough],
+        changeset: fn version, attrs ->
+          changeset = passthrough([version, attrs])
+
+          if version.__meta__.state == :built,
+            do: Ecto.Changeset.add_error(changeset, :model, "rejected"),
+            else: changeset
+        end do
+        assert {:error, %{failed_version_id: nil}} = copy(assistant, "gpt-6-luna")
+      end
+
+      assert length(versions(assistant)) == 1
+    end
+
+    test "fails the copy when Kaapi returns no version number", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      with_mock Kaapi, [:passthrough],
+        create_config_version: fn _, _, _ -> {:ok, %{data: %{id: "x", version: nil}}} end do
+        assert {:error, %{reason: "The copied version is not ready in Kaapi"}} =
+                 copy(assistant, "gpt-6-luna")
+      end
+
+      assert live_version_id(assistant) == from_id
+    end
+
+    test "leaves a concurrent live change alone and keeps the new copy", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+
+      moved =
+        Fixtures.assistant_config_version_fixture(%{
+          assistant_id: assistant.id,
+          organization_id: organization_id,
+          kaapi_version_number: 4
+        })
+
+      with_mock Kaapi, [:passthrough],
+        create_config_version: fn _, _, _ ->
+          Repo.update_all(from(a in Assistant, where: a.id == ^assistant.id),
+            set: [active_config_version_id: moved.id]
+          )
+
+          {:ok, %{data: %{id: "x", version: 5}}}
+        end do
+        assert {:error, %{reason: "live version changed"}} = copy(assistant, "gpt-6-luna")
+      end
+
+      assert live_version_id(assistant) == moved.id
+    end
+
+    test "carries only the first knowledge base in both the link and Kaapi",
+         %{organization_id: organization_id} do
+      mock_apis()
+
+      assistant =
+        Fixtures.model_assistant_fixture(%{
+          organization_id: organization_id,
+          knowledge_base_status: :completed
+        })
+
+      second =
+        Fixtures.knowledge_base_version_fixture(%{
+          organization_id: organization_id,
+          kaapi_job_id: "job-second"
+        })
+
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+
+      Repo.insert_all("assistant_config_version_knowledge_base_versions", [
+        %{
+          assistant_config_version_id: assistant.active_config_version_id,
+          knowledge_base_version_id: second.id,
+          organization_id: organization_id,
+          inserted_at: now,
+          updated_at: now
+        }
+      ])
+
+      assert {:ok, %{to: to}} = copy(assistant, "gpt-6-luna")
+      assert_received {:kaapi_body, %{"config_blob" => %{"completion" => %{"params" => params}}}}
+      assert length(params["knowledge_base_ids"]) == 1
+      assert length(Repo.preload(to, :knowledge_base_versions).knowledge_base_versions) == 1
     end
 
     test "skips an assistant that cannot be copied", %{organization_id: organization_id} do
@@ -169,18 +329,31 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
         })
 
       assert {:skip, :no_live_version} =
-               Assistants.copy_live_version(no_live.id, %{model: "gpt-6-luna"})
+               copy(no_live, "gpt-6-luna")
 
       assert {:skip, :version_in_progress} =
-               Assistants.copy_live_version(in_progress.id, %{model: "gpt-6-luna"})
+               copy(in_progress, "gpt-6-luna")
 
       assert {:skip, :kaapi_uuid_missing} =
-               Assistants.copy_live_version(no_uuid.id, %{model: "gpt-6-luna"})
+               copy(no_uuid, "gpt-6-luna")
 
       assert {:skip, :knowledge_base_not_ready} =
-               Assistants.copy_live_version(kb_pending.id, %{model: "gpt-6-luna"})
+               copy(kb_pending, "gpt-6-luna")
 
       refute_received {:kaapi_body, _}
+    end
+
+    test "skips an assistant whose knowledge base is legacy", %{organization_id: organization_id} do
+      mock_apis()
+
+      legacy =
+        Fixtures.model_assistant_fixture(%{
+          organization_id: organization_id,
+          knowledge_base_status: :completed
+        })
+
+      Repo.update_all(KnowledgeBaseVersion, set: [kaapi_job_id: nil])
+      assert {:skip, :legacy_knowledge_base} = copy(legacy, "gpt-6-luna")
     end
   end
 
@@ -217,7 +390,8 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
       other =
         Fixtures.assistant_config_version_fixture(%{
           assistant_id: assistant.id,
-          organization_id: organization_id
+          organization_id: organization_id,
+          kaapi_version_number: 9
         })
 
       assert {:error, :live_version_changed} =
@@ -225,6 +399,41 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
       assert {:ok, _assistant} = Assistants.repoint_live_version(assistant.id, from_id, other.id)
       assert live_version_id(assistant) == other.id
+    end
+
+    test "refuses a target that is not a ready Kaapi version of the assistant",
+         %{organization_id: organization_id} do
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      other_assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      unready =
+        Fixtures.assistant_config_version_fixture(%{
+          assistant_id: assistant.id,
+          organization_id: organization_id,
+          status: :in_progress
+        })
+
+      no_number =
+        Fixtures.assistant_config_version_fixture(%{
+          assistant_id: assistant.id,
+          organization_id: organization_id
+        })
+
+      assert {:error, "Target version is not ready in Kaapi"} =
+               Assistants.repoint_live_version(assistant.id, from_id, unready.id)
+
+      assert {:error, "Target version is not ready in Kaapi"} =
+               Assistants.repoint_live_version(assistant.id, from_id, no_number.id)
+
+      assert {:error, _} =
+               Assistants.repoint_live_version(
+                 assistant.id,
+                 from_id,
+                 other_assistant.active_config_version_id
+               )
+
+      assert live_version_id(assistant) == from_id
     end
   end
 end

@@ -935,6 +935,10 @@ defmodule Glific.ThirdParty.Kaapi do
 
   @default_model "gpt-6-luna"
 
+  @doc "Says whether Kaapi lists the model as deprecated."
+  @spec deprecated_model?(String.t()) :: boolean()
+  def deprecated_model?(model), do: model in @deprecated_models
+
   @doc """
   The model an assistant is created with when the caller supplies none.
   """

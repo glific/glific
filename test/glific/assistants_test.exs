@@ -3520,6 +3520,22 @@ defmodule Glific.AssistantsTest do
   end
 
   describe "set_live_version/2" do
+    test "refuses a deprecated version", %{organization_id: organization_id} do
+      assistant = Fixtures.assistant_fixture(%{organization_id: organization_id})
+
+      stamped =
+        Fixtures.assistant_config_version_fixture(%{
+          assistant_id: assistant.id,
+          organization_id: organization_id,
+          kaapi_version_number: 3,
+          deprecated_at: DateTime.utc_now(),
+          deprecation_reason: "shutdown"
+        })
+
+      assert {:error, "A deprecated version cannot be set as live"} =
+               Assistants.set_live_version(assistant.id, stamped.id)
+    end
+
     test "publishing a draft creates a new major version, leaving the draft row untouched",
          %{organization_id: organization_id} do
       assistant = Fixtures.assistant_fixture(%{organization_id: organization_id})

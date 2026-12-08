@@ -1603,7 +1603,11 @@ defmodule Glific.Fixtures do
 
     if status = attrs[:knowledge_base_status] do
       knowledge_base_version =
-        knowledge_base_version_fixture(%{organization_id: organization_id, status: status})
+        knowledge_base_version_fixture(%{
+          organization_id: organization_id,
+          status: status,
+          kaapi_job_id: "job-#{Ecto.UUID.generate()}"
+        })
 
       now = Elixir.DateTime.truncate(Elixir.DateTime.utc_now(), :second)
 

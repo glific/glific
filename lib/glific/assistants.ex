@@ -123,7 +123,7 @@ defmodule Glific.Assistants do
   re-activated, with no new row created.
 
   Returns the updated assistant or an error if the version is not found, does not
-  belong to the assistant, or is not in `:ready` status.
+  belong to the assistant, is deprecated, or is not in `:ready` status.
 
   ## Examples
 
@@ -150,6 +150,9 @@ defmodule Glific.Assistants do
   end
 
   @spec validate_version_ready(AssistantConfigVersion.t()) :: :ok | {:error, String.t()}
+  defp validate_version_ready(%AssistantConfigVersion{deprecated_at: %DateTime{}}),
+    do: {:error, "A deprecated version cannot be set as live"}
+
   defp validate_version_ready(%AssistantConfigVersion{status: :ready}), do: :ok
 
   defp validate_version_ready(_version),
@@ -266,6 +269,9 @@ defmodule Glific.Assistants do
       Enum.any?(assistant.config_versions, &(&1.status == :in_progress)) ->
         {:skip, :version_in_progress}
 
+      legacy_knowledge_base?(live) ->
+        {:skip, :legacy_knowledge_base}
+
       is_nil(assistant.kaapi_uuid) ->
         {:skip, :kaapi_uuid_missing}
 
@@ -281,15 +287,21 @@ defmodule Glific.Assistants do
   Copies the live version of an assistant into a new major version on `model` with the PII
   guardrail ensured, registers it with Kaapi and makes it live only once Kaapi accepts it.
 
-  A failed Kaapi call leaves the new version `:failed` and the live version untouched.
+  `params` carries `:model` and `:expected_live_version_id`; the copy is refused with
+  `{:skip, :live_version_changed}` when the assistant is live on another version. A failed
+  Kaapi call leaves the new version `:failed` and the live version untouched.
   """
   @spec copy_live_version(non_neg_integer(), map()) ::
           {:ok, map()}
           | {:skip, atom()}
           | {:error, %{reason: String.t(), failed_version_id: non_neg_integer() | nil}}
-  def copy_live_version(assistant_id, %{model: model} = params) do
+  def copy_live_version(
+        assistant_id,
+        %{model: model, expected_live_version_id: expected} = params
+      ) do
     with {:ok, assistant} <- Repo.fetch_by(Assistant, %{id: assistant_id}),
          assistant = preload_for_copy(assistant),
+         :ok <- ensure_live_version(assistant, expected),
          :copy <- copy_eligibility(assistant, model),
          {:ok, kaapi_config, dropped_settings} <- build_copy_config(assistant, model, params) do
       insert_and_activate_copy(assistant, kaapi_config, dropped_settings)
@@ -298,6 +310,10 @@ defmodule Glific.Assistants do
       {:error, reason} -> {:error, %{reason: copy_error_reason(reason), failed_version_id: nil}}
     end
   end
+
+  @spec ensure_live_version(Assistant.t(), non_neg_integer()) :: :ok | {:skip, atom()}
+  defp ensure_live_version(%Assistant{active_config_version_id: expected}, expected), do: :ok
+  defp ensure_live_version(_assistant, _expected), do: {:skip, :live_version_changed}
 
   @doc "Previews what copying the live version to `model` would change, without writing anything."
   @spec preview_copy(Assistant.t(), String.t()) ::
@@ -321,6 +337,10 @@ defmodule Glific.Assistants do
   defp pii_guardrail?(config_version),
     do: Enum.any?(config_version.input_guardrails, &(&1["type"] == "pii_remover"))
 
+  @spec legacy_knowledge_base?(AssistantConfigVersion.t()) :: boolean()
+  defp legacy_knowledge_base?(config_version),
+    do: Enum.any?(config_version.knowledge_base_versions, &is_nil(&1.kaapi_job_id))
+
   @spec knowledge_base_pending?(AssistantConfigVersion.t()) :: boolean()
   defp knowledge_base_pending?(config_version),
     do: Enum.any?(config_version.knowledge_base_versions, &(&1.status != :completed))
@@ -340,11 +360,19 @@ defmodule Glific.Assistants do
         organization_id: assistant.organization_id,
         name: assistant.name,
         description: params[:description] || "Model change: #{live.model} -> #{model}",
-        knowledge_base_ids: Enum.map(live.knowledge_base_versions, & &1.llm_service_id),
+        knowledge_base_ids: knowledge_base_ids(live),
         prompt: live.prompt
       }
 
       {:ok, kaapi_config, dropped_settings}
+    end
+  end
+
+  @spec knowledge_base_ids(AssistantConfigVersion.t()) :: [String.t()]
+  defp knowledge_base_ids(config_version) do
+    case List.first(config_version.knowledge_base_versions) do
+      nil -> []
+      knowledge_base_version -> [knowledge_base_version.llm_service_id]
     end
   end
 
@@ -373,11 +401,11 @@ defmodule Glific.Assistants do
   @spec accepted_setting_keys(String.t(), non_neg_integer()) ::
           {:ok, [String.t()]} | {:error, String.t()}
   defp accepted_setting_keys(model, organization_id) do
-    with {:ok, models} <- Kaapi.list_models(organization_id),
-         %{config: config} <- Enum.find(models, &(&1.model_name == model)) do
-      {:ok, config |> Map.keys() |> Enum.map(&to_string/1)}
-    else
-      _ -> {:error, "Kaapi has no config for model #{model}"}
+    with {:ok, models} <- Kaapi.list_models(organization_id) do
+      case Enum.find(models, &(&1.model_name == model)) do
+        %{config: config} -> {:ok, config |> Map.keys() |> Enum.map(&to_string/1)}
+        _ -> {:error, "Kaapi has no config for model #{model}"}
+      end
     end
   end
 
@@ -419,7 +447,7 @@ defmodule Glific.Assistants do
 
     with {:ok, _kaapi_config_id} <-
            create_kaapi_config_version(assistant, config_version, kaapi_config),
-         copy = Repo.get!(AssistantConfigVersion, config_version.id),
+         {:ok, copy} <- fetch_ready_copy(config_version.id),
          {:ok, _assistant} <- repoint_live_version(assistant.id, live.id, copy.id) do
       {:ok,
        %{
@@ -430,42 +458,85 @@ defmodule Glific.Assistants do
        }}
     else
       {:error, reason} ->
+        fail_unfinished_copy(config_version.id, reason)
         {:error, %{reason: copy_error_reason(reason), failed_version_id: config_version.id}}
     end
+  rescue
+    exception ->
+      Glific.log_exception(exception)
+      fail_unfinished_copy(config_version.id, exception)
+      {:error, %{reason: Exception.message(exception), failed_version_id: config_version.id}}
+  end
+
+  @spec fetch_ready_copy(non_neg_integer()) ::
+          {:ok, AssistantConfigVersion.t()} | {:error, String.t()}
+  defp fetch_ready_copy(config_version_id) do
+    case Repo.get(AssistantConfigVersion, config_version_id) do
+      %AssistantConfigVersion{status: :ready, kaapi_version_number: number} = copy
+      when not is_nil(number) ->
+        {:ok, copy}
+
+      _ ->
+        {:error, "The copied version is not ready in Kaapi"}
+    end
+  end
+
+  @spec fail_unfinished_copy(non_neg_integer(), any()) :: :ok
+  defp fail_unfinished_copy(config_version_id, reason) do
+    AssistantConfigVersion
+    |> where([v], v.id == ^config_version_id and v.status == :in_progress)
+    |> Repo.update_all(
+      set: [status: :failed, failure_reason: String.slice(copy_error_reason(reason), 0, 500)]
+    )
+
+    :ok
   end
 
   @spec copy_error_reason(any()) :: String.t()
   defp copy_error_reason(reason) when is_binary(reason), do: reason
+  defp copy_error_reason(%{__exception__: true} = exception), do: Exception.message(exception)
+
+  defp copy_error_reason(reason) when is_atom(reason),
+    do: reason |> Atom.to_string() |> String.replace("_", " ")
+
   defp copy_error_reason(%{body: %{error: message}}) when is_binary(message), do: message
   defp copy_error_reason(reason), do: Glific.SafeLog.safe_inspect(reason)
 
   @doc """
-  Moves the live pointer from `expected_live_id` to `new_live_id`, only while the assistant is
-  still live on `expected_live_id`.
+  Moves the live pointer from `expected_live_id` to `new_live_id` in one conditional update,
+  only while the assistant is still live on `expected_live_id` and the target is a `:ready`
+  version of the assistant with a Kaapi version number.
   """
   @spec repoint_live_version(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
           {:ok, Assistant.t()} | {:error, :live_version_changed | any()}
   def repoint_live_version(assistant_id, expected_live_id, new_live_id) do
-    Multi.new()
-    |> Multi.run(:lock, fn repo, _changes ->
-      repo.query("SELECT pg_advisory_xact_lock($1)", [assistant_id])
-    end)
-    |> Multi.run(:assistant, fn repo, _changes ->
-      case repo.get(Assistant, assistant_id) do
-        %Assistant{active_config_version_id: ^expected_live_id} = assistant -> {:ok, assistant}
-        _ -> {:error, :live_version_changed}
+    with {:ok, _version} <- fetch_repoint_target(assistant_id, new_live_id) do
+      {count, _} =
+        Assistant
+        |> where([a], a.id == ^assistant_id and a.active_config_version_id == ^expected_live_id)
+        |> Repo.update_all(
+          set: [
+            active_config_version_id: new_live_id,
+            last_evaluation_run_id: latest_evaluation_run_id(new_live_id),
+            updated_at: DateTime.truncate(DateTime.utc_now(), :second)
+          ]
+        )
+
+      if count == 1,
+        do: Repo.fetch_by(Assistant, %{id: assistant_id}),
+        else: {:error, :live_version_changed}
+    end
+  end
+
+  @spec fetch_repoint_target(non_neg_integer(), non_neg_integer()) ::
+          {:ok, AssistantConfigVersion.t()} | {:error, any()}
+  defp fetch_repoint_target(assistant_id, version_id) do
+    with {:ok, version} <-
+           Repo.fetch_by(AssistantConfigVersion, %{id: version_id, assistant_id: assistant_id}) do
+      case version do
+        %{status: :ready, kaapi_version_number: number} when not is_nil(number) -> {:ok, version}
+        _ -> {:error, "Target version is not ready in Kaapi"}
       end
-    end)
-    |> Multi.update(:updated_assistant, fn %{assistant: assistant} ->
-      Assistant.set_active_config_version_changeset(assistant, %{
-        active_config_version_id: new_live_id,
-        last_evaluation_run_id: latest_evaluation_run_id(new_live_id)
-      })
-    end)
-    |> Repo.transaction()
-    |> case do
-      {:ok, %{updated_assistant: assistant}} -> {:ok, assistant}
-      {:error, _failed, reason, _changes} -> {:error, reason}
     end
   end
 
@@ -1039,12 +1110,19 @@ defmodule Glific.Assistants do
       {:ok, kaapi_response} ->
         kaapi_version_number = kaapi_response.data.version
 
-        update_config_version_status(config_version, %{
-          status: :ready,
-          kaapi_version_number: kaapi_version_number
-        })
+        case update_config_version_status(config_version, %{
+               status: :ready,
+               kaapi_version_number: kaapi_version_number
+             }) do
+          {:ok, _config_version} ->
+            {:ok, kaapi_response.data.id}
 
-        {:ok, kaapi_response.data.id}
+          {:error, changeset} ->
+            message = "Kaapi config version #{config_version.id} created but not marked ready"
+            Logger.error("#{message}: #{Glific.SafeLog.safe_inspect(changeset)}")
+
+            {:error, "Could not record the Kaapi config version"}
+        end
 
       {:error, reason} ->
         Logger.error(
