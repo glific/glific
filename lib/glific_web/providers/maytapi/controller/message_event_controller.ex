@@ -59,6 +59,25 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
     json(conn, nil)
   end
 
+  @doc """
+  Handles poll votes delivered as message events
+  """
+  @spec poll_vote(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def poll_vote(conn, params) do
+    organization_id = conn.assigns.organization_id
+
+    Glific.Task.Supervisor.start_child(fn ->
+      Repo.put_process_state(organization_id)
+      Instrumentation.track_receive("poll_vote", organization_id)
+
+      params
+      |> Maytapi.Message.receive_poll_vote()
+      |> Communications.GroupMessage.receive_poll_vote(organization_id)
+    end)
+
+    json(conn, nil)
+  end
+
   @spec update_statuses(map(), non_neg_integer()) :: any()
   defp update_statuses(%{"type" => "error"} = params, org_id) do
     do_update_error_status(params, org_id)
@@ -68,8 +87,10 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
     responses
     |> Enum.each(fn response ->
       case response do
+        # the ack copy of a poll vote has counts but no voters, so saving it would wipe the
+        # voters the message-format refresh stored
         %{"options" => _options} ->
-          update_poll_response(response, org_id)
+          Instrumentation.track_receive("poll_response_ack_skipped", org_id)
 
         # Maytapi sends every reaction both here and as a message event; saving both copies
         # lets a late copy overwrite a newer reaction, so only the message event is saved
@@ -119,18 +140,5 @@ defmodule GlificWeb.Providers.Maytapi.Controllers.MessageEventController do
 
     params
     |> Communications.GroupMessage.receive_reaction_msg(org_id)
-  end
-
-  @spec update_poll_response(map(), non_neg_integer()) :: any()
-  defp update_poll_response(response, org_id) do
-    Instrumentation.track_receive("poll_response", org_id)
-    bsp_message_id = Map.get(response, "msgId")
-
-    poll_content = %{
-      "text" => response["text"],
-      "options" => response["options"]
-    }
-
-    Communications.GroupMessage.update_poll_content(bsp_message_id, poll_content, org_id)
   end
 end

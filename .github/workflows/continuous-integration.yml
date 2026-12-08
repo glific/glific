@@ -18,8 +18,8 @@ jobs:
 
     strategy:
       matrix:
-        elixir: [1.18.3]
-        otp: [27.3.3]
+        elixir: [1.19.7]
+        otp: [28.5.0.9]
 
     steps:
       - name: Checkout the code
@@ -45,7 +45,7 @@ jobs:
         run: |
           mix local.rebar --force
           mix local.hex --force
-          mix hex.repo add oban https://getoban.pro/repo \
+          mix hex.repo add oban https://oban.pro/repo \
             --fetch-public-key ${{ secrets.OBAN_PUBLIC_KEY }} \
             --auth-key ${{ secrets.OBAN_PRO_KEY }}
           mix deps.get
@@ -85,8 +85,8 @@ jobs:
 
     strategy:
       matrix:
-        elixir: [1.18.3]
-        otp: [27.3.3]
+        elixir: [1.19.7]
+        otp: [28.5.0.9]
 
     steps:
       - name: Checkout the code
@@ -160,8 +160,8 @@ jobs:
 
     strategy:
       matrix:
-        elixir: [1.18.3]
-        otp: [27.3.3]
+        elixir: [1.19.7]
+        otp: [28.5.0.9]
 
     steps:
       - name: Checkout the code
@@ -206,8 +206,8 @@ jobs:
 
     strategy:
       matrix:
-        elixir: [1.18.3]
-        otp: [27.3.3]
+        elixir: [1.19.7]
+        otp: [28.5.0.9]
 
     steps:
       - name: Checkout the code
@@ -245,8 +245,8 @@ jobs:
 
     strategy:
       matrix:
-        elixir: [1.18.3]
-        otp: [27.3.3]
+        elixir: [1.19.7]
+        otp: [28.5.0.9]
 
     defaults:
       run:

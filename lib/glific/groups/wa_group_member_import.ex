@@ -39,21 +39,21 @@ defmodule Glific.Groups.WAGroupMemberImport do
   @doc """
   Kicks off a background import of group members from a CSV.
 
-  `opts` is exactly one of `[data: csv_string]`, `[url: url]` or
-  `[file_path: path]`. Each member is added to the group via Maytapi (members
-  already in the group are skipped) and their contact is created if needed.
+  `opts` is exactly one of `[data: csv_string]` or `[url: url]`. Each member is
+  added to the group via Maytapi (members already in the group are skipped) and
+  their contact is created if needed.
   Returns `{:ok, %{status: ...}}` immediately — progress and per-row errors are
   tracked on the created `UserJob` (surfaced via the upload report).
   """
   @spec import_members(non_neg_integer(), non_neg_integer(), Keyword.t()) ::
           {:ok, map()} | {:error, String.t()}
   def import_members(org_id, wa_group_id, opts) do
-    case Keyword.take(opts, [:file_path, :url, :data]) do
+    case Keyword.take(opts, [:url, :data]) do
       [{_source, value}] = source when value not in [nil, ""] ->
         run_import(org_id, wa_group_id, source)
 
       _ ->
-        {:error, "Please specify exactly one of: file_path, url or data"}
+        {:error, "Please specify exactly one of: url or data"}
     end
   end
 

@@ -22,7 +22,7 @@ defmodule Glific.Contacts.Import do
   @doc """
   This method allows importing of contacts to a particular organization and group
 
-  The method takes in a csv file path and adds the contacts to the particular organization
+  The method takes in CSV data or a URL and adds the contacts to the particular organization
   and group.
   """
   @spec import_contacts(non_neg_integer(), map(), [{atom(), String.t()}]) :: tuple()
@@ -143,7 +143,7 @@ defmodule Glific.Contacts.Import do
         delete_contact_ids: [],
         organization_id: organization_id
       }
-      |> GroupContacts.update_group_contacts()
+      |> GroupContacts.update_group_members()
 
       {:ok, %{message: "#{length(contact_id_list)} contacts added to group #{group_label}"}}
     end
@@ -238,8 +238,8 @@ defmodule Glific.Contacts.Import do
 
   @spec ensure_single_source!(Keyword.t()) :: :ok
   defp ensure_single_source!(opts) do
-    if length(Keyword.take(opts, [:file_path, :url, :data])) > 1 do
-      raise "Please specify only one of keyword arguments: file_path, url or data"
+    if length(Keyword.take(opts, [:url, :data])) > 1 do
+      raise "Please specify only one of keyword arguments: url or data"
     end
 
     :ok

@@ -106,7 +106,7 @@ defmodule GlificWeb.Resolvers.Contacts do
           %{
             data: String.t(),
             id: integer,
-            type: :data | :file_path | :url,
+            type: :data | :url,
             group_label: String.t()
           },
           %{context: map()}

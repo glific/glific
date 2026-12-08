@@ -39,7 +39,7 @@ defmodule GlificWeb.Schema.FlowLabelTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "ASC"}})
     assert {:ok, query_data} = result
     flow_labels = get_in(query_data, [:data, "flowLabels"])
-    assert length(flow_labels) > 0
+    assert [_ | _] = flow_labels
     [flow_label | _] = flow_labels
     assert get_in(flow_label, ["name"]) == "Poetry"
   end
@@ -49,7 +49,7 @@ defmodule GlificWeb.Schema.FlowLabelTest do
     assert {:ok, query_data} = result
 
     flow_labels = get_in(query_data, [:data, "flowLabels"])
-    assert length(flow_labels) > 0
+    assert [_ | _] = flow_labels
 
     [flow_label | _] = flow_labels
     assert get_in(flow_label, ["name"]) == "Poetry"
@@ -59,7 +59,7 @@ defmodule GlificWeb.Schema.FlowLabelTest do
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"name" => "New Activity"}})
     assert {:ok, query_data} = result
     flow_labels = get_in(query_data, [:data, "flowLabels"])
-    assert length(flow_labels) > 0
+    assert [_ | _] = flow_labels
 
     [flow_label | _] = flow_labels
     assert get_in(flow_label, ["name"]) == "New Activity"

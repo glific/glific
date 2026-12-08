@@ -26,7 +26,7 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
       resolution = %{context: %{current_user: user}}
 
       assert {:ok, evaluations} = AIEvaluations.list_ai_evaluations(nil, %{}, resolution)
-      assert length(evaluations) >= 1
+      assert [_ | _] = evaluations
       assert Enum.any?(evaluations, fn e -> e.id == evaluation.id end)
     end
 
@@ -72,7 +72,7 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
       resolution = %{context: %{current_user: user}}
 
       assert {:ok, golden_qas} = AIEvaluations.list_golden_qas(nil, %{}, resolution)
-      assert length(golden_qas) >= 1
+      assert [_ | _] = golden_qas
       assert Enum.any?(golden_qas, fn g -> g.id == golden_qa.id end)
     end
 
@@ -1503,8 +1503,8 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
 
       assert {:ok, [model]} = AIEvaluations.list_kaapi_models(nil, %{}, resolution)
       assert model.model_name == "gpt-4o"
-      assert model.category == "to_be_deprecated"
-      assert model.badge == "Deprecating"
+      assert model.category == "deprecated"
+      assert model.badge == "Deprecated"
     end
   end
 
