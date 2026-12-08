@@ -19,13 +19,7 @@ defmodule Glific.Assistants.VersionDeprecation do
       |> where([v], v.assistant_id == ^assistant_id and v.model == ^model)
       |> where([v], is_nil(v.deprecated_at))
       |> select([v], v.id)
-      |> Repo.update_all(
-        set: [
-          deprecated_at: DateTime.utc_now(),
-          deprecation_reason: reason,
-          updated_at: now()
-        ]
-      )
+      |> Repo.update_all(set: [deprecated_at: DateTime.utc_now(), deprecation_reason: reason])
 
     ids
   end
@@ -52,13 +46,8 @@ defmodule Glific.Assistants.VersionDeprecation do
   @spec clear(Ecto.Queryable.t()) :: non_neg_integer()
   defp clear(query) do
     {count, _} =
-      Repo.update_all(query,
-        set: [deprecated_at: nil, deprecation_reason: nil, updated_at: now()]
-      )
+      Repo.update_all(query, set: [deprecated_at: nil, deprecation_reason: nil])
 
     count
   end
-
-  @spec now() :: DateTime.t()
-  defp now, do: DateTime.truncate(DateTime.utc_now(), :second)
 end
