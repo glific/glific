@@ -7,7 +7,9 @@ defmodule Glific.AssistantModelHelpers do
     %{provider: "openai", model_name: "gpt-4o", config: %{temperature: %{}}},
     %{provider: "openai", model_name: "gpt-4.1", config: %{temperature: %{}}},
     %{provider: "openai", model_name: "gpt-5", config: %{effort: %{}, summary: %{}}},
-    %{provider: "openai", model_name: "gpt-6-luna", config: %{effort: %{}, summary: %{}}}
+    %{provider: "openai", model_name: "gpt-5.4", config: %{effort: %{}, summary: %{}}},
+    %{provider: "openai", model_name: "gpt-6-luna", config: %{effort: %{}, summary: %{}}},
+    %{provider: "openai", model_name: "gpt-6.1-sol", config: %{effort: %{}, summary: %{}}}
   ]
 
   @status_column 12

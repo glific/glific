@@ -1,13 +1,16 @@
 defmodule Glific.Scripts.MigrateAssistantModel do
   @moduledoc """
-  Moves the live version of every assistant from one OpenAI model to another and enables the PII
-  guardrail on it.
+  Moves every assistant live on a deprecated OpenAI model to that model's replacement and enables
+  the PII guardrail, in one new version.
 
-  For an assistant live on the source model, a new major version is copied from the live one
-  (same prompt, knowledge base and guardrails, settings filtered to what the target accepts,
+  `Glific.ThirdParty.Kaapi.model_replacements/0`, the same list that marks models deprecated in
+  the model picker, maps each deprecated model to its replacement; `models:` overrides it. For
+  an assistant live on a deprecated model, a new major version is copied from the live one (same
+  prompt, knowledge base and guardrails, settings filtered to what the replacement accepts,
   reasoning `effort` kept, or `"low"` when unset), registered in Kaapi and only then made live.
-  Versions of the assistant on the source model are stamped deprecated in the same transaction. A
-  live version on another model without the PII guardrail gets a copy on the same model (`add_pii`).
+  The assistant's other versions on any deprecated model are stamped deprecated in the same
+  transaction. A live version on any other model without the PII guardrail gets a copy on the
+  same model (`add_pii`).
 
   Run it from IEx by one admin in a quiet window: the script takes no locks, so nobody should
   edit assistants meanwhile and only one run should happen at a time.
@@ -24,19 +27,21 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       alias Glific.Scripts.MigrateAssistantModel, as: M
       url = "https://docs.google.com/spreadsheets/d/<id>/edit?gid=0"
 
-      M.run("gpt-4o", "gpt-6-luna", org_ids: [12])
-      M.run("gpt-4o", "gpt-6-luna", org_ids: [12], dry_run: false, sheet_url: url)
+      M.run(org_ids: [12], assistant_ids: [7])
+      M.run(org_ids: [12], assistant_ids: [7], dry_run: false, sheet_url: url)
+      M.run(org_ids: :all, dry_run: false, sheet_url: url)
       #=> {:ok, report} | {:stopped, %{run_id: "...", org_id: 12, assistant_id: 7, reason: "..."}}
 
       # after fixing the cause of a stop, resume with the same run id
-      M.run("gpt-4o", "gpt-6-luna", org_ids: [12], dry_run: false, sheet_url: url, run_id: "...")
+      M.run(org_ids: :all, dry_run: false, sheet_url: url, run_id: "...")
 
       M.rollback(url, run_id: "...", org_ids: [12], assistant_ids: [7])
-      M.verify(source: "gpt-4o")
+      M.verify(org_ids: :all)
 
-  The first call is a dry run: it only prints the actions. `org_ids` is a list or `:all`;
-  `sleep_ms` pauses between assistants. Rollback only moves the live pointer back, without
-  calling Kaapi, and leaves the stamps in place.
+  A run is a dry run unless `dry_run: false`: it only prints the actions. `org_ids` is a list or
+  `:all`; `assistant_ids` limits the run to those assistants; `sleep_ms` pauses between
+  assistants. Rollback only moves the live pointer back, without calling Kaapi, and leaves the
+  stamps in place.
   """
 
   import Ecto.Query
@@ -64,19 +69,21 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @spec columns() :: [String.t()]
   def columns, do: Enum.map(@columns, &Atom.to_string/1)
 
-  @doc "Migrates assistants live on `source` to `target`; a dry run (the default) only prints."
-  @spec run(String.t(), String.t(), keyword()) :: result() | {:error, any()}
-  def run(source, target, opts) do
+  @doc "Migrates assistants live on a deprecated model; a dry run (the default) only prints."
+  @spec run(keyword()) :: result() | {:error, any()}
+  def run(opts) do
     dry_run? = Keyword.get(opts, :dry_run, true)
+    models = Keyword.get(opts, :models, Kaapi.model_replacements())
 
-    with :ok <- validate(source, target, dry_run?, opts),
+    with :ok <- validate(models, dry_run?, opts),
          {:ok, orgs} <- list_organizations(opts[:org_ids]),
-         :ok <- ensure_target_model(orgs, target),
+         {:ok, orgs} <- scope_to_assistants(orgs, opts[:assistant_ids]),
+         :ok <- ensure_target_models(orgs, models),
          :ok <- ensure_header(opts[:sheet_url], :write_if_empty, dry_run?),
          {:ok, journal} <- resume_journal(dry_run?, opts) do
       ctx = %{
-        source: source,
-        target: target,
+        models: models,
+        assistant_ids: opts[:assistant_ids],
         dry_run?: dry_run?,
         sheet_url: opts[:sheet_url],
         run_id: opts[:run_id] || Ecto.UUID.generate(),
@@ -103,9 +110,11 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @doc "Lists assistants live on `:source`, without the PII guardrail, or with unstamped source versions."
+  @doc "Lists assistants live on a deprecated model, without PII, or with unstamped deprecated versions."
   @spec verify(keyword()) :: [map()] | {:error, any()}
-  def verify(opts) do
+  def verify(opts \\ []) do
+    sources = opts |> Keyword.get(:models, Kaapi.model_replacements()) |> Map.keys()
+
     with {:ok, orgs} <- list_organizations(Keyword.get(opts, :org_ids, :all)) do
       Enum.flat_map(orgs, fn org ->
         Repo.put_process_state(org.id)
@@ -113,47 +122,66 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         Assistant
         |> Repo.all()
         |> Repo.preload([:active_config_version, :config_versions])
-        |> Enum.map(
-          &%{org_id: org.id, assistant_id: &1.id, problems: problems(&1, opts[:source])}
-        )
+        |> Enum.map(&%{org_id: org.id, assistant_id: &1.id, problems: problems(&1, sources)})
         |> Enum.reject(&(&1.problems == []))
       end)
     end
   end
 
   @spec problems(Assistant.t(), String.t() | nil) :: [atom()]
-  defp problems(%Assistant{active_config_version: live, config_versions: versions}, source) do
+  defp problems(%Assistant{active_config_version: live, config_versions: versions}, sources) do
     for {problem, true} <- [
-          live_on_source: live != nil and live.model == source,
+          live_on_deprecated_model: live != nil and live.model in sources,
           pii_guardrail_missing: live != nil and not pii?(live),
-          source_versions_not_stamped: Enum.any?(versions, &unstamped_source?(&1, live, source))
+          deprecated_versions_not_stamped:
+            Enum.any?(versions, &unstamped_deprecated?(&1, live, sources))
         ],
         do: problem
   end
 
-  @spec validate(String.t(), String.t(), boolean(), keyword()) :: :ok | {:error, String.t()}
-  defp validate(source, source, _dry_run?, _opts),
-    do: {:error, "source and target models must differ"}
-
-  defp validate(source, target, dry_run?, opts) do
-    case Keyword.get(opts, :sleep_ms, 0) do
-      sleep_ms when is_integer(sleep_ms) and sleep_ms >= 0 ->
-        validate_sheet(source, target, dry_run?, opts)
-
-      _ ->
-        {:error, "sleep_ms must be a non-negative integer"}
+  @spec validate(map(), boolean(), keyword()) :: :ok | {:error, String.t()}
+  defp validate(models, dry_run?, opts) do
+    with :ok <- validate_models(models),
+         :ok <- validate_assistant_ids(opts[:assistant_ids]),
+         :ok <- validate_sleep(Keyword.get(opts, :sleep_ms, 0)) do
+      validate_sheet(dry_run?, opts)
     end
   end
 
-  @spec validate_sheet(String.t(), String.t(), boolean(), keyword()) ::
-          :ok | {:error, String.t()}
-  defp validate_sheet(_source, _target, false, opts) do
+  @spec validate_models(any()) :: :ok | {:error, String.t()}
+  defp validate_models(models) when is_map(models) and map_size(models) > 0 do
+    case models |> Map.values() |> Enum.filter(&Map.has_key?(models, &1)) |> Enum.uniq() do
+      [] -> :ok
+      chained -> {:error, "target models cannot also be sources: #{Enum.join(chained, ", ")}"}
+    end
+  end
+
+  defp validate_models(_models),
+    do: {:error, "models must be a non-empty map of source model to target model"}
+
+  @spec validate_assistant_ids(any()) :: :ok | {:error, String.t()}
+  defp validate_assistant_ids(nil), do: :ok
+
+  defp validate_assistant_ids([_ | _] = ids) do
+    if Enum.all?(ids, &is_integer/1),
+      do: :ok,
+      else: {:error, "assistant_ids must be a list of ids"}
+  end
+
+  defp validate_assistant_ids(_ids), do: {:error, "assistant_ids must be a list of ids"}
+
+  @spec validate_sleep(any()) :: :ok | {:error, String.t()}
+  defp validate_sleep(sleep_ms) when is_integer(sleep_ms) and sleep_ms >= 0, do: :ok
+  defp validate_sleep(_sleep_ms), do: {:error, "sleep_ms must be a non-negative integer"}
+
+  @spec validate_sheet(boolean(), keyword()) :: :ok | {:error, String.t()}
+  defp validate_sheet(false, opts) do
     if is_binary(opts[:sheet_url]),
       do: :ok,
       else: {:error, "sheet_url is required unless dry_run"}
   end
 
-  defp validate_sheet(_source, _target, true, _opts), do: :ok
+  defp validate_sheet(true, _opts), do: :ok
 
   @spec list_organizations(:all | [non_neg_integer()] | nil) ::
           {:ok, [Organization.t()]} | {:error, String.t()}
@@ -180,13 +208,39 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   defp list_organizations(_org_ids), do: {:error, "org_ids must be :all or a list of ids"}
 
-  @spec ensure_target_model([Organization.t()], String.t()) :: :ok | {:error, String.t()}
-  defp ensure_target_model(orgs, target) do
+  @spec scope_to_assistants([Organization.t()], [non_neg_integer()] | nil) ::
+          {:ok, [Organization.t()]} | {:error, String.t()}
+  defp scope_to_assistants(orgs, nil), do: {:ok, orgs}
+
+  defp scope_to_assistants(orgs, assistant_ids) do
+    found =
+      Assistant
+      |> where([a], a.id in ^assistant_ids and a.organization_id in ^Enum.map(orgs, & &1.id))
+      |> select([a], {a.id, a.organization_id})
+      |> Repo.all(skip_organization_id: true)
+      |> Map.new()
+
+    case assistant_ids |> Enum.uniq() |> Enum.reject(&Map.has_key?(found, &1)) do
+      [] ->
+        owners = found |> Map.values() |> MapSet.new()
+        {:ok, Enum.filter(orgs, &MapSet.member?(owners, &1.id))}
+
+      missing ->
+        {:error,
+         "assistants not found in the selected organizations: #{Enum.join(missing, ", ")}"}
+    end
+  end
+
+  @spec ensure_target_models([Organization.t()], map()) :: :ok | {:error, String.t()}
+  defp ensure_target_models(orgs, models) do
     with %Organization{id: org_id} <- Enum.find(orgs, &kaapi_active?/1),
-         {:ok, models} <- Kaapi.list_models(org_id) do
-      if Enum.any?(models, &(&1.model_name == target)),
-        do: :ok,
-        else: {:error, "target model #{target} is not available in Kaapi"}
+         {:ok, available} <- Kaapi.list_models(org_id) do
+      names = Enum.map(available, & &1.model_name)
+
+      case models |> Map.values() |> Enum.uniq() |> Enum.reject(&(&1 in names)) |> Enum.sort() do
+        [] -> :ok
+        missing -> {:error, "target models not available in Kaapi: #{Enum.join(missing, ", ")}"}
+      end
     else
       nil -> :ok
       {:error, reason} -> {:error, "could not list Kaapi models: #{text(reason)}"}
@@ -215,10 +269,16 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
     Assistant
     |> order_by([a], a.id)
+    |> only_assistants(ctx.assistant_ids)
     |> Repo.all()
     |> Repo.preload(active_config_version: :knowledge_base_versions)
     |> each_until_stopped(&migrate_assistant(&1, org, ctx))
   end
+
+  @spec only_assistants(Ecto.Query.t() | module(), [non_neg_integer()] | nil) ::
+          Ecto.Query.t() | module()
+  defp only_assistants(query, nil), do: query
+  defp only_assistants(query, assistant_ids), do: where(query, [a], a.id in ^assistant_ids)
 
   @spec migrate_assistant(Assistant.t(), Organization.t(), map()) :: result()
   defp migrate_assistant(assistant, org, ctx) do
@@ -236,10 +296,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp action(%Assistant{active_config_version: nil}, _ctx), do: {:skip, :no_live_version}
 
   defp action(%Assistant{active_config_version: live} = assistant, ctx) do
-    cond do
-      live.model == ctx.source -> copyable(assistant, {:migrate, ctx.target})
-      pii?(live) -> :none
-      true -> copyable(assistant, {:add_pii, live.model})
+    case Map.fetch(ctx.models, live.model) do
+      {:ok, target} -> copyable(assistant, {:migrate, target})
+      :error -> if pii?(live), do: :none, else: copyable(assistant, {:add_pii, live.model})
     end
   end
 
@@ -411,7 +470,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
              })
              |> Repo.update() do
         if entry.action == :migrate,
-          do: stamp_source_versions(assistant.id, copy_id, ctx),
+          do: stamp_deprecated_versions(assistant.id, copy_id, entry.to_model, ctx),
           else: []
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -420,19 +479,22 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end)
   end
 
-  @spec stamp_source_versions(non_neg_integer(), non_neg_integer(), map()) :: [non_neg_integer()]
-  defp stamp_source_versions(assistant_id, copy_id, ctx) do
+  @spec stamp_deprecated_versions(non_neg_integer(), non_neg_integer(), String.t(), map()) ::
+          [non_neg_integer()]
+  defp stamp_deprecated_versions(assistant_id, copy_id, target, ctx) do
     {_count, ids} =
       AssistantConfigVersion
       |> where([v], v.assistant_id == ^assistant_id and v.id != ^copy_id)
-      |> where([v], v.model == ^ctx.source and is_nil(v.deprecated_at))
+      |> where([v], v.model in ^Map.keys(ctx.models) and is_nil(v.deprecated_at))
       |> select([v], v.id)
-      |> Repo.update_all(
+      |> update([v],
         set: [
-          deprecated_at: DateTime.utc_now(),
-          deprecation_reason: "#{ctx.source} is deprecated; migrated to #{ctx.target}"
+          deprecated_at: ^DateTime.utc_now(),
+          deprecation_reason:
+            fragment("? || ' is deprecated; migrated to ' || ?", v.model, type(^target, :string))
         ]
       )
+      |> Repo.update_all([])
 
     ids
   end
@@ -679,15 +741,14 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @spec pii?(AssistantConfigVersion.t()) :: boolean()
   defp pii?(version), do: Enum.any?(version.input_guardrails, &(&1["type"] == "pii_remover"))
 
-  @spec unstamped_source?(
+  @spec unstamped_deprecated?(
           AssistantConfigVersion.t(),
           AssistantConfigVersion.t() | nil,
-          String.t() | nil
-        ) ::
-          boolean()
-  defp unstamped_source?(version, live, source),
+          [String.t()]
+        ) :: boolean()
+  defp unstamped_deprecated?(version, live, sources),
     do:
-      version.model == source and is_nil(version.deprecated_at) and
+      version.model in sources and is_nil(version.deprecated_at) and
         version.id != (live && live.id)
 
   @spec now() :: String.t()

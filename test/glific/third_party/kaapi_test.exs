@@ -398,6 +398,19 @@ defmodule Glific.ThirdParty.KaapiTest do
       assert Kaapi.default_model() == "gpt-6-luna"
     end
 
+    test "replaces every deprecated model with one that is not deprecated" do
+      replacements = Kaapi.model_replacements()
+      mock_models(Map.keys(replacements) ++ Map.values(replacements))
+
+      assert {:ok, models} = Kaapi.list_models_with_metadata(1)
+      categories = Map.new(models, &{&1.model_name, &1.category})
+
+      for {deprecated, replacement} <- replacements do
+        assert categories[deprecated] == "deprecated"
+        assert categories[replacement] != "deprecated"
+      end
+    end
+
     test "propagates the error when the model list cannot be fetched" do
       mock(fn %Tesla.Env{method: :get} ->
         %Tesla.Env{status: 200, body: %{unexpected: "shape"}}

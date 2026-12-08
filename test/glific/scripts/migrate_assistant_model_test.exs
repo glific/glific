@@ -92,8 +92,6 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
   defp run!(organization_id, extra \\ []) do
     M.run(
-      "gpt-4o",
-      "gpt-6-luna",
       Keyword.merge([org_ids: [organization_id], dry_run: false, sheet_url: @sheet_url], extra)
     )
   end
@@ -115,21 +113,33 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
   defp statuses(rows), do: Enum.map(rows, &Enum.at(&1, 12))
 
-  describe "run/3 validation" do
+  describe "run/1 validation" do
     test "refuses bad options", %{organization_id: organization_id} do
-      assert {:error, "source and target" <> _} =
-               M.run("gpt-4o", "gpt-4o", org_ids: [organization_id])
+      assert {:error, "org_ids must be" <> _} = M.run([])
 
-      assert {:error, "org_ids must be" <> _} = M.run("gpt-4o", "gpt-6-luna", [])
-
-      assert {:error, "unknown organization ids: 0"} =
-               M.run("gpt-4o", "gpt-6-luna", org_ids: [0])
+      assert {:error, "unknown organization ids: 0"} = M.run(org_ids: [0])
 
       assert {:error, "sheet_url is required" <> _} =
-               M.run("gpt-4o", "gpt-6-luna", org_ids: [organization_id], dry_run: false)
+               M.run(org_ids: [organization_id], dry_run: false)
 
-      assert {:error, "target model gpt-9 is not available in Kaapi"} =
-               M.run("gpt-4o", "gpt-9", org_ids: [organization_id])
+      assert {:error, "target models not available in Kaapi: gpt-9"} =
+               M.run(org_ids: [organization_id], models: %{"gpt-4o" => "gpt-9"})
+    end
+
+    test "refuses a mapping that is empty or chains models", %{organization_id: organization_id} do
+      for models <- [%{}, nil, [{"gpt-4o", "gpt-6-luna"}]] do
+        assert {:error, "models must be a non-empty map" <> _} =
+                 M.run(org_ids: [organization_id], models: models)
+      end
+
+      assert {:error, "target models cannot also be sources: gpt-4o"} =
+               M.run(org_ids: [organization_id], models: %{"gpt-4o" => "gpt-4o"})
+
+      assert {:error, "target models cannot also be sources: gpt-4.1"} =
+               M.run(
+                 org_ids: [organization_id],
+                 models: %{"gpt-4o" => "gpt-4.1", "gpt-4.1" => "gpt-6-luna"}
+               )
     end
 
     test "refuses a sleep_ms that is not a non-negative integer", %{
@@ -137,12 +147,29 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     } do
       for sleep_ms <- [0.5, -1, "10", nil] do
         assert {:error, "sleep_ms must be a non-negative integer"} =
-                 M.run("gpt-4o", "gpt-6-luna", org_ids: [organization_id], sleep_ms: sleep_ms)
+                 M.run(org_ids: [organization_id], sleep_ms: sleep_ms)
       end
+    end
+
+    test "refuses assistant ids that are malformed or outside the organizations", %{
+      organization_id: organization_id
+    } do
+      for assistant_ids <- [[], ["7"], 7] do
+        assert {:error, "assistant_ids must be a list of ids"} =
+                 M.run(org_ids: [organization_id], assistant_ids: assistant_ids)
+      end
+
+      other_org = Fixtures.organization_fixture()
+      outside = assistant(other_org.id)
+
+      assert {:error, "assistants not found in the selected organizations: " <> missing} =
+               M.run(org_ids: [organization_id], assistant_ids: [outside.id, 0])
+
+      assert missing == "#{outside.id}, 0"
     end
   end
 
-  describe "run/3 dry run" do
+  describe "run/1 dry run" do
     test "prints the actions and writes nothing", %{organization_id: organization_id} do
       migrate = assistant(organization_id)
       draft(migrate)
@@ -151,7 +178,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       output =
         capture_io(fn ->
           assert {:ok, [%{action: :migrate, to_model: "gpt-6-luna"}]} =
-                   M.run("gpt-4o", "gpt-6-luna", org_ids: [organization_id])
+                   M.run(org_ids: [organization_id])
         end)
 
       assert output =~ "migrate gpt-4o -> gpt-6-luna"
@@ -161,14 +188,15 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     end
   end
 
-  describe "run/3" do
-    test "journals started then succeeded and stamps every source-model version", %{
+  describe "run/1" do
+    test "journals started then succeeded and stamps every deprecated-model version", %{
       organization_id: organization_id
     } do
       migrate = assistant(organization_id, %{settings: %{"temperature" => 0.5}})
       source_draft = draft(migrate)
       older_major = draft(migrate, %{minor_version: 0})
-      other_draft = draft(migrate, %{model: "gpt-4.1"})
+      deprecated_draft = draft(migrate, %{model: "gpt-4.1"})
+      other_draft = draft(migrate, %{model: "gpt-5.4"})
       from_id = migrate.active_config_version_id
       Repo.update_all(Assistant, set: [last_evaluation_run_id: nil])
 
@@ -183,7 +211,11 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert is_nil(reload(migrate).last_evaluation_run_id)
 
       assert %{deprecated_at: %DateTime{}, deprecation_reason: reason} = version(source_draft.id)
-      assert reason =~ "gpt-4o"
+      assert reason == "gpt-4o is deprecated; migrated to gpt-6-luna"
+
+      assert %{deprecation_reason: "gpt-4.1 is deprecated; migrated to gpt-6-luna"} =
+               version(deprecated_draft.id)
+
       assert %{deprecated_at: nil} = version(other_draft.id)
       assert %{deprecated_at: %DateTime{}} = version(from_id)
       assert %{deprecated_at: %DateTime{}} = version(older_major.id)
@@ -196,7 +228,12 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert Enum.at(succeeded, 10) == to_string(live.id)
 
       assert succeeded |> Enum.at(11) |> String.split(",") |> Enum.sort() ==
-               Enum.sort(Enum.map([from_id, source_draft.id, older_major.id], &to_string/1))
+               Enum.sort(
+                 Enum.map(
+                   [from_id, source_draft.id, older_major.id, deprecated_draft.id],
+                   &to_string/1
+                 )
+               )
 
       assert_received {:sheet_value_input_option, "RAW"}
       assert Enum.all?(value_input_options(), &(&1 == "RAW"))
@@ -205,31 +242,24 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     test "keeps an existing reasoning effort", %{organization_id: organization_id} do
       first = assistant(organization_id, %{model: "gpt-5", settings: %{"effort" => "medium"}})
 
-      assert {:ok, [%{status: :succeeded}]} =
-               M.run(
-                 "gpt-5",
-                 "gpt-6-luna",
-                 org_ids: [organization_id],
-                 dry_run: false,
-                 sheet_url: @sheet_url
-               )
+      assert {:ok, [%{status: :succeeded, to_model: "gpt-6.1-sol"}]} = run!(organization_id)
 
       assert_received {:kaapi_body, %{"config_blob" => blob}}
       assert inspect(blob) =~ "medium"
 
-      assert %{settings: %{"effort" => "medium"}} =
+      assert %{model: "gpt-6.1-sol", settings: %{"effort" => "medium"}} =
                version(reload(first).active_config_version_id)
     end
 
     test "adds the PII guardrail on another model without stamping drafts", %{
       organization_id: organization_id
     } do
-      add_pii = assistant(organization_id, %{model: "gpt-4.1"})
-      draft = draft(add_pii, %{model: "gpt-4.1"})
+      add_pii = assistant(organization_id, %{model: "gpt-5.4"})
+      draft = draft(add_pii, %{model: "gpt-5.4"})
 
-      assert {:ok, [%{action: :add_pii, to_model: "gpt-4.1"}]} = run!(organization_id)
+      assert {:ok, [%{action: :add_pii, to_model: "gpt-5.4"}]} = run!(organization_id)
 
-      assert %{model: "gpt-4.1", input_guardrails: [%{"type" => "pii_remover"}]} =
+      assert %{model: "gpt-5.4", input_guardrails: [%{"type" => "pii_remover"}]} =
                version(reload(add_pii).active_config_version_id)
 
       assert %{deprecated_at: nil} = version(draft.id)
@@ -412,7 +442,13 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
     test "a target model without a config stops the run", %{organization_id: organization_id} do
       first = assistant(organization_id)
-      mock_apis(models: [%{provider: "openai", model_name: "gpt-6-luna"}])
+
+      mock_apis(
+        models: [
+          %{provider: "openai", model_name: "gpt-6-luna"},
+          %{provider: "openai", model_name: "gpt-6.1-sol", config: %{effort: %{}}}
+        ]
+      )
 
       assert {:stopped, %{reason: "Kaapi returned no config for model gpt-6-luna"}} =
                run!(organization_id)
@@ -435,7 +471,69 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     end
   end
 
-  describe "run/3 journal header" do
+  describe "run/1 model mapping" do
+    test "gives each assistant one version on its mapped model with PII", %{
+      organization_id: organization_id
+    } do
+      gpt_4o = assistant(organization_id)
+      gpt_5 = assistant(organization_id, %{model: "gpt-5"})
+      gpt_5_4 = assistant(organization_id, %{model: "gpt-5.4"})
+
+      assert {:ok, report} = run!(organization_id)
+
+      assert Enum.map(report, &{&1.assistant_id, &1.action, &1.to_model}) == [
+               {gpt_4o.id, :migrate, "gpt-6-luna"},
+               {gpt_5.id, :migrate, "gpt-6.1-sol"},
+               {gpt_5_4.id, :add_pii, "gpt-5.4"}
+             ]
+
+      for {assistant, model} <- [
+            {gpt_4o, "gpt-6-luna"},
+            {gpt_5, "gpt-6.1-sol"},
+            {gpt_5_4, "gpt-5.4"}
+          ] do
+        assert [_original, _copy] = versions_of(assistant)
+
+        assert %{model: ^model, input_guardrails: [%{"type" => "pii_remover"}]} =
+                 version(reload(assistant).active_config_version_id)
+      end
+
+      assert {:ok, []} = run!(organization_id)
+    end
+
+    test "models overrides the default mapping", %{organization_id: organization_id} do
+      migrate = assistant(organization_id, %{model: "gpt-5.4"})
+
+      assert {:ok, [%{action: :migrate, to_model: "gpt-6-luna"}]} =
+               run!(organization_id, models: %{"gpt-5.4" => "gpt-6-luna"})
+
+      assert %{model: "gpt-6-luna"} = version(reload(migrate).active_config_version_id)
+    end
+
+    test "assistant_ids limits the run to those assistants", %{organization_id: organization_id} do
+      chosen = assistant(organization_id)
+      untouched = assistant(organization_id)
+
+      assert {:ok, [%{assistant_id: chosen_id, status: :succeeded}]} =
+               run!(organization_id, assistant_ids: [chosen.id])
+
+      assert chosen_id == chosen.id
+      assert reload(untouched).active_config_version_id == untouched.active_config_version_id
+      assert [_started, _succeeded] = appended_sheet_rows()
+
+      output =
+        capture_io(fn ->
+          assert {:ok, [%{assistant_id: untouched_id}]} =
+                   M.run(org_ids: :all, assistant_ids: [untouched.id])
+
+          assert untouched_id == untouched.id
+        end)
+
+      assert output =~ "assistant #{untouched.id}: migrate gpt-4o -> gpt-6-luna"
+    end
+  end
+
+  describe "run/1 journal header" do
     test "writes the header to an empty sheet before any row", %{organization_id: organization_id} do
       assistant(organization_id)
       mock_apis(sheet_values: nil)
@@ -473,7 +571,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     end
   end
 
-  describe "run/3 resume" do
+  describe "run/1 resume" do
     test "refuses a run id the journal has no rows for", %{organization_id: organization_id} do
       first = assistant(organization_id)
       mock_apis(sheet_values: journal([journal_row(%{"run_id" => "other"})]))
@@ -725,33 +823,45 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   end
 
   describe "verify/1" do
-    test "lists live source, missing PII and unstamped non-live source versions, then comes clean",
+    test "lists live deprecated model, missing PII and unstamped deprecated versions, then comes clean",
          %{
            organization_id: organization_id
          } do
       migrate = assistant(organization_id)
-      draft(migrate)
+      draft(migrate, %{model: "gpt-4.1"})
 
       assert [%{assistant_id: assistant_id, problems: problems}] =
-               M.verify(source: "gpt-4o", org_ids: [organization_id])
+               M.verify(org_ids: [organization_id])
 
       assert assistant_id == migrate.id
 
       assert problems == [
-               :live_on_source,
+               :live_on_deprecated_model,
                :pii_guardrail_missing,
-               :source_versions_not_stamped
+               :deprecated_versions_not_stamped
              ]
 
       assert {:ok, _report} = run!(organization_id)
-      assert M.verify(source: "gpt-4o", org_ids: [organization_id]) == []
+      assert M.verify(org_ids: [organization_id]) == []
     end
 
     test "does not flag the live version as unstamped", %{organization_id: organization_id} do
       assistant(organization_id)
 
-      assert [%{problems: [:live_on_source, :pii_guardrail_missing]}] =
-               M.verify(source: "gpt-4o", org_ids: [organization_id])
+      assert [%{problems: [:live_on_deprecated_model, :pii_guardrail_missing]}] =
+               M.verify(org_ids: [organization_id])
+    end
+
+    test "models overrides the default mapping", %{organization_id: organization_id} do
+      assistant(organization_id, %{
+        model: "gpt-5.4",
+        input_guardrails: [%{"type" => "pii_remover"}]
+      })
+
+      assert M.verify(org_ids: [organization_id]) == []
+
+      assert [%{problems: [:live_on_deprecated_model]}] =
+               M.verify(org_ids: [organization_id], models: %{"gpt-5.4" => "gpt-6-luna"})
     end
   end
 end

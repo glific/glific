@@ -928,10 +928,21 @@ defmodule Glific.ThirdParty.Kaapi do
   end
 
   @recommended_models [{"gpt-6-luna", "Best value"}]
-  @deprecated_models ~w(
-    gpt-4o gpt-4o-mini gpt-4.1 gpt-4.1-mini gpt-4.1-nano
-    gpt-5 gpt-5-mini gpt-5-nano gpt-5.1 gpt-5.4-nano
-  )
+  # OpenAI recommends gpt-6.2-sol for gpt-5 and gpt-5.1 and gpt-6.1-terra for gpt-5-mini; Kaapi
+  # offers neither, so they map to the closest model it does offer.
+  @model_replacements %{
+    "gpt-4o" => "gpt-6-luna",
+    "gpt-4o-mini" => "gpt-6-luna",
+    "gpt-4.1" => "gpt-6-luna",
+    "gpt-4.1-mini" => "gpt-6-luna",
+    "gpt-4.1-nano" => "gpt-6-luna",
+    "gpt-5" => "gpt-6.1-sol",
+    "gpt-5-mini" => "gpt-6-luna",
+    "gpt-5-nano" => "gpt-6-luna",
+    "gpt-5.1" => "gpt-6.1-sol",
+    "gpt-5.4-nano" => "gpt-6-luna"
+  }
+  @deprecated_models Map.keys(@model_replacements)
 
   @default_model "gpt-6-luna"
 
@@ -940,6 +951,12 @@ defmodule Glific.ThirdParty.Kaapi do
   """
   @spec default_model() :: String.t()
   def default_model, do: @default_model
+
+  @doc """
+  Each deprecated model mapped to the model its assistants are migrated to.
+  """
+  @spec model_replacements() :: %{String.t() => String.t()}
+  def model_replacements, do: @model_replacements
 
   @doc """
   List active Kaapi models annotated with `category` and `badge`, in dropdown display order.
