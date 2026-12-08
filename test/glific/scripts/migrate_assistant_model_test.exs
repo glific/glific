@@ -295,6 +295,9 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert [started, failed] = appended_sheet_rows()
       assert statuses([started, failed]) == ["started", "failed"]
       assert Enum.at(failed, 13) =~ "kaapi rejected"
+      assert Enum.at(failed, 10) == to_string(Enum.at(started, 10))
+      assert [%{id: failed_id}] = Enum.filter(versions_of(first), &(&1.status == :failed))
+      assert Enum.at(failed, 10) == to_string(failed_id)
     end
 
     test "a Kaapi 5xx stops the run", %{organization_id: organization_id} do
@@ -553,6 +556,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert %{status: :failed} = version(orphan.id)
       assert [failed | _rest] = appended_sheet_rows()
       assert Enum.at(failed, 13) == "interrupted; unfinished copy marked failed"
+      assert Enum.at(failed, 10) == to_string(orphan.id)
       assert {:ok, _assistant} = Assistants.update_assistant(migrate.id, %{name: "renamed"})
     end
 
@@ -596,6 +600,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert {:ok, []} = run!(organization_id, run_id: "run-1")
       assert [failed | _rest] = appended_sheet_rows()
       assert Enum.at(failed, 12) == "failed"
+      assert Enum.at(failed, 10) == to_string(copy.id)
       assert %{status: :failed} = version(copy.id)
       assert reload(migrate).active_config_version_id == other.id
     end

@@ -457,7 +457,13 @@ defmodule Glific.Scripts.MigrateAssistantModel do
           )
         else
           fail_copy(assistant.id, copy_id)
-          append_interrupted(ctx, entry, row, "interrupted; unfinished copy marked failed")
+
+          append_interrupted(
+            ctx,
+            %{entry | to_version_id: copy_id},
+            row,
+            "interrupted; unfinished copy marked failed"
+          )
         end
 
       _settled ->
