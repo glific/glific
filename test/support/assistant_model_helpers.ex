@@ -77,9 +77,12 @@ defmodule Glific.AssistantModelHelpers do
 
   @doc "Every row appended to the mocked sheet so far, header row first."
   @spec appended_sheet_rows() :: [[String.t()]]
-  def appended_sheet_rows(rows \\ []) do
+  def appended_sheet_rows, do: collect_sheet_rows([])
+
+  @spec collect_sheet_rows([[String.t()]]) :: [[String.t()]]
+  defp collect_sheet_rows(rows) do
     receive do
-      {:sheet_append, values} -> appended_sheet_rows(rows ++ values)
+      {:sheet_append, values} -> collect_sheet_rows(rows ++ values)
     after
       0 -> rows
     end
