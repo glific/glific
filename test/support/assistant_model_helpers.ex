@@ -6,6 +6,7 @@ defmodule Glific.AssistantModelHelpers do
   @models [
     %{provider: "openai", model_name: "gpt-4o", config: %{temperature: %{}}},
     %{provider: "openai", model_name: "gpt-4.1", config: %{temperature: %{}}},
+    %{provider: "openai", model_name: "gpt-5", config: %{effort: %{}, summary: %{}}},
     %{provider: "openai", model_name: "gpt-6-luna", config: %{effort: %{}, summary: %{}}}
   ]
 

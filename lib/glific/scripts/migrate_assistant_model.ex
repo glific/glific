@@ -5,9 +5,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   For an assistant live on the source model, a new major version is copied from the live one
   (same prompt, knowledge base and guardrails, settings filtered to what the target accepts,
-  reasoning `effort` set to `"low"`), registered in Kaapi and only then made live. Drafts of the
-  assistant on the source model are stamped deprecated in the same transaction. A live version
-  on another model without the PII guardrail gets a copy on the same model (`add_pii`).
+  reasoning `effort` kept, or `"low"` when unset), registered in Kaapi and only then made live.
+  Drafts of the assistant on the source model are stamped deprecated in the same transaction. A
+  live version on another model without the PII guardrail gets a copy on the same model (`add_pii`).
 
   Run it from IEx by one admin in a quiet window: the script takes no locks, so nobody should
   edit assistants meanwhile and only one run should happen at a time.
@@ -403,7 +403,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
          %{config: config} <- Enum.find(models, &(&1.model_name == model)) do
       accepted = config |> Map.keys() |> Enum.map(&to_string/1)
       kept = Map.filter(settings, fn {key, _value} -> key in accepted end)
-      {:ok, if("effort" in accepted, do: Map.put(kept, "effort", "low"), else: kept)}
+      {:ok, if("effort" in accepted, do: Map.put_new(kept, "effort", "low"), else: kept)}
     else
       nil -> {:error, "Kaapi has no config for model #{model}"}
       {:error, reason} -> {:error, reason}

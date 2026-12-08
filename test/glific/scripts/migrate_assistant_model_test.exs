@@ -178,6 +178,25 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert Enum.all?(value_input_options(), &(&1 == "RAW"))
     end
 
+    test "keeps an existing reasoning effort", %{organization_id: organization_id} do
+      first = assistant(organization_id, %{model: "gpt-5", settings: %{"effort" => "medium"}})
+
+      assert {:ok, [%{status: :succeeded}]} =
+               M.run(
+                 "gpt-5",
+                 "gpt-6-luna",
+                 org_ids: [organization_id],
+                 dry_run: false,
+                 sheet_url: @sheet_url
+               )
+
+      assert_received {:kaapi_body, %{"config_blob" => blob}}
+      assert inspect(blob) =~ "medium"
+
+      assert %{settings: %{"effort" => "medium"}} =
+               version(reload(first).active_config_version_id)
+    end
+
     test "adds the PII guardrail on another model without stamping drafts", %{
       organization_id: organization_id
     } do
