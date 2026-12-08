@@ -207,6 +207,22 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   end
 
   @doc """
+  Fetches one message from Maytapi by the id `sendMessage` returned or its WhatsApp message id
+  """
+  @spec get_message(non_neg_integer(), non_neg_integer(), String.t()) ::
+          {:ok, map()} | {:error, String.t() | {:rejected, String.t()}}
+  def get_message(org_id, phone_id, msg_id) do
+    with {:ok, secrets} <- fetch_credentials(org_id) do
+      "/:product_id/:phone_id/getMessage/:msg_id"
+      |> maytapi_get(
+        [product_id: secrets["product_id"], phone_id: phone_id, msg_id: msg_id],
+        secrets["token"]
+      )
+      |> handle_maytapi_response(:get_message)
+    end
+  end
+
+  @doc """
   Sending message to contact
   """
   @spec send_message(non_neg_integer(), map(), non_neg_integer()) :: Tesla.Env.result()
@@ -310,8 +326,11 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   # clause extracts the new group's data; the `:list_phones` clause returns the
   # JSON array of phones; the default clause just reports `:ok`.
   # Non-2xx / transport / unexpected → `{:error, message}`.
-  @spec handle_maytapi_response(Tesla.Env.result(), :create | :default | :list_phones) ::
-          :ok | {:ok, map()} | {:ok, [map()]} | {:error, String.t()}
+  @spec handle_maytapi_response(
+          Tesla.Env.result(),
+          :create | :default | :list_phones | :get_message
+        ) ::
+          :ok | {:ok, map()} | {:ok, [map()]} | {:error, String.t() | {:rejected, String.t()}}
   defp handle_maytapi_response(response, type \\ :default)
 
   defp handle_maytapi_response({:ok, %Tesla.Env{status: status, body: body}}, :create)
@@ -339,6 +358,21 @@ defmodule Glific.Providers.Maytapi.ApiClient do
 
       {:ok, %{"success" => false, "message" => message}} when is_binary(message) ->
         {:error, message}
+
+      _ ->
+        {:error, @generic_error}
+    end
+  end
+
+  defp handle_maytapi_response({:ok, %Tesla.Env{status: status, body: body}}, :get_message)
+       when status in 200..299 do
+    case Jason.decode(body) do
+      {:ok, %{"success" => true, "data" => %{"message" => message}}} when is_map(message) ->
+        {:ok, message}
+
+      # tagged apart from transport failures so callers can tell a final answer from a blip
+      {:ok, %{"success" => false} = failure} ->
+        {:error, {:rejected, user_facing_error(failure)}}
 
       _ ->
         {:error, @generic_error}
