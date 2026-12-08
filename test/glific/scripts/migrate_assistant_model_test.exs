@@ -318,9 +318,10 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert statuses(appended_sheet_rows()) == ["started", "failed"]
     end
 
-    test "a lost commit on the script's own copy is journaled succeeded and rolls back", %{
-      organization_id: organization_id
-    } do
+    test "live already on the script's own copy when Kaapi fails is journaled succeeded and rolls back",
+         %{
+           organization_id: organization_id
+         } do
       first = assistant(organization_id, %{kaapi_uuid: "uuid-lost"})
       from_id = first.active_config_version_id
 
@@ -335,6 +336,47 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       live_id = reload(first).active_config_version_id
       assert live_id != from_id
+      assert [started, succeeded] = rows = appended_sheet_rows()
+      assert statuses([started, succeeded]) == ["started", "succeeded"]
+      assert Enum.at(succeeded, 10) == to_string(live_id)
+
+      mock_apis(sheet_values: journal(rows))
+
+      assert {:ok, [%{status: :rolled_back}]} =
+               M.rollback(@sheet_url, org_ids: [organization_id])
+
+      assert reload(first).active_config_version_id == from_id
+    end
+
+    test "a go_live that commits and then errors is journaled succeeded and rolls back", %{
+      organization_id: organization_id
+    } do
+      first = assistant(organization_id)
+      from_id = first.active_config_version_id
+
+      lose_response = fn fun, opts ->
+        result = :meck.passthrough([fun, opts])
+
+        case result do
+          {:ok, version_ids} when is_list(version_ids) ->
+            raise DBConnection.ConnectionError, "lost after commit"
+
+          other ->
+            other
+        end
+      end
+
+      with_mock Repo, [:passthrough],
+        transaction: fn fun -> lose_response.(fun, []) end,
+        transaction: fn fun, opts -> lose_response.(fun, opts) end do
+        assert {:stopped, %{assistant_id: assistant_id, reason: reason}} = run!(organization_id)
+        assert assistant_id == first.id
+        assert reason =~ "lost after commit"
+      end
+
+      live_id = reload(first).active_config_version_id
+      assert live_id != from_id
+      assert %{status: :ready} = version(live_id)
       assert [started, succeeded] = rows = appended_sheet_rows()
       assert statuses([started, succeeded]) == ["started", "succeeded"]
       assert Enum.at(succeeded, 10) == to_string(live_id)
