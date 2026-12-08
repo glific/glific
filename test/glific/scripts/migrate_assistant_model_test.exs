@@ -80,9 +80,9 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     Repo.all(from(v in AssistantConfigVersion, where: v.assistant_id == ^assistant.id))
   end
 
-  defp plan!(organization_id) do
+  defp plan!(organization_id, reason \\ @reason) do
     {:ok, plan} =
-      M.plan("gpt-4o", "gpt-6-luna", reason: @reason, org_ids: [organization_id])
+      M.plan("gpt-4o", "gpt-6-luna", reason: reason, org_ids: [organization_id])
 
     plan
   end
@@ -467,7 +467,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert_received {:sheet_range, "'Bob''s run'!A:ZZ"}
 
       mock_apis(sheets: tabs)
-      assert {:ok, _} = M.apply(plan!(organization_id), apply_opts(dry_run: true))
+      assert {:ok, _} = M.apply(plan!(organization_id, "next run"), apply_opts(dry_run: true))
       assert_received {:sheet_range, "'Hidden first'!1:1"}
     end
 
@@ -513,7 +513,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert length(versions_of(migrate)) == 1
     end
 
-    test "escapes values that would run as formulas", %{organization_id: organization_id} do
+    test "writes values exactly as sent, as raw input", %{organization_id: organization_id} do
       names = ["=SUM(1)", "+1", "-1", "@now"]
 
       for name <- names do
@@ -523,13 +523,16 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       assert {:ok, _} = M.apply(plan!(organization_id), apply_opts(dry_run: true))
 
+      assert_received {:sheet_value_input_option, "USER_ENTERED"}
+      assert_received {:sheet_value_input_option, "RAW"}
+
       written =
         appended_sheet_rows()
         |> sheet_rows_as_maps()
         |> Enum.map(& &1["assistant"])
         |> Enum.sort()
 
-      assert written == Enum.sort(Enum.map(names, &("'" <> &1)))
+      assert written == Enum.sort(names)
     end
 
     test "writes each assistant's row before the next one runs", %{
@@ -690,7 +693,8 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       with_mocks [
         {VersionDeprecation, [:passthrough], deprecate_model: fn _, _, _ -> [] end},
-        {Assistants, [:passthrough], repoint_live_version: fn _, _, _ -> {:error, "boom"} end}
+        {Assistants, [:passthrough],
+         repoint_live_version_locked: fn _, _, _ -> {:error, "boom"} end}
       ] do
         assert {:ok, %{totals: %{reconcile_restore_failed: 1}}} = M.apply(plan, apply_opts())
       end
@@ -730,7 +734,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       live_id = reload(migrate).active_config_version_id
       version_count = length(versions_of(migrate))
 
-      plan = plan!(organization_id)
+      plan = plan!(organization_id, "second run")
 
       assert %{totals: %{migrate: 0, add_pii: 0, versions_to_stamp: 0, current: 1}} =
                M.summary(plan)
@@ -960,7 +964,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       migrate = assistant(organization_id)
 
       earlier =
-        draft(migrate, %{deprecated_at: DateTime.utc_now(), deprecation_reason: @reason})
+        draft(migrate, %{deprecated_at: DateTime.utc_now(), deprecation_reason: "earlier run"})
 
       from_id = migrate.active_config_version_id
       rows = run_and_capture_sheet(organization_id)
@@ -970,7 +974,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
                M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
 
       assert %{deprecated_at: nil} = version(from_id)
-      assert %{deprecation_reason: @reason} = version(earlier.id)
+      assert %{deprecation_reason: "earlier run"} = version(earlier.id)
     end
 
     test "rejects rows without the stamp record and rows with unreadable ids",
@@ -990,7 +994,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       mock_apis(sheet_values: [columns, old_row])
 
-      assert {:ok, [%{outcome: :skipped_old_sheet_format}]} =
+      assert {:error, "The run sheet's header row does not match the run sheet columns"} =
                M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
 
       sheet_with([row_values(Map.put(base, "stamped_version_ids", "x"))])
@@ -1321,6 +1325,149 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
         assert {:error, "The run sheet has an unreadable row" <> _} =
                  M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
       end
+    end
+
+    test "plan refuses a reason that already stamps a version", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id)
+      draft(migrate, %{deprecated_at: DateTime.utc_now(), deprecation_reason: @reason})
+
+      assert {:error, "reason already used; use a unique reason per run"} =
+               M.plan("gpt-4o", "gpt-6-luna", reason: @reason, org_ids: [organization_id])
+
+      assert {:ok, _plan} =
+               M.plan("gpt-4o", "gpt-6-luna",
+                 reason: @reason <> " (2)",
+                 org_ids: [organization_id]
+               )
+    end
+
+    test "rollback refuses a tab whose header is not the run sheet's", %{
+      organization_id: organization_id
+    } do
+      mock_apis(sheet_values: [["name", "status"], ["a", "migrated"]])
+
+      assert {:error, "The run sheet's header row" <> _} =
+               M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
+
+      mock_apis(sheet_values: [AssistantMigrationSheet.columns()])
+      assert {:ok, []} = M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
+
+      mock_apis(sheet_values: [])
+      assert {:ok, []} = M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
+    end
+
+    test "rollback reports an error, not success, when no stamp can be cleared", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id)
+      draft(migrate)
+      to_before = migrate.active_config_version_id
+      rows = run_and_capture_sheet(organization_id)
+      migrated_id = reload(migrate).active_config_version_id
+
+      reason_index = Enum.find_index(hd(rows), &(&1 == "deprecation_reason"))
+      changed = Enum.map(tl(rows), &List.replace_at(&1, reason_index, "00123"))
+      mock_apis(sheet_values: [hd(rows) | changed])
+
+      assert {:ok, [%{outcome: :failed}]} =
+               M.rollback(@sheet_url, sheet_org_id: 1, org_ids: [organization_id])
+
+      assert reload(migrate).active_config_version_id == migrated_id
+      assert migrated_id != to_before
+    end
+
+    test "a report keeps the migration row when reconciliation did not undo it, until it does",
+         %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
+      from_id = migrate.active_config_version_id
+      plan = plan!(organization_id)
+
+      report =
+        with_mock Assistants, [:passthrough],
+          copy_live_version: fn assistant_id, params ->
+            result = passthrough([assistant_id, params])
+            {:ok, %{to: to}} = result
+            {:ok, _} = Assistants.repoint_live_version(assistant_id, to.id, from_id)
+            result
+          end do
+          {:ok, report} = M.apply(plan, apply_opts())
+          report
+        end
+
+      assert %{orgs: [%{results: [%{status: :reconcile_live_version_changed} = result]}]} = report
+      assert %{status: :migrated, to_version_id: to_id} = result.rollback_source
+
+      assert {:ok, [%{outcome: :skipped_live_version_changed}]} =
+               M.rollback(report, org_ids: [organization_id])
+
+      {:ok, _} = Assistants.repoint_live_version(migrate.id, from_id, to_id)
+
+      assert {:ok, [%{outcome: :rolled_back}]} = M.rollback(report, org_ids: [organization_id])
+      assert reload(migrate).active_config_version_id == from_id
+    end
+
+    test "verify with a source also flags unstamped source versions of an assistant with no live version",
+         %{organization_id: organization_id} do
+      no_live = Fixtures.assistant_fixture(%{organization_id: organization_id})
+      draft(no_live)
+
+      assert {:ok, []} = M.verify([organization_id])
+
+      assert {:ok, [%{assistant_id: assistant_id, version_id: nil, problems: problems}]} =
+               M.verify([organization_id], source: "gpt-4o")
+
+      assert assistant_id == no_live.id
+      assert problems == [:source_versions_not_stamped]
+    end
+
+    test "restores the logger metadata the caller had, not the repo's", %{
+      organization_id: organization_id
+    } do
+      assistant(organization_id)
+      user = Repo.get_current_user()
+      Repo.put_organization_id(organization_id)
+      Logger.metadata(org_id: 777, user_id: 888)
+
+      plan!(organization_id)
+
+      assert Repo.get_organization_id() == organization_id
+      assert Repo.get_current_user() == user
+      assert Logger.metadata()[:org_id] == 777
+      assert Logger.metadata()[:user_id] == 888
+    end
+
+    test "plan leaves a caller in another organization, with a user, unchanged", %{
+      organization_id: organization_id
+    } do
+      assistant(organization_id)
+      user = Repo.get_current_user()
+      assert user
+      other_org_id = organization_id + 10_000
+      Repo.put_organization_id(other_org_id)
+
+      assert {:ok, _plan} =
+               M.plan("gpt-4o", "gpt-6-luna", reason: "fresh reason", org_ids: [organization_id])
+
+      assert Repo.get_organization_id() == other_org_id
+      assert Repo.get_current_user() == user
+    end
+
+    test "fail_abandoned_copies leaves a pre-existing major in-progress row without the prefix",
+         %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
+      old = ~U[2020-01-01 00:00:00Z]
+
+      foreign =
+        draft(migrate, %{status: :in_progress, kaapi_version_number: nil, bump_type: :major})
+
+      Repo.update_all(from(v in AssistantConfigVersion, where: v.id == ^foreign.id),
+        set: [inserted_at: old]
+      )
+
+      assert {:ok, []} = M.fail_abandoned_copies([organization_id], 30, dry_run: false)
+      assert %{status: :in_progress} = version(foreign.id)
     end
   end
 end

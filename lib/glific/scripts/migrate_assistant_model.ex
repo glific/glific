@@ -32,11 +32,17 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       # 4. All organizations: plan with `org_ids: :all`, then apply the same way
       {:ok, plan} = M.plan("gpt-4o", "gpt-6-luna", reason: "gpt-4o shutdown 2027-01-14", org_ids: :all)
 
-      # 5. Confirm no live assistant is on the source or a deprecated model or lacks the guardrail
+      # 5. Confirm no live assistant is on the source or a deprecated model or lacks the guardrail,
+      #    and no source-model version is left unstamped. Empty means complete only with `source:`
+      #    set to the planned source model.
       {:ok, []} = M.verify(:all, source: "gpt-4o")
 
-  Re-running is safe: migrated assistants plan as `current`, and stamps are set only where
-  `deprecated_at` is null. Re-run `verify` with the source model after every run, and after any rollback.
+  `plan` refuses a reason that already stamps any version in the selected organizations ("reason
+  already used; use a unique reason per run"), so a later run, or a re-run after a partial one,
+  needs a new reason (for example a `-2` suffix); that is what keeps one run's rollback from ever
+  clearing another run's stamps. Re-running is otherwise safe: migrated assistants plan as
+  `current`, and stamps are set only where `deprecated_at` is null. Re-run `verify` with the source
+  model after every run, and after any rollback.
 
   The new version has no evaluation runs, so an assistant's last evaluation shows blank until
   an evaluation is re-run on the migrated version.
@@ -85,6 +91,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     planned; Kaapi failures leave the new version `:failed` and live untouched.
   """
 
+  require Logger
+
   import Ecto.Query
   import Kernel, except: [apply: 2]
 
@@ -132,6 +140,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   def plan(source, target, opts) do
     with :ok <- validate_run(source, target, opts),
          {:ok, orgs} <- list_organizations(opts[:org_ids]),
+         :ok <- ensure_reason_unused(orgs, String.trim(opts[:reason])),
          :ok <- ensure_target_model(orgs, target) do
       {:ok,
        %{
@@ -227,7 +236,11 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   def rollback(%{orgs: orgs, run_meta: run_meta}, opts) do
     with {:ok, org_ids} <- fetch_option(opts, :org_ids) do
-      rows = for org <- orgs, result <- org.results, do: sheet_row(result, org, run_meta)
+      rows =
+        for org <- orgs,
+            result <- org.results,
+            do: sheet_row(Map.get(result, :rollback_source, result), org, run_meta)
+
       {:ok, rollback_rows(Enum.map(rows, &stringify_row/1), org_ids, opts[:assistant_ids])}
     end
   end
@@ -248,8 +261,10 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp stringify_row(row), do: Map.new(row, fn {key, value} -> {key, to_string(value)} end)
 
   @doc """
-  Lists live versions still on a model Kaapi deprecates, still on the planned `:source` model
-  (optional) or without the PII guardrail; an empty list means the migration is complete.
+  Lists live versions still on a model Kaapi deprecates or without the PII guardrail and, when
+  `:source` is given, live versions still on it and assistants (live or not) with source-model
+  versions not yet stamped. An empty list means the migration is complete only when `:source`
+  is the planned source model.
   """
   @spec verify(org_ids(), keyword()) :: {:ok, [map()]} | {:error, String.t()}
   def verify(org_ids \\ :all, opts \\ []) do
@@ -287,7 +302,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         from(v in AssistantConfigVersion,
           where:
             v.status == :in_progress and is_nil(v.kaapi_version_number) and
-              v.bump_type == :major and v.inserted_at < ^cutoff
+              v.bump_type == :major and like(v.description, ^"#{@description_prefix}%") and
+              v.inserted_at < ^cutoff
         )
 
       listed =
@@ -371,9 +387,23 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
+  @spec ensure_reason_unused([Organization.t()], String.t()) :: :ok | {:error, String.t()}
+  defp ensure_reason_unused(orgs, reason) do
+    used? =
+      Enum.any?(orgs, fn org ->
+        with_organization(org.id, fn ->
+          Repo.exists?(from(v in AssistantConfigVersion, where: v.deprecation_reason == ^reason))
+        end)
+      end)
+
+    if used?,
+      do: {:error, "reason already used; use a unique reason per run"},
+      else: :ok
+  end
+
   @spec ensure_target_model([Organization.t()], String.t()) :: :ok | {:error, String.t()}
   defp ensure_target_model(orgs, target) do
-    case Enum.find(orgs, &kaapi_active?/1) do
+    case preserving_context(fn -> Enum.find(orgs, &kaapi_active?/1) end) do
       nil -> :ok
       org -> check_model_listed(preserving_context(fn -> Kaapi.list_models(org.id) end), target)
     end
@@ -440,6 +470,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp preserving_context(fun) do
     previous_org_id = Repo.get_organization_id()
     previous_user = Repo.get_current_user()
+    logged_org_id = Logger.metadata()[:org_id]
+    logged_user_id = Logger.metadata()[:user_id]
 
     try do
       fun.()
@@ -447,6 +479,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       Repo.clear_process_state()
       if previous_org_id, do: Repo.put_organization_id(previous_org_id)
       if previous_user, do: Repo.put_current_user(previous_user)
+      Logger.metadata(org_id: logged_org_id, user_id: logged_user_id)
     end
   end
 
@@ -597,6 +630,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       {results, {_failures, halted?}} =
         Enum.map_reduce(org.entries, {0, halted?}, fn entry, {failures, halted?} ->
           result = entry |> run_entry(failures, halted?, context) |> record(org, context)
+          pause_after_copy(entry, result, context)
           {result, {next_failures(result, failures), halted? or sheet_write_lost?(result)}}
         end)
 
@@ -610,6 +644,14 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       {%{org_id: org.org_id, org: org.org, status: status, results: results}, halted?}
     end)
   end
+
+  @spec pause_after_copy(entry(), map(), map()) :: :ok
+  defp pause_after_copy(%{action: action}, %{reason: reason}, %{sleep_ms: sleep_ms})
+       when action in @copy_actions and sleep_ms > 0 and
+              reason not in ["kaapi_unavailable", "sheet_unavailable"],
+       do: Process.sleep(sleep_ms)
+
+  defp pause_after_copy(_entry, _result, _context), do: :ok
 
   @spec sheet_write_lost?(map()) :: boolean()
   defp sheet_write_lost?(%{status: status, sheet_error: error}),
@@ -667,9 +709,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   @spec apply_entry(entry(), map()) :: map()
   defp apply_entry(%{action: action} = entry, context) when action in @copy_actions do
-    result = copy_assistant(entry, context.plan)
-    if context.sleep_ms > 0, do: Process.sleep(context.sleep_ms)
-    result
+    copy_assistant(entry, context.plan)
   rescue
     exception -> failed_result(entry, exception)
   end
@@ -794,9 +834,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
             result.stamped_version_ids,
             reason
           ),
-        else:
-          {:ok,
-           VersionDeprecation.clear_ids(result.assistant_id, result.stamped_version_ids, reason)}
+        else: clear_stamped(result.assistant_id, result.stamped_version_ids, reason)
 
     status =
       case restored do
@@ -805,7 +843,20 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         {:error, _reason} -> :reconcile_restore_failed
       end
 
-    %{result | status: status, reason: to_string(problem)}
+    undone = %{result | status: status, reason: to_string(problem)}
+
+    if status == :reconcile_rolled_back,
+      do: undone,
+      else: Map.put(undone, :rollback_source, result)
+  end
+
+  @spec clear_stamped(non_neg_integer(), [non_neg_integer()], String.t()) ::
+          {:ok, non_neg_integer()} | {:error, :stamps_not_cleared}
+  defp clear_stamped(assistant_id, stamped_ids, reason) do
+    case {VersionDeprecation.clear_ids(assistant_id, stamped_ids, reason), stamped_ids} do
+      {0, [_ | _]} -> {:error, :stamps_not_cleared}
+      {count, _} -> {:ok, count}
+    end
   end
 
   @spec restore_live_version(
@@ -819,15 +870,21 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     Repo.transaction(fn ->
       Assistants.lock_assistant(assistant_id)
 
-      case Assistants.repoint_live_version(assistant_id, expected_live_id, restore_id) do
-        {:ok, _assistant} ->
-          VersionDeprecation.clear_ids(assistant_id, [restore_id | stamped_ids], reason)
+      cleared =
+        assistant_id
+        |> VersionDeprecation.clear_ids([restore_id | stamped_ids], reason)
+        |> ensure_stamps_cleared(stamped_ids)
 
-        {:error, reason} ->
-          Repo.rollback(reason)
+      case Assistants.repoint_live_version_locked(assistant_id, expected_live_id, restore_id) do
+        {:ok, _assistant} -> cleared
+        {:error, reason} -> Repo.rollback(reason)
       end
     end)
   end
+
+  @spec ensure_stamps_cleared(non_neg_integer(), [non_neg_integer()]) :: non_neg_integer()
+  defp ensure_stamps_cleared(0, [_ | _]), do: Repo.rollback(:stamps_not_cleared)
+  defp ensure_stamps_cleared(count, _stamped_ids), do: count
 
   @spec record(map(), map(), map()) :: map()
   defp record(%{status: :unchanged} = result, _org, _context), do: result
@@ -939,7 +996,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp restore_assistant(%{"status" => status} = row, assistant_id) do
     case parse_stamped_ids(row["stamped_version_ids"]) do
       {:ok, stamped_ids} when status == "stamped" ->
-        clear_stamps(assistant_id, stamped_ids, row["deprecation_reason"] || "", :stamps_cleared)
+        clear_stamps(assistant_id, stamped_ids, row["deprecation_reason"] || "")
 
       {:ok, stamped_ids} ->
         repoint_and_clear(row, assistant_id, stamped_ids)
@@ -980,10 +1037,12 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @spec clear_stamps(non_neg_integer(), [non_neg_integer()], String.t(), atom()) :: atom()
-  defp clear_stamps(assistant_id, stamped_ids, reason, outcome) do
-    VersionDeprecation.clear_ids(assistant_id, stamped_ids, reason)
-    outcome
+  @spec clear_stamps(non_neg_integer(), [non_neg_integer()], String.t()) :: atom()
+  defp clear_stamps(assistant_id, stamped_ids, reason) do
+    case clear_stamped(assistant_id, stamped_ids, reason) do
+      {:ok, _count} -> :stamps_cleared
+      {:error, _reason} -> :failed
+    end
   end
 
   @spec undone_rows([map()]) :: MapSet.t()
@@ -1008,14 +1067,21 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp verify_organization(org, source) do
     with_organization(org.id, fn ->
       Assistant
-      |> join(:inner, [a], v in AssistantConfigVersion, on: v.id == a.active_config_version_id)
+      |> join(:left, [a], v in AssistantConfigVersion, on: v.id == a.active_config_version_id)
       |> select([a, v], %{
         org_id: a.organization_id,
         assistant_id: a.id,
         assistant: a.name,
         version_id: v.id,
         model: v.model,
-        input_guardrails: v.input_guardrails
+        input_guardrails: v.input_guardrails,
+        unstamped_source_versions:
+          fragment(
+            "(SELECT count(*) FROM assistant_config_versions u WHERE u.assistant_id = ? AND u.model = ? AND u.deprecated_at IS NULL AND u.id <> COALESCE(?, 0))",
+            a.id,
+            type(^source, :string),
+            a.active_config_version_id
+          )
       })
       |> order_by([a], a.id)
       |> Repo.all()
@@ -1026,20 +1092,26 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   @spec verify_problems(map(), String.t() | nil) :: map()
   defp verify_problems(live, source) do
-    deprecated? = Kaapi.deprecated_model?(live.model)
-    on_source? = not is_nil(source) and live.model == source
+    problems =
+      live_problems(live, source) ++
+        if(live.unstamped_source_versions > 0, do: [:source_versions_not_stamped], else: [])
+
+    live
+    |> Map.drop([:input_guardrails, :unstamped_source_versions])
+    |> Map.put(:problems, problems)
+  end
+
+  @spec live_problems(map(), String.t() | nil) :: [atom()]
+  defp live_problems(%{version_id: nil}, _source), do: []
+
+  defp live_problems(live, source) do
     pii? = Enum.any?(live.input_guardrails, &(&1["type"] == "pii_remover"))
 
-    problems =
-      Enum.filter(
-        [
-          deprecated? && :deprecated_model,
-          on_source? && :still_on_source_model,
-          not pii? && :pii_guardrail_missing
+    for {problem, true} <- [
+          deprecated_model: Kaapi.deprecated_model?(live.model),
+          still_on_source_model: not is_nil(source) and live.model == source,
+          pii_guardrail_missing: not pii?
         ],
-        & &1
-      )
-
-    live |> Map.delete(:input_guardrails) |> Map.put(:problems, problems)
+        do: problem
   end
 end
