@@ -39,7 +39,8 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   end
 
   @doc """
-  Appends rows (maps keyed by column name) to the tab. A write failure is logged and returned,
+  Appends rows (maps keyed by column name) to the tab as raw values, so the sheet stores each
+  one exactly as sent (no number parsing, no formulas). A write failure is logged and returned,
   never raised.
   """
   @spec append(non_neg_integer(), String.t(), String.t(), [map()]) :: :ok | {:error, any()}
@@ -48,10 +49,12 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   def append(sheet_org_id, sheet_url, tab, rows) do
     spreadsheet_id = Sheets.extract_spreadsheet_id(sheet_url)
 
-    case GoogleSheets.insert_row(sheet_org_id, spreadsheet_id, %{
-           range: cell_range(tab, "A1"),
-           data: Enum.map(rows, &to_values/1)
-         }) do
+    case GoogleSheets.insert_row(
+           sheet_org_id,
+           spreadsheet_id,
+           %{range: cell_range(tab, "A1"), data: Enum.map(rows, &to_values/1)},
+           value_input_option: "RAW"
+         ) do
       {:ok, _response} ->
         :ok
 
@@ -70,12 +73,22 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
     with {:ok, rows} <- GoogleSheets.read_sheet_data(sheet_org_id, export_url(sheet_url)) do
       case Enum.find(rows, &match?({:error, _reason}, &1)) do
         nil ->
-          {:ok, for({:ok, row} <- rows, do: row)}
+          rows = for {:ok, row} <- rows, do: row
+          with :ok <- validate_header(rows), do: {:ok, rows}
 
         {:error, reason} ->
           {:error, "The run sheet has an unreadable row: #{Glific.SafeLog.safe_inspect(reason)}"}
       end
     end
+  end
+
+  @spec validate_header([map()]) :: :ok | {:error, String.t()}
+  defp validate_header([]), do: :ok
+
+  defp validate_header([row | _rows]) do
+    if Enum.sort(Map.keys(row)) == Enum.sort(@columns),
+      do: :ok,
+      else: {:error, "The run sheet's header row does not match the run sheet columns"}
   end
 
   @spec ensure_header(non_neg_integer(), String.t(), String.t()) :: :ok | {:error, any()}
@@ -116,12 +129,7 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   end
 
   @spec to_values(map()) :: [String.t()]
-  defp to_values(row), do: Enum.map(@columns, &(row |> Map.get(&1, "") |> to_string() |> text()))
-
-  # The sheet parses values as if typed, so a leading formula character would run as a formula.
-  @spec text(String.t()) :: String.t()
-  defp text(<<first, _rest::binary>> = value) when first in [?=, ?+, ?-, ?@], do: "'" <> value
-  defp text(value), do: value
+  defp to_values(row), do: Enum.map(@columns, &(row |> Map.get(&1, "") |> to_string()))
 
   @spec cell_range(String.t(), String.t()) :: String.t()
   defp cell_range(tab, cells), do: "'" <> String.replace(tab, "'", "''") <> "'!" <> cells

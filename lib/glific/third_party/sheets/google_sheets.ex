@@ -58,15 +58,17 @@ defmodule Glific.Sheets.GoogleSheets do
   end
 
   @doc """
-  Insert new row to the spreadsheet.
+  Insert new row to the spreadsheet. `opts[:value_input_option]` is `"USER_ENTERED"` (default,
+  values are parsed as if typed) or `"RAW"` (stored exactly as sent).
   """
-  @spec insert_row(non_neg_integer(), String.t(), map()) :: {:ok, any()} | {:error, any()}
-  def insert_row(org_id, spreadsheet_id, %{range: range, data: data} = _params) do
+  @spec insert_row(non_neg_integer(), String.t(), map(), keyword()) ::
+          {:ok, any()} | {:error, any()}
+  def insert_row(org_id, spreadsheet_id, %{range: range, data: data} = _params, opts \\ []) do
     with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
       Glific.Metrics.increment("Sheets Write", org_id)
 
       params = [
-        valueInputOption: "USER_ENTERED",
+        valueInputOption: Keyword.get(opts, :value_input_option, "USER_ENTERED"),
         # The default, OVERWRITE, lets concurrent appends land on the same row and replace each other.
         insertDataOption: "INSERT_ROWS",
         body: %{majorDimension: "ROWS", values: data}

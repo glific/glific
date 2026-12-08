@@ -50,12 +50,13 @@ defmodule Glific.AssistantModelHelpers do
   defp failing_status(200), do: 400
   defp failing_status(status), do: status
 
-  defp sheets_response(%{method: :post, url: url, body: body}, opts, test_pid) do
+  defp sheets_response(%{method: :post, url: url, body: body, query: query}, opts, test_pid) do
     send(test_pid, {:sheet_range, sheet_range(url)})
 
     case Keyword.get(opts, :sheet_write_status, 200) do
       200 ->
         send(test_pid, {:sheet_append, Jason.decode!(body)["values"]})
+        send(test_pid, {:sheet_value_input_option, query[:valueInputOption]})
         %Tesla.Env{status: 200, body: Jason.encode!(%{updates: %{updatedRows: 1}})}
 
       status ->
@@ -83,7 +84,7 @@ defmodule Glific.AssistantModelHelpers do
           %{values: values}
 
         String.contains?(url, "/values/") ->
-          %{values: values && [hd(values)]}
+          %{values: if(values in [nil, []], do: nil, else: [hd(values)])}
 
         true ->
           %{sheets: Enum.map(Keyword.get(opts, :sheets, default_tabs), &%{properties: &1})}
