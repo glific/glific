@@ -15,13 +15,13 @@ defmodule Glific.Assistants.VersionDeprecationTest do
     stamped = Repo.get!(AssistantConfigVersion, version_id)
     assert %{deprecation_reason: "r", updated_at: ^before} = stamped
 
-    assert 1 = VersionDeprecation.clear_ids([version_id])
+    assert 1 = VersionDeprecation.clear_ids(assistant.id, [version_id])
 
     assert %{deprecated_at: nil, updated_at: ^before} =
              Repo.get!(AssistantConfigVersion, version_id)
 
+    other = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
     VersionDeprecation.deprecate_model(assistant.id, "gpt-4o", "r")
-    assert 1 = VersionDeprecation.clear_reason(assistant.id, "r")
-    assert %{updated_at: ^before} = Repo.get!(AssistantConfigVersion, version_id)
+    assert 0 = VersionDeprecation.clear_ids(other.id, [version_id])
   end
 end

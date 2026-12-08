@@ -24,22 +24,11 @@ defmodule Glific.Assistants.VersionDeprecation do
     ids
   end
 
-  @doc """
-  Clears the deprecation of the assistant's versions stamped with `reason`, leaving any other
-  reason in place.
-  """
-  @spec clear_reason(non_neg_integer(), String.t()) :: non_neg_integer()
-  def clear_reason(assistant_id, reason) do
+  @doc "Clears the deprecation of the given versions of the assistant."
+  @spec clear_ids(non_neg_integer(), [non_neg_integer()]) :: non_neg_integer()
+  def clear_ids(assistant_id, ids) do
     AssistantConfigVersion
-    |> where([v], v.assistant_id == ^assistant_id and v.deprecation_reason == ^reason)
-    |> clear()
-  end
-
-  @doc "Clears the deprecation of the given versions."
-  @spec clear_ids([non_neg_integer()]) :: non_neg_integer()
-  def clear_ids(ids) do
-    AssistantConfigVersion
-    |> where([v], v.id in ^ids)
+    |> where([v], v.assistant_id == ^assistant_id and v.id in ^ids)
     |> clear()
   end
 
