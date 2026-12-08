@@ -452,7 +452,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       |> Enum.filter(&is_binary/1)
       |> Enum.join(" and ")
 
-    "Updated by System: #{changes}."
+    "Updated by System from Version #{live.major_version}.#{live.minor_version}: #{changes}."
   end
 
   @spec copy_settings(AssistantConfigVersion.t(), String.t(), non_neg_integer()) ::

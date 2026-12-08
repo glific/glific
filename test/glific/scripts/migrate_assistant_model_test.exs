@@ -215,9 +215,13 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert %{model: "gpt-6-luna", settings: %{"effort" => "low"}, status: :ready} = live
       assert live.input_guardrails == [%{"type" => "pii_remover"}]
 
+      from = version(from_id)
+
       assert live.description ==
-               "Updated by System: model migrated from gpt-4o (deprecated) to gpt-6-luna " <>
-                 "and PII guardrail added."
+               "Updated by System from Version #{from.major_version}.#{from.minor_version}: " <>
+                 "model migrated from gpt-4o (deprecated) to gpt-6-luna and PII guardrail added."
+
+      assert live.description =~ ~r/^Updated by System from Version \d+\.\d+: /
 
       assert live.kaapi_version_number == 7
       assert is_nil(reload(migrate).last_evaluation_run_id)
@@ -274,8 +278,11 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert %{model: "gpt-5.4", input_guardrails: [%{"type" => "pii_remover"}]} =
                version(reload(add_pii).active_config_version_id)
 
-      assert %{description: "Updated by System: PII guardrail added."} =
-               version(reload(add_pii).active_config_version_id)
+      from = version(add_pii.active_config_version_id)
+      from_label = "#{from.major_version}.#{from.minor_version}"
+
+      assert version(reload(add_pii).active_config_version_id).description ==
+               "Updated by System from Version #{from_label}: PII guardrail added."
 
       assert %{deprecated_at: nil} = version(draft.id)
       assert [_, succeeded] = appended_sheet_rows()
@@ -520,14 +527,16 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       organization_id: organization_id
     } do
       migrate = assistant(organization_id, %{input_guardrails: [%{"type" => "pii_remover"}]})
+      from = version(migrate.active_config_version_id)
 
       assert {:ok, [%{status: :succeeded}]} = run!(organization_id)
 
-      assert %{
-               description:
-                 "Updated by System: model migrated from gpt-4o (deprecated) to gpt-6-luna.",
-               input_guardrails: [%{"type" => "pii_remover"}]
-             } = version(reload(migrate).active_config_version_id)
+      live = version(reload(migrate).active_config_version_id)
+      assert live.input_guardrails == [%{"type" => "pii_remover"}]
+
+      assert live.description ==
+               "Updated by System from Version #{from.major_version}.#{from.minor_version}: " <>
+                 "model migrated from gpt-4o (deprecated) to gpt-6-luna."
     end
 
     test "models overrides the default mapping", %{organization_id: organization_id} do
