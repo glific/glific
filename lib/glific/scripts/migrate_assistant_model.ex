@@ -274,39 +274,44 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   end
 
   defp run_action({action, to_model}, assistant, org, ctx) do
-    entry = entry(org, assistant, action, to_model: to_model)
-    started_at = DateTime.truncate(DateTime.utc_now(), :second)
+    entry = entry(org, assistant, action, to_model: to_model, to_version_id: reserve_version_id())
 
-    case attempt(assistant, entry, started_at, ctx) do
+    case attempt(assistant, entry, ctx) do
       {:ok, entry} ->
         Process.sleep(ctx.sleep_ms)
         {:ok, [entry]}
 
-      {:error, {:sheet, reason}, copy} ->
-        fail_copy(copy)
+      {:error, {:sheet, reason}} ->
+        fail_copy(assistant.id, entry.to_version_id)
         stopped(ctx, org, assistant, "journal write failed: #{text(reason)}")
 
-      {:error, reason, copy} ->
-        if committed?(assistant.id, copy) do
-          stop_after_commit(ctx, org, assistant, %{entry | to_version_id: copy.id}, text(reason))
+      {:error, reason} ->
+        if committed?(assistant.id, entry.to_version_id) do
+          stop_after_commit(ctx, org, assistant, entry, text(reason))
         else
-          fail_copy(copy)
+          fail_copy(assistant.id, entry.to_version_id)
           stop_after_failure(ctx, org, assistant, entry, text(reason))
         end
     end
   end
 
-  @spec committed?(non_neg_integer(), AssistantConfigVersion.t() | nil) :: boolean()
-  defp committed?(_assistant_id, nil), do: false
+  @spec reserve_version_id() :: non_neg_integer()
+  defp reserve_version_id do
+    %{rows: [[id]]} =
+      Repo.query!("SELECT nextval(pg_get_serial_sequence('assistant_config_versions', 'id'))")
 
-  defp committed?(assistant_id, copy) do
+    id
+  end
+
+  @spec committed?(non_neg_integer(), non_neg_integer()) :: boolean()
+  defp committed?(assistant_id, copy_id) do
     live_id =
       Assistant
       |> where([a], a.id == ^assistant_id)
       |> select([a], a.active_config_version_id)
       |> Repo.one()
 
-    live_id == copy.id
+    live_id == copy_id
   end
 
   @spec stop_after_commit(map(), Organization.t(), Assistant.t(), map(), String.t()) ::
@@ -333,61 +338,28 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @spec attempt(Assistant.t(), map(), DateTime.t(), map()) ::
-          {:ok, map()} | {:error, any(), AssistantConfigVersion.t() | nil}
-  defp attempt(assistant, entry, started_at, ctx) do
-    with {:ok, copy, kaapi_config} <- prepare_copy(assistant, entry, started_at, ctx) do
-      finish_migration(assistant, copy, kaapi_config, entry, ctx)
-    end
-  end
-
-  @spec prepare_copy(Assistant.t(), map(), DateTime.t(), map()) ::
-          {:ok, AssistantConfigVersion.t(), map()}
-          | {:error, any(), AssistantConfigVersion.t() | nil}
-  defp prepare_copy(assistant, entry, started_at, ctx) do
+  @spec attempt(Assistant.t(), map(), map()) :: {:ok, map()} | {:error, any()}
+  defp attempt(assistant, entry, ctx) do
     live = assistant.active_config_version
     knowledge_base_version = List.first(live.knowledge_base_versions)
-    started = journal_row(ctx, entry, :started, at: DateTime.to_iso8601(started_at))
 
-    with :ok <- append(ctx, started),
+    with :ok <- append(ctx, journal_row(ctx, entry, :started)),
          {:ok, settings} <- copy_settings(live, entry.to_model, assistant.organization_id),
          kaapi_config = kaapi_config(assistant, entry, settings, knowledge_base_version),
          {:ok, copy} <-
-           Assistants.insert_config_copy(assistant, kaapi_config, knowledge_base_version) do
-      record_copy(copy, kaapi_config, entry, ctx)
-    else
-      {:error, reason} -> {:error, reason, nil}
-    end
-  rescue
-    exception ->
-      Glific.log_exception(exception)
-      {:error, Exception.message(exception), nil}
-  end
-
-  @spec record_copy(AssistantConfigVersion.t(), map(), map(), map()) ::
-          {:ok, AssistantConfigVersion.t(), map()} | {:error, any(), AssistantConfigVersion.t()}
-  defp record_copy(copy, kaapi_config, entry, ctx) do
-    case append(ctx, journal_row(ctx, %{entry | to_version_id: copy.id}, :copied)) do
-      :ok -> {:ok, copy, kaapi_config}
-      {:error, reason} -> {:error, reason, copy}
-    end
-  end
-
-  @spec finish_migration(Assistant.t(), AssistantConfigVersion.t(), map(), map(), map()) ::
-          {:ok, map()} | {:error, any(), AssistantConfigVersion.t()}
-  defp finish_migration(assistant, copy, kaapi_config, entry, ctx) do
-    with {:ok, _kaapi_id} <- Assistants.create_kaapi_config_version(assistant, copy, kaapi_config),
+           Assistants.insert_config_copy(assistant, kaapi_config, knowledge_base_version,
+             id: entry.to_version_id
+           ),
+         {:ok, _kaapi_id} <- Assistants.create_kaapi_config_version(assistant, copy, kaapi_config),
          {:ok, version_ids} <- go_live(assistant, copy.id, entry, ctx),
-         entry = %{entry | to_version_id: copy.id, deprecated_version_ids: version_ids},
+         entry = %{entry | deprecated_version_ids: version_ids},
          :ok <- append(ctx, journal_row(ctx, entry, :succeeded)) do
       {:ok, %{entry | status: :succeeded}}
-    else
-      {:error, reason} -> {:error, reason, copy}
     end
   rescue
     exception ->
       Glific.log_exception(exception)
-      {:error, Exception.message(exception), copy}
+      {:error, Exception.message(exception)}
   end
 
   @spec kaapi_config(Assistant.t(), map(), map(), map() | nil) :: map()
@@ -477,19 +449,16 @@ defmodule Glific.Scripts.MigrateAssistantModel do
       )
 
     case row do
-      %{"status" => "copied", "to_version_id" => copy_id} ->
-        if to_string(assistant.active_config_version_id) == copy_id do
+      %{"status" => "started", "to_version_id" => copy_id} ->
+        if copy_id != "" and to_string(assistant.active_config_version_id) == copy_id do
           append(
             ctx,
             journal_row(ctx, %{entry | to_version_id: copy_id}, :succeeded, action: row["action"])
           )
         else
-          fail_copy(Repo.get(AssistantConfigVersion, copy_id))
+          fail_copy(assistant.id, copy_id)
           append_interrupted(ctx, entry, row, "interrupted; unfinished copy marked failed")
         end
-
-      %{"status" => "started"} ->
-        append_interrupted(ctx, entry, row, "interrupted before the copy was recorded")
 
       _settled ->
         :ok
@@ -500,12 +469,17 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp append_interrupted(ctx, entry, row, reason),
     do: append(ctx, journal_row(ctx, entry, :failed, action: row["action"], reason: reason))
 
-  @spec fail_copy(AssistantConfigVersion.t() | nil) :: :ok
-  defp fail_copy(nil), do: :ok
+  @spec fail_copy(non_neg_integer(), non_neg_integer() | String.t()) :: :ok
+  defp fail_copy(assistant_id, id) when is_binary(id) do
+    case Integer.parse(id) do
+      {id, ""} -> fail_copy(assistant_id, id)
+      _no_copy -> :ok
+    end
+  end
 
-  defp fail_copy(%AssistantConfigVersion{id: id}) do
+  defp fail_copy(assistant_id, id) do
     AssistantConfigVersion
-    |> where([v], v.id == ^id and v.status == :in_progress)
+    |> where([v], v.id == ^id and v.assistant_id == ^assistant_id and v.status == :in_progress)
     |> Repo.update_all(set: [status: :failed, failure_reason: "Model migration did not finish"])
 
     :ok

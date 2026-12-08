@@ -255,18 +255,21 @@ defmodule Glific.Assistants do
 
   @doc """
   Inserts an `:in_progress` new major version of the assistant from `kaapi_config`, linked to the
-  knowledge base version.
+  knowledge base version. The `:id` option inserts it under an id reserved beforehand.
   """
-  @spec insert_config_copy(Assistant.t(), map(), KnowledgeBaseVersion.t() | nil) ::
+  @spec insert_config_copy(Assistant.t(), map(), KnowledgeBaseVersion.t() | nil, keyword()) ::
           {:ok, AssistantConfigVersion.t()} | {:error, any()}
-  def insert_config_copy(assistant, kaapi_config, knowledge_base_version) do
-    Multi.new()
-    |> Multi.insert(
-      :config_version,
+  def insert_config_copy(assistant, kaapi_config, knowledge_base_version, opts \\ []) do
+    changeset =
       assistant
       |> build_config_version_changeset(kaapi_config, knowledge_base_version)
       |> Ecto.Changeset.put_change(:bump_type, :major)
-    )
+
+    changeset =
+      if opts[:id], do: Ecto.Changeset.put_change(changeset, :id, opts[:id]), else: changeset
+
+    Multi.new()
+    |> Multi.insert(:config_version, changeset)
     |> maybe_link_knowledge_base(knowledge_base_version, assistant.organization_id)
     |> Repo.transaction()
     |> case do

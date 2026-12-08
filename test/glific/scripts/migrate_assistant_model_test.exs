@@ -6,6 +6,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   import Glific.AssistantModelHelpers
   import Mock
 
+  alias Glific.Assistants
   alias Glific.Assistants.Assistant
   alias Glific.Assistants.AssistantConfigVersion
   alias Glific.Fixtures
@@ -188,15 +189,15 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert %{deprecated_at: %DateTime{}} = version(older_major.id)
       assert %{deprecated_at: nil} = version(live.id)
 
-      assert [started, copied, succeeded] = appended_sheet_rows()
-      assert statuses([started, copied, succeeded]) == ["started", "copied", "succeeded"]
-      assert Enum.at(copied, 10) == to_string(live.id)
+      assert [started, succeeded] = appended_sheet_rows()
+      assert statuses([started, succeeded]) == ["started", "succeeded"]
+      assert Enum.at(started, 10) == to_string(live.id)
+      assert live.major_version > version(from_id).major_version
       assert Enum.at(succeeded, 10) == to_string(live.id)
 
       assert succeeded |> Enum.at(11) |> String.split(",") |> Enum.sort() ==
                Enum.sort(Enum.map([from_id, source_draft.id, older_major.id], &to_string/1))
 
-      assert Enum.at(started, 10) == ""
       assert_received {:sheet_value_input_option, "RAW"}
       assert Enum.all?(value_input_options(), &(&1 == "RAW"))
     end
@@ -232,7 +233,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
                version(reload(add_pii).active_config_version_id)
 
       assert %{deprecated_at: nil} = version(draft.id)
-      assert [_, _, succeeded] = appended_sheet_rows()
+      assert [_, succeeded] = appended_sheet_rows()
       assert Enum.at(succeeded, 11) == ""
     end
 
@@ -291,8 +292,8 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert %{deprecated_at: nil} = version(draft.id)
       assert reload(second).active_config_version_id == second.active_config_version_id
       assert versions_of(second) |> length() == 1
-      assert [started, copied, failed] = appended_sheet_rows()
-      assert statuses([started, copied, failed]) == ["started", "copied", "failed"]
+      assert [started, failed] = appended_sheet_rows()
+      assert statuses([started, failed]) == ["started", "failed"]
       assert Enum.at(failed, 13) =~ "kaapi rejected"
     end
 
@@ -314,7 +315,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert assistant_id == first.id
       assert reason =~ "kaapi exploded"
       assert Enum.any?(versions_of(first), &(&1.status == :failed))
-      assert statuses(appended_sheet_rows()) == ["started", "copied", "failed"]
+      assert statuses(appended_sheet_rows()) == ["started", "failed"]
     end
 
     test "a lost commit on the script's own copy is journaled succeeded and rolls back", %{
@@ -334,8 +335,8 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       live_id = reload(first).active_config_version_id
       assert live_id != from_id
-      assert [started, copied, succeeded] = rows = appended_sheet_rows()
-      assert statuses([started, copied, succeeded]) == ["started", "copied", "succeeded"]
+      assert [started, succeeded] = rows = appended_sheet_rows()
+      assert statuses([started, succeeded]) == ["started", "succeeded"]
       assert Enum.at(succeeded, 10) == to_string(live_id)
 
       mock_apis(sheet_values: journal(rows))
@@ -359,7 +360,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       assert {:stopped, %{assistant_id: assistant_id}} = run!(organization_id)
       assert assistant_id == first.id
-      assert statuses(appended_sheet_rows()) == ["started", "copied", "failed"]
+      assert statuses(appended_sheet_rows()) == ["started", "failed"]
       assert reload(first).active_config_version_id == other.id
       assert [%{status: :failed}] = Enum.filter(versions_of(first), &(&1.status == :failed))
     end
@@ -397,7 +398,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert {:ok, [%{status: :succeeded}]} = run!(organization_id)
       assert [header | rows] = appended_sheet_rows()
       assert header == M.columns()
-      assert statuses(rows) == ["started", "copied", "succeeded"]
+      assert statuses(rows) == ["started", "succeeded"]
       assert value_input_options() |> Enum.uniq() == ["RAW"]
     end
 
@@ -453,49 +454,15 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       for assistant <- [first, second],
           do: assert(version(reload(assistant).active_config_version_id).model == "gpt-6-luna")
 
-      assert statuses(appended_sheet_rows()) == [
-               "started",
-               "copied",
-               "succeeded",
-               "started",
-               "copied",
-               "succeeded"
-             ]
+      assert statuses(appended_sheet_rows()) ==
+               ["started", "succeeded", "started", "succeeded"]
     end
 
-    test "fails only the copy the journal recorded", %{organization_id: organization_id} do
+    test "fails only the copy reserved in the started row", %{organization_id: organization_id} do
       migrate = assistant(organization_id)
       attrs = %{bump_type: :major, status: :in_progress, kaapi_version_number: nil}
       leftover = draft(migrate, attrs)
       users = draft(migrate, attrs)
-
-      copied =
-        journal_row(%{
-          "org_id" => to_string(organization_id),
-          "assistant_id" => to_string(migrate.id),
-          "from_version_id" => to_string(migrate.active_config_version_id),
-          "to_model" => "gpt-6-luna",
-          "to_version_id" => to_string(leftover.id),
-          "status" => "copied"
-        })
-
-      mock_apis(sheet_values: journal([copied]))
-      assert {:ok, [%{status: :succeeded}]} = run!(organization_id, run_id: "run-1")
-
-      assert %{status: :failed} = version(leftover.id)
-      assert %{status: :in_progress} = version(users.id)
-
-      assert statuses(appended_sheet_rows()) ==
-               ["failed", "started", "copied", "succeeded"]
-    end
-
-    test "a started row with no recorded copy is failed without touching versions", %{
-      organization_id: organization_id
-    } do
-      migrate = assistant(organization_id)
-
-      users =
-        draft(migrate, %{bump_type: :major, status: :in_progress, kaapi_version_number: nil})
 
       started =
         journal_row(%{
@@ -503,19 +470,51 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
           "assistant_id" => to_string(migrate.id),
           "from_version_id" => to_string(migrate.active_config_version_id),
           "to_model" => "gpt-6-luna",
+          "to_version_id" => to_string(leftover.id),
           "status" => "started"
         })
 
       mock_apis(sheet_values: journal([started]))
       assert {:ok, [%{status: :succeeded}]} = run!(organization_id, run_id: "run-1")
 
+      assert %{status: :failed} = version(leftover.id)
       assert %{status: :in_progress} = version(users.id)
-      assert [failed | _rest] = appended_sheet_rows()
-      assert Enum.at(failed, 12) == "failed"
-      assert Enum.at(failed, 13) == "interrupted before the copy was recorded"
+
+      assert statuses(appended_sheet_rows()) ==
+               ["failed", "started", "succeeded"]
     end
 
-    test "resume with a copied row: live on the copy backfills, another version fails it", %{
+    test "a crash after the copy insert unblocks the assistant", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id)
+
+      orphan =
+        draft(migrate, %{bump_type: :major, status: :in_progress, kaapi_version_number: nil})
+
+      assert {:error, "Assistant setup is still in progress"} =
+               Assistants.update_assistant(migrate.id, %{name: "renamed"})
+
+      started =
+        journal_row(%{
+          "org_id" => to_string(organization_id),
+          "assistant_id" => to_string(migrate.id),
+          "from_version_id" => to_string(migrate.active_config_version_id),
+          "to_model" => "gpt-6-luna",
+          "to_version_id" => to_string(orphan.id),
+          "status" => "started"
+        })
+
+      mock_apis(sheet_values: journal([started]))
+      assert {:ok, [%{status: :succeeded}]} = run!(organization_id, run_id: "run-1")
+
+      assert %{status: :failed} = version(orphan.id)
+      assert [failed | _rest] = appended_sheet_rows()
+      assert Enum.at(failed, 13) == "interrupted; unfinished copy marked failed"
+      assert {:ok, _assistant} = Assistants.update_assistant(migrate.id, %{name: "renamed"})
+    end
+
+    test "resume with a started row: live on the copy backfills, another version fails it", %{
       organization_id: organization_id
     } do
       migrate = assistant(organization_id)
@@ -531,18 +530,18 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
           input_guardrails: pii
         })
 
-      copied =
+      started =
         journal_row(%{
           "org_id" => to_string(organization_id),
           "assistant_id" => to_string(migrate.id),
           "from_version_id" => to_string(from_id),
           "to_model" => "gpt-6-luna",
           "to_version_id" => to_string(copy.id),
-          "status" => "copied"
+          "status" => "started"
         })
 
       set_live(migrate, copy.id)
-      mock_apis(sheet_values: journal([copied]))
+      mock_apis(sheet_values: journal([started]))
       assert {:ok, []} = run!(organization_id, run_id: "run-1")
       assert [succeeded] = appended_sheet_rows()
       assert Enum.at(succeeded, 12) == "succeeded"
@@ -551,7 +550,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       other = draft(migrate, %{model: "gpt-6-luna", minor_version: 0, input_guardrails: pii})
       set_live(migrate, other.id)
-      mock_apis(sheet_values: journal([copied]))
+      mock_apis(sheet_values: journal([started]))
       assert {:ok, []} = run!(organization_id, run_id: "run-1")
       assert [failed | _rest] = appended_sheet_rows()
       assert Enum.at(failed, 12) == "failed"
@@ -571,7 +570,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live_id != from_id
       versions_before = length(versions_of(migrate))
 
-      mock_apis(sheet_values: journal([Enum.at(appended_sheet_rows(), 1)]))
+      mock_apis(sheet_values: journal([hd(appended_sheet_rows())]))
       assert {:ok, []} = run!(organization_id, run_id: run_id)
 
       assert length(versions_of(migrate)) == versions_before
