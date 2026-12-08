@@ -57,14 +57,16 @@ graphql:
 
 docs: |
   Returns the organization's year in review: message and contact totals, its busiest month,
-  day and hour, and its top flows, templates, contact and staff member. The result is cached
-  for a week, or for an hour when there are no messages yet or BigQuery fails.
+  day and hour, and its top flows, templates, contact and staff member. Like Spotify Wrapped, a
+  year covers 1 January to 30 November, so the numbers are final from 1 December. The result
+  is cached for a week, for an hour when it is partial, and for a minute while the rankings are
+  being queried.
 
   Totals and busiest periods come from Glific's stats rollups. The rankings
   (`contactsReached`, `contactsResponded`, `topFlows`, `topTemplates`, `topContact`,
-  `topStaff`) need the organization's BigQuery export and are `null` without it. BigQuery is
-  billed to the organization, so the rankings are queried once per year and stored; later calls
-  reuse them, which means they reflect the data up to that first call.
+  `topStaff`) need the organization's BigQuery export and are `null` without it, and also
+  before the year's window closes. BigQuery is billed to the organization, so the rankings are
+  queried once per year, in a background job, and stored; later calls reuse them.
 
   **Role:** staff
 
@@ -74,10 +76,11 @@ docs: |
   | -------- | ----- | -------- | ------------------------------------------------------------- |
   | `year`   | `Int` | No       | From 2020 to the current year. Defaults to the current year.   |
 
-  `source` is `bigquery` when the rankings came from BigQuery, `stats` when the organization
-  has no BigQuery export, `bigquery_pending` while another request is still running the
-  BigQuery queries, and `bigquery_error` when they failed (`complete` is `false` for the last
-  two). `busiestHour` is 0–23 in the organization's timezone.
+  `source` is `bigquery` when the rankings came from BigQuery, `stats` when they aren't
+  available (no BigQuery export, no messages, or the window hasn't closed),
+  `bigquery_pending` while the background job is querying BigQuery, and `bigquery_error` when
+  its last run failed; it is retried at most once an hour. `complete` is `false` for the last
+  two, and for a year whose window hasn't closed. `busiestHour` is 0–23 in the organization's timezone.
   `messagesPercentile` is the share of organizations that sent fewer messages that year.
   `topContact.phone` is masked.
 
@@ -112,7 +115,7 @@ docs: |
           { "label": "Weekly reminder", "sends": 9800 }
         ],
         "topContact": { "name": "Asha", "phone": "9198765*****", "messages": 412 },
-        "topStaff": { "name": "Ravi", "phone": null, "messages": 2300 }
+        "topStaff": { "name": "Ravi", "messages": 2300 }
       }
     }
   }

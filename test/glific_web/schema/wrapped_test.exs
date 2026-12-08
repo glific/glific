@@ -40,6 +40,10 @@ defmodule GlificWeb.Schema.WrappedTest do
     result = auth_query_gql_by(:get, user)
     assert {:ok, query_data} = result
     assert get_in(query_data, [:data, "wrapped", "year"]) == current_year
+
+    result = auth_query_gql_by(:get, user, variables: %{"year" => nil})
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "wrapped", "year"]) == current_year
   end
 
   test "a year outside the allowed range is rejected", %{staff: user} do

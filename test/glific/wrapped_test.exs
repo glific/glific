@@ -1,8 +1,18 @@
 defmodule Glific.WrappedTest do
   use Glific.DataCase
+  use Oban.Testing, repo: Glific.Repo, prefix: "global"
   import Mock
 
-  alias Glific.{Caches, Fixtures, Partners, Partners.OrganizationData, Repo, Stats, Wrapped}
+  alias Glific.{
+    Caches,
+    Fixtures,
+    Partners,
+    Partners.OrganizationData,
+    Repo,
+    Stats,
+    Wrapped,
+    Wrapped.RankingsWorker
+  }
 
   @year 2025
 
@@ -64,26 +74,16 @@ defmodule Glific.WrappedTest do
     create_stat(%{period: "hour", date: ~D[2025-07-14], hour: 3, messages: 50})
   end
 
-  defp local_hour(utc_hour) do
-    now = Timex.now(Partners.organization_timezone(1))
-    offset_minutes = div(now.utc_offset + now.std_offset, 60)
-    rem(utc_hour * 60 + offset_minutes + 24 * 60, 24 * 60) |> div(60)
+  defp local_hour(date, utc_hour) do
+    date
+    |> NaiveDateTime.new!(Time.new!(utc_hour, 0, 0))
+    |> Timex.to_datetime("Etc/UTC")
+    |> Timex.Timezone.convert(Partners.organization_timezone(1))
+    |> Map.get(:hour)
   end
 
-  defp rankings(wrapped) do
-    Map.take(wrapped, [
-      :contacts_reached,
-      :contacts_responded,
-      :top_flows,
-      :top_templates,
-      :top_contact,
-      :top_staff,
-      :busiest_hour
-    ])
-  end
-
-  defp running_claim do
-    %{key: "wrapped_rankings_#{@year}", organization_id: 1, json: %{"status" => "running"}}
+  defp run_rankings_job do
+    perform_job(RankingsWorker, %{organization_id: 1, year: @year})
   end
 
   defp stored_rankings do
@@ -185,7 +185,7 @@ defmodule Glific.WrappedTest do
     assert wrapped.busiest_month_messages == 170
     assert wrapped.busiest_day == ~D[2025-03-02]
     assert wrapped.busiest_day_messages == 100
-    assert wrapped.busiest_hour == local_hour(10)
+    assert wrapped.busiest_hour == local_hour(~D[2025-07-14], 10)
     assert wrapped.top_flows == nil
     assert wrapped.top_contact == nil
   end
@@ -222,16 +222,24 @@ defmodule Glific.WrappedTest do
     assert Wrapped.build(1, @year).messages_percentile == 33
   end
 
-  test "build/2 fills the rankings from BigQuery" do
+  test "build/2 queues the BigQuery rankings and reports them once stored" do
     seed_year_stats()
     template = Fixtures.session_template_fixture(%{label: "Weekly reminder"})
 
-    wrapped =
-      with_goth_token(fn ->
-        mock_bigquery(template.uuid)
-        enable_bigquery()
-        Wrapped.build(1, @year)
-      end)
+    with_goth_token(fn ->
+      mock_bigquery(template.uuid)
+      enable_bigquery()
+
+      pending = Wrapped.build(1, @year)
+      assert pending.source == :bigquery_pending
+      refute pending.complete
+      assert pending.messages == 270
+      assert_enqueued(worker: RankingsWorker, args: %{organization_id: 1, year: @year})
+
+      assert :ok = run_rankings_job()
+    end)
+
+    wrapped = Wrapped.build(1, @year)
 
     assert wrapped.source == :bigquery
     assert wrapped.complete
@@ -248,94 +256,85 @@ defmodule Glific.WrappedTest do
     assert wrapped.top_staff == %{name: "Ravi", messages: 230}
     assert wrapped.busiest_hour == 19
 
-    # The rankings are stored, so a second build reuses them instead of querying BigQuery again.
+    # Stored rankings are reused: a second run doesn't query BigQuery again.
     Tesla.Mock.mock(fn %{url: url} = env ->
       if String.ends_with?(url, "/queries"),
         do: flunk("BigQuery was queried twice"),
         else: %{env | status: 200, body: "{}"}
     end)
 
-    rebuilt = with_goth_token(fn -> Wrapped.build(1, @year) end)
-
-    assert rebuilt.source == :bigquery
-    assert Map.take(rebuilt, Map.keys(rankings(wrapped))) == rankings(wrapped)
+    assert :ok = with_goth_token(&run_rankings_job/0)
     assert [_stored] = stored_rankings()
   end
 
-  test "build/2 skips BigQuery for a year with no messages" do
-    Tesla.Mock.mock(fn %{url: url} = env ->
-      if String.ends_with?(url, "/queries"),
-        do: flunk("BigQuery was queried"),
-        else: %{env | status: 200, body: "{}"}
-    end)
+  test "build/2 queues one rankings run however often it is called" do
+    seed_year_stats()
+    Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
+    with_goth_token(&enable_bigquery/0)
 
-    wrapped =
-      with_goth_token(fn ->
-        enable_bigquery()
-        Wrapped.build(1, @year)
-      end)
-
-    assert wrapped.source == :stats
-    assert stored_rankings() == []
+    assert Wrapped.build(1, @year).source == :bigquery_pending
+    assert Wrapped.build(1, @year).source == :bigquery_pending
+    assert [_job] = all_enqueued(worker: RankingsWorker)
   end
 
-  test "build/2 waits for another request that is already querying BigQuery" do
-    seed_year_stats()
-    {:ok, _claim} = Partners.create_organization_data(running_claim())
+  test "build/2 skips BigQuery for a year with no messages" do
+    Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
+    with_goth_token(&enable_bigquery/0)
 
     wrapped = Wrapped.build(1, @year)
 
-    assert wrapped.source == :bigquery_pending
-    refute wrapped.complete
-    assert wrapped.messages == 270
+    assert wrapped.source == :stats
+    refute_enqueued(worker: RankingsWorker)
   end
 
-  test "build/2 queries again when an earlier claim was abandoned" do
-    seed_year_stats()
-    template = Fixtures.session_template_fixture(%{label: "Weekly reminder"})
-    {:ok, claim} = Partners.create_organization_data(running_claim())
-
-    claim
-    |> Ecto.Changeset.change(
-      updated_at: DateTime.add(DateTime.utc_now(), -3600) |> DateTime.truncate(:second)
-    )
-    |> Repo.update!()
-
-    wrapped =
-      with_goth_token(fn ->
-        mock_bigquery(template.uuid)
-        enable_bigquery()
-        Wrapped.build(1, @year)
-      end)
-
-    assert wrapped.source == :bigquery
-    assert [%{json: %{"status" => "done"}}] = stored_rankings()
-  end
-
-  test "build/2 lets the oldest claim run when requests race" do
+  test "build/2 leaves the rankings out until the year's window closes" do
     seed_year_stats()
     Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
     with_goth_token(&enable_bigquery/0)
 
     wrapped =
-      with_goth_token(fn ->
-        with_mock Partners, [:passthrough],
-          create_organization_data: fn attrs ->
-            {:ok, _rival} = :meck.passthrough([running_claim()])
-            :meck.passthrough([attrs])
-          end do
-          Wrapped.build(1, @year)
-        end
-      end)
+      with_mock Timex, [:passthrough],
+        now: fn timezone -> Timex.to_datetime(~N[2025-11-30 23:00:00], timezone) end do
+        Wrapped.build(1, @year)
+      end
 
-    assert wrapped.source == :bigquery_pending
-    assert [%{json: %{"status" => "running"}}] = stored_rankings()
+    assert wrapped.source == :stats
+    refute wrapped.complete
+    assert wrapped.messages == 270
+    refute_enqueued(worker: RankingsWorker)
   end
 
-  test "build/2 marks the result incomplete when BigQuery fails" do
+  test "build/2 counts only January to November" do
+    create_stat(%{period: "day", date: ~D[2025-11-30], messages: 10})
+    create_stat(%{period: "day", date: ~D[2025-12-01], messages: 500})
+
+    assert Wrapped.build(1, @year).messages == 10
+  end
+
+  test "build/2 reports an error when the last rankings run failed" do
+    seed_year_stats()
+    Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
+    with_goth_token(&enable_bigquery/0)
+
+    {:ok, job} = Oban.insert(RankingsWorker.new(%{organization_id: 1, year: @year}))
+
+    Repo.update_all(Ecto.Query.where(Oban.Job, id: ^job.id), [set: [state: "discarded"]],
+      prefix: "global",
+      skip_organization_id: true
+    )
+
+    wrapped = Wrapped.build(1, @year)
+
+    assert wrapped.source == :bigquery_error
+    refute wrapped.complete
+    assert wrapped.messages == 270
+    assert wrapped.top_flows == nil
+  end
+
+  test "the rankings run fails without storing anything when BigQuery fails" do
     seed_year_stats()
 
-    wrapped =
+    result =
       with_goth_token(fn ->
         Tesla.Mock.mock(fn %{url: url} = env ->
           if String.ends_with?(url, "/queries"),
@@ -344,31 +343,40 @@ defmodule Glific.WrappedTest do
         end)
 
         enable_bigquery()
-        Wrapped.build(1, @year)
+        run_rankings_job()
       end)
 
-    assert wrapped.source == :bigquery_error
-    refute wrapped.complete
-    assert wrapped.messages == 270
-    assert wrapped.top_flows == nil
-    assert wrapped.busiest_hour == local_hour(10)
+    assert {:error, _reason} = result
     assert stored_rankings() == []
   end
 
-  test "build/2 marks the result incomplete when the BigQuery token can't be fetched" do
+  test "the rankings run fails when the BigQuery token can't be fetched" do
     seed_year_stats()
-
     Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
     with_goth_token(&enable_bigquery/0)
 
-    wrapped =
+    result =
       with_mock Partners, [:passthrough],
         get_goth_token: fn _organization_id, _shortcode -> nil end do
-        Wrapped.build(1, @year)
+        run_rankings_job()
       end
 
-    assert wrapped.source == :bigquery_error
-    refute wrapped.complete
+    assert {:error, _reason} = result
+    assert stored_rankings() == []
+  end
+
+  test "the rankings run fails when BigQuery isn't set up" do
+    assert {:error, "BigQuery is not active"} = run_rankings_job()
+  end
+
+  test "get/2 caches a pending result only briefly" do
+    seed_year_stats()
+    Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
+    with_goth_token(&enable_bigquery/0)
+
+    assert Wrapped.get(1, @year).source == :bigquery_pending
+    {:ok, ttl} = Cachex.ttl(:glific_cache, {1, {:wrapped, @year}})
+    assert ttl <= :timer.minutes(1)
   end
 
   test "get/2 caches the result per organization and year" do

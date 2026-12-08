@@ -19,7 +19,7 @@ defmodule GlificWeb.Resolvers.Wrapped do
       |> Timex.now()
       |> Map.get(:year)
 
-    year = Map.get(args, :year, current_year)
+    year = args[:year] || current_year
 
     if year in @first_year..current_year do
       {:ok, Wrapped.get(user.organization_id, year)}
