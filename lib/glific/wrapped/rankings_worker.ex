@@ -2,9 +2,9 @@ defmodule Glific.Wrapped.RankingsWorker do
   @moduledoc """
   Queries an organization's Wrapped rankings from BigQuery and stores them, outside the request.
 
-  Unique per organization and year for an hour in every state, so one run happens at a time and
-  a failed run is retried at most hourly, by the next request after that. A single attempt keeps
-  the org from being billed again for queries that already ran.
+  Unique per organization and year while queued or running, so one run happens at a time. A
+  single attempt keeps the org from being billed again for queries that already ran; a failure
+  is recorded by `Glific.Wrapped`, which waits an hour before queueing another run.
   """
 
   use Oban.Worker,
@@ -13,8 +13,8 @@ defmodule Glific.Wrapped.RankingsWorker do
     unique: [
       fields: [:args],
       keys: [:organization_id, :year],
-      period: 3600,
-      states: [:available, :scheduled, :executing, :retryable, :completed, :discarded]
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
     ]
 
   alias Glific.{Repo, Wrapped}

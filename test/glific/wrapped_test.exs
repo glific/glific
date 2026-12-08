@@ -86,6 +86,12 @@ defmodule Glific.WrappedTest do
     perform_job(RankingsWorker, %{organization_id: 1, year: @year})
   end
 
+  defp failures do
+    OrganizationData
+    |> Ecto.Query.where([d], d.key == ^"wrapped_rankings_failed_#{@year}")
+    |> Repo.all()
+  end
+
   defp stored_rankings do
     OrganizationData
     |> Ecto.Query.where([d], d.key == ^"wrapped_rankings_#{@year}")
@@ -236,7 +242,15 @@ defmodule Glific.WrappedTest do
       assert pending.messages == 270
       assert_enqueued(worker: RankingsWorker, args: %{organization_id: 1, year: @year})
 
+      {:ok, _failure} =
+        Partners.create_organization_data(%{
+          key: "wrapped_rankings_failed_#{@year}",
+          organization_id: 1,
+          json: %{"status" => "failed"}
+        })
+
       assert :ok = run_rankings_job()
+      assert failures() == []
     end)
 
     wrapped = Wrapped.build(1, @year)
@@ -287,14 +301,14 @@ defmodule Glific.WrappedTest do
     refute_enqueued(worker: RankingsWorker)
   end
 
-  test "build/2 leaves the rankings out until the year's window closes" do
+  test "build/2 leaves the rankings out until the year is final on 2 December" do
     seed_year_stats()
     Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
     with_goth_token(&enable_bigquery/0)
 
     wrapped =
       with_mock Timex, [:passthrough],
-        now: fn timezone -> Timex.to_datetime(~N[2025-11-30 23:00:00], timezone) end do
+        now: fn timezone -> Timex.to_datetime(~N[2025-12-01 23:00:00], timezone) end do
         Wrapped.build(1, @year)
       end
 
@@ -311,17 +325,15 @@ defmodule Glific.WrappedTest do
     assert Wrapped.build(1, @year).messages == 10
   end
 
-  test "build/2 reports an error when the last rankings run failed" do
+  test "build/2 reports an error for an hour after a failed run, then tries again" do
     seed_year_stats()
     Tesla.Mock.mock(fn env -> %{env | status: 200, body: "{}"} end)
     with_goth_token(&enable_bigquery/0)
 
-    {:ok, job} = Oban.insert(RankingsWorker.new(%{organization_id: 1, year: @year}))
-
-    Repo.update_all(Ecto.Query.where(Oban.Job, id: ^job.id), [set: [state: "discarded"]],
-      prefix: "global",
-      skip_organization_id: true
-    )
+    with_mock Partners, [:passthrough],
+      get_goth_token: fn _organization_id, _shortcode -> nil end do
+      assert {:error, _reason} = run_rankings_job()
+    end
 
     wrapped = Wrapped.build(1, @year)
 
@@ -329,6 +341,63 @@ defmodule Glific.WrappedTest do
     refute wrapped.complete
     assert wrapped.messages == 270
     assert wrapped.top_flows == nil
+    refute_enqueued(worker: RankingsWorker)
+
+    OrganizationData
+    |> Ecto.Query.where([d], d.key == ^"wrapped_rankings_failed_#{@year}")
+    |> Repo.update_all(set: [updated_at: DateTime.add(DateTime.utc_now(), -2 * 3600)])
+
+    assert Wrapped.build(1, @year).source == :bigquery_pending
+    assert_enqueued(worker: RankingsWorker)
+  end
+
+  test "build/2 handles a year BigQuery has no rows for" do
+    create_stat(%{period: "day", date: ~D[2025-05-01], messages: 40})
+
+    with_goth_token(fn ->
+      Tesla.Mock.mock(fn %{url: url, body: body} = env ->
+        cond do
+          not String.ends_with?(url, "/queries") ->
+            %{env | status: 200, body: "{}"}
+
+          Jason.decode!(body)["query"] =~ "AS reached" ->
+            query_response(["reached", "responded"], [[nil, nil]])
+
+          true ->
+            %Tesla.Env{status: 200, body: Jason.encode!(%{"jobComplete" => true})}
+        end
+      end)
+
+      enable_bigquery()
+      assert :ok = run_rankings_job()
+    end)
+
+    wrapped = Wrapped.build(1, @year)
+
+    assert wrapped.source == :bigquery
+    assert wrapped.contacts_reached == nil
+    assert wrapped.top_flows == []
+    assert wrapped.top_contact == nil
+    assert wrapped.top_staff == nil
+    assert wrapped.busiest_hour == nil
+  end
+
+  test "the rankings run fails when a BigQuery query doesn't finish in time" do
+    seed_year_stats()
+
+    result =
+      with_goth_token(fn ->
+        Tesla.Mock.mock(fn %{url: url} = env ->
+          if String.ends_with?(url, "/queries"),
+            do: %Tesla.Env{status: 200, body: Jason.encode!(%{"jobComplete" => false})},
+            else: %{env | status: 200, body: "{}"}
+        end)
+
+        enable_bigquery()
+        run_rankings_job()
+      end)
+
+    assert {:error, :timeout} = result
   end
 
   test "the rankings run fails without storing anything when BigQuery fails" do
@@ -348,6 +417,7 @@ defmodule Glific.WrappedTest do
 
     assert {:error, _reason} = result
     assert stored_rankings() == []
+    assert [_failure] = failures()
   end
 
   test "the rankings run fails when the BigQuery token can't be fetched" do
@@ -363,6 +433,7 @@ defmodule Glific.WrappedTest do
 
     assert {:error, _reason} = result
     assert stored_rankings() == []
+    assert [_failure] = failures()
   end
 
   test "the rankings run fails when BigQuery isn't set up" do

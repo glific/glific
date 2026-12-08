@@ -3,8 +3,9 @@ defmodule Glific.Wrapped do
   An organization's year in review: message and contact totals, busiest periods, and its
   top flows, templates, contact and staff member.
 
-  Like Spotify Wrapped, a year covers 1 January to 30 November and is shown from December, so
-  once the window closes the numbers never change.
+  Like Spotify Wrapped, a year covers 1 January to 30 November. Its numbers are final from
+  2 December: 1 December leaves time for the last daily rollup and the BigQuery export to catch
+  up, after which nothing in the window can change.
 
   Totals and busiest periods come from the `stats` rollups, which every org keeps for the whole
   year. Messages are purged from Postgres after two months, so the rankings that need raw
@@ -36,6 +37,7 @@ defmodule Glific.Wrapped do
   @complete_ttl :timer.hours(24 * 7)
   @partial_ttl :timer.hours(1)
   @pending_ttl :timer.minutes(1)
+  @retry_after_seconds 60 * 60
   @top_limit 5
 
   @empty_rankings %{
@@ -75,10 +77,10 @@ defmodule Glific.Wrapped do
   @spec build(non_neg_integer, non_neg_integer) :: map()
   def build(organization_id, year) do
     stats = stats_summary(organization_id, year)
-    closed = window_closed?(organization_id, year)
-    {source, rankings} = rankings(organization_id, year, stats.messages, closed)
+    final = final?(organization_id, year)
+    {source, rankings} = rankings(organization_id, year, stats.messages, final)
 
-    %{year: year, source: source, complete: closed and source in [:stats, :bigquery]}
+    %{year: year, source: source, complete: final and source in [:stats, :bigquery]}
     |> Map.merge(stats)
     |> Map.merge(rankings, fn
       :busiest_hour, stats_hour, nil -> stats_hour
@@ -193,26 +195,27 @@ defmodule Glific.Wrapped do
     end
   end
 
-  @spec window_closed?(non_neg_integer, non_neg_integer) :: boolean
-  defp window_closed?(organization_id, year) do
+  @spec final?(non_neg_integer, non_neg_integer) :: boolean
+  defp final?(organization_id, year) do
     {_first_day, last_day} = year_range(year)
 
     organization_id
     |> Partners.organization_timezone()
     |> Timex.now()
     |> DateTime.to_date()
-    |> Date.after?(last_day)
+    |> Date.diff(last_day) > 1
   end
 
   @spec rankings(non_neg_integer, non_neg_integer, non_neg_integer, boolean) :: {atom(), map()}
-  defp rankings(_organization_id, _year, 0, _closed), do: {:stats, @empty_rankings}
+  defp rankings(_organization_id, _year, 0, _final), do: {:stats, @empty_rankings}
   defp rankings(_organization_id, _year, _messages, false), do: {:stats, @empty_rankings}
 
   defp rankings(organization_id, year, _messages, true) do
     cond do
       rankings = stored_rankings(organization_id, year) -> {:bigquery, rankings}
-      bigquery_active?(organization_id) -> request_rankings(organization_id, year)
-      true -> {:stats, @empty_rankings}
+      not bigquery_active?(organization_id) -> {:stats, @empty_rankings}
+      recently_failed?(organization_id, year) -> {:bigquery_error, @empty_rankings}
+      true -> request_rankings(organization_id, year)
     end
   end
 
@@ -220,19 +223,53 @@ defmodule Glific.Wrapped do
   defp bigquery_active?(organization_id),
     do: Partners.organization(organization_id).services["bigquery"] != nil
 
-  # The worker is unique per org and year for an hour in every state, so this either queues
-  # one run or returns the run already queued, running, or recently finished.
   @spec request_rankings(non_neg_integer, non_neg_integer) :: {atom(), map()}
   defp request_rankings(organization_id, year) do
     %{organization_id: organization_id, year: year}
     |> RankingsWorker.new()
     |> Oban.insert()
     |> case do
-      {:ok, %{state: "discarded"}} -> {:bigquery_error, @empty_rankings}
       {:ok, _job} -> {:bigquery_pending, @empty_rankings}
       {:error, _reason} -> {:bigquery_error, @empty_rankings}
     end
   end
+
+  # Failures are kept here rather than read from Oban, which prunes finished jobs within minutes.
+  @spec recently_failed?(non_neg_integer, non_neg_integer) :: boolean
+  defp recently_failed?(organization_id, year) do
+    retry_from = DateTime.add(DateTime.utc_now(), -@retry_after_seconds)
+
+    OrganizationData
+    |> where([d], d.key == ^failure_key(year) and d.updated_at > ^retry_from)
+    |> Repo.exists?(organization_id: organization_id)
+  end
+
+  @spec record_failure(non_neg_integer, non_neg_integer) :: :ok
+  defp record_failure(organization_id, year) do
+    clear_failure(organization_id, year)
+
+    {:ok, _failure} =
+      Partners.create_organization_data(%{
+        key: failure_key(year),
+        organization_id: organization_id,
+        description: "Last failed Glific Wrapped rankings query",
+        json: %{"status" => "failed"}
+      })
+
+    :ok
+  end
+
+  @spec clear_failure(non_neg_integer, non_neg_integer) :: :ok
+  defp clear_failure(organization_id, year) do
+    OrganizationData
+    |> where([d], d.key == ^failure_key(year))
+    |> Repo.delete_all(organization_id: organization_id)
+
+    :ok
+  end
+
+  @spec failure_key(non_neg_integer) :: String.t()
+  defp failure_key(year), do: "wrapped_rankings_failed_#{year}"
 
   @spec rankings_key(non_neg_integer) :: String.t()
   defp rankings_key(year), do: "wrapped_rankings_#{year}"
@@ -268,11 +305,18 @@ defmodule Glific.Wrapped do
              description: "Glific Wrapped rankings from BigQuery",
              json: %{"status" => "done", "rankings" => rankings}
            }) do
-      :ok
+      clear_failure(organization_id, year)
     else
-      %{} -> :ok
-      {:ok, not_active} -> {:error, not_active}
-      {:error, reason} -> {:error, reason}
+      %{} ->
+        :ok
+
+      {:ok, not_active} ->
+        record_failure(organization_id, year)
+        {:error, not_active}
+
+      {:error, reason} ->
+        record_failure(organization_id, year)
+        {:error, reason}
     end
   end
 
@@ -324,7 +368,10 @@ defmodule Glific.Wrapped do
           "Wrapped BigQuery query failed for org_id: #{organization_id}: #{SafeLog.safe_inspect(error)}"
         )
 
-        {:error, error}
+        case error do
+          {:error, reason} -> {:error, reason}
+          unexpected -> {:error, unexpected}
+        end
     end
   end
 
