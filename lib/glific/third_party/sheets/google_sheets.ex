@@ -76,6 +76,23 @@ defmodule Glific.Sheets.GoogleSheets do
     end
   end
 
+  @doc """
+  Overwrites the cells starting at `range` with `data`, without adding rows.
+  """
+  @spec update_row(non_neg_integer(), String.t(), map()) :: {:ok, any()} | {:error, any()}
+  def update_row(org_id, spreadsheet_id, %{range: range, data: data} = _params) do
+    with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
+      Glific.Metrics.increment("Sheets Write", org_id)
+
+      params = [
+        valueInputOption: "USER_ENTERED",
+        body: %{majorDimension: "ROWS", values: data}
+      ]
+
+      Spreadsheets.sheets_spreadsheets_values_update(conn, spreadsheet_id, range, params)
+    end
+  end
+
   @doc false
   @spec fetch_credentials(non_neg_integer) :: nil | {:ok, any} | {:error, any}
   def fetch_credentials(organization_id) do
@@ -130,7 +147,7 @@ defmodule Glific.Sheets.GoogleSheets do
       {:ok, rows}
     else
       {:error, "Google API is not active"} ->
-        {:ok, ApiClient.get_csv_content(url: sheet_url) |> Enum.to_list()}
+        ApiClient.fetch_csv_content(sheet_url)
 
       {:ok, %{values: nil}} ->
         {:ok, []}

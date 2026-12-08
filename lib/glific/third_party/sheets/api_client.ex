@@ -21,6 +21,33 @@ defmodule Glific.Sheets.ApiClient do
 
   def get_csv_content(_opts), do: [ok: %{}]
 
+  @doc """
+  Fetches the CSV export at `url` and decodes it, returning an error for a failed request or a
+  non-2xx response instead of decoding the error page.
+  """
+  @spec fetch_csv_content(String.t()) ::
+          {:ok, [{:ok, map()} | {:error, String.t()}]} | {:error, any()}
+  def fetch_csv_content(url) do
+    case get_tesla_middlewares() |> Tesla.client() |> Tesla.get(url) do
+      {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
+        {:ok, stream} = StringIO.open(body)
+
+        rows =
+          stream
+          |> IO.binstream(:line)
+          |> CSV.decode(headers: true, field_transform: &String.trim/1, escape_max_lines: 50)
+          |> Enum.to_list()
+
+        {:ok, rows}
+
+      {:ok, %Tesla.Env{status: status}} ->
+        {:error, "Sheet export failed with HTTP #{status}"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   @spec get_tesla_middlewares :: list()
   defp get_tesla_middlewares do
     [

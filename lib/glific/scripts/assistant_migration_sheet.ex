@@ -24,7 +24,8 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
 
   @doc """
   Resolves the tab named by the URL's `gid` (an error if the spreadsheet has none) and checks
-  its header row matches `columns/0`, writing the header when the tab is empty. Returns the tab
+  its header row matches `columns/0`, writing the header when the tab is empty and rewriting
+  the identical header row otherwise, so a read-only credential fails here. Returns the tab
   title to pass to `append/4`.
   """
   @spec preflight(non_neg_integer(), String.t()) :: {:ok, String.t()} | {:error, any()}
@@ -67,7 +68,13 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   @spec read(non_neg_integer(), String.t()) :: {:ok, [map()]} | {:error, any()}
   def read(sheet_org_id, sheet_url) do
     with {:ok, rows} <- GoogleSheets.read_sheet_data(sheet_org_id, export_url(sheet_url)) do
-      {:ok, for({:ok, row} <- rows, do: row)}
+      case Enum.find(rows, &match?({:error, _reason}, &1)) do
+        nil ->
+          {:ok, for({:ok, row} <- rows, do: row)}
+
+        {:error, reason} ->
+          {:error, "The run sheet has an unreadable row: #{Glific.SafeLog.safe_inspect(reason)}"}
+      end
     end
   end
 
@@ -75,22 +82,37 @@ defmodule Glific.Scripts.AssistantMigrationSheet do
   defp ensure_header(sheet_org_id, spreadsheet_id, tab) do
     case GoogleSheets.get_headers(sheet_org_id, spreadsheet_id, cell_range(tab, "1:1")) do
       {:ok, @columns} ->
-        :ok
+        check_write_access(sheet_org_id, spreadsheet_id, tab)
 
       {:ok, _headers} ->
         {:error, "The sheet's header row does not match the run sheet columns"}
 
       {:error, @no_headers} ->
-        with {:ok, _response} <-
-               GoogleSheets.insert_row(sheet_org_id, spreadsheet_id, %{
-                 range: cell_range(tab, "A1"),
-                 data: [@columns]
-               }),
-             do: :ok
+        write_header(sheet_org_id, spreadsheet_id, tab)
 
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @spec write_header(non_neg_integer(), String.t(), String.t()) :: :ok | {:error, any()}
+  defp write_header(sheet_org_id, spreadsheet_id, tab) do
+    with {:ok, _response} <-
+           GoogleSheets.insert_row(sheet_org_id, spreadsheet_id, %{
+             range: cell_range(tab, "A1"),
+             data: [@columns]
+           }),
+         do: :ok
+  end
+
+  @spec check_write_access(non_neg_integer(), String.t(), String.t()) :: :ok | {:error, any()}
+  defp check_write_access(sheet_org_id, spreadsheet_id, tab) do
+    with {:ok, _response} <-
+           GoogleSheets.update_row(sheet_org_id, spreadsheet_id, %{
+             range: cell_range(tab, "A1"),
+             data: [@columns]
+           }),
+         do: :ok
   end
 
   @spec to_values(map()) :: [String.t()]

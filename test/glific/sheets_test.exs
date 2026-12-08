@@ -499,7 +499,7 @@ defmodule Glific.SheetsTest do
       assert {:ok, updated_sheet} = Sheets.sync_sheet_data(sheet)
       assert updated_sheet.sync_status == :failed
 
-      assert updated_sheet.failure_reason == "Unknown error or empty content"
+      assert updated_sheet.failure_reason == "Sheet export failed with HTTP 500"
     end
 
     test "schedules a media validation job after syncing a sheet", %{
@@ -902,6 +902,23 @@ defmodule Glific.SheetsTest do
       assert {:ok, rows} = GoogleSheets.read_sheet_data(organization_id, @export_url)
       assert length(rows) == 2
       assert {:ok, %{"name" => "Alice", "age" => "30"}} = Enum.at(rows, 0)
+    end
+
+    test "the public CSV fallback rejects a failed export and keeps a header-only sheet empty", %{
+      organization_id: organization_id
+    } do
+      Tesla.Mock.mock(fn %{method: :get} ->
+        %Tesla.Env{status: 403, body: "<html>denied</html>"}
+      end)
+
+      assert {:error, "Sheet export failed with HTTP 403"} =
+               GoogleSheets.read_sheet_data(organization_id, @export_url)
+
+      Tesla.Mock.mock(fn %{method: :get} -> {:error, :econnrefused} end)
+      assert {:error, :econnrefused} = GoogleSheets.read_sheet_data(organization_id, @export_url)
+
+      Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: "name,age\r\n"} end)
+      assert {:ok, []} = GoogleSheets.read_sheet_data(organization_id, @export_url)
     end
 
     test "returns empty list when sheet has no data", %{organization_id: organization_id} do
