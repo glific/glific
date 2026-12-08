@@ -984,5 +984,32 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       assert {:error, "unknown organization ids: 0"} = M.fail_abandoned_copies([0], 30)
     end
+
+    test "a copy it failed stays failed when its paused registration resumes",
+         %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
+      from_id = migrate.active_config_version_id
+      plan = plan!(organization_id)
+
+      with_mock Kaapi, [:passthrough],
+        create_config_version: fn _, _, _ ->
+          Repo.update_all(
+            from(v in AssistantConfigVersion, where: v.status == :in_progress),
+            set: [inserted_at: ~U[2020-01-01 00:00:00Z]]
+          )
+
+          assert {:ok, [%{marked_failed: true}]} =
+                   M.fail_abandoned_copies([organization_id], 30, dry_run: false)
+
+          {:ok, %{data: %{id: "x", version: 5}}}
+        end do
+        assert {:ok, %{totals: %{failed: 1}}} = M.apply(plan, apply_opts())
+      end
+
+      assert reload(migrate).active_config_version_id == from_id
+
+      assert [%{status: :failed, kaapi_version_number: nil}] =
+               Enum.filter(versions_of(migrate), &(&1.id != from_id))
+    end
   end
 end

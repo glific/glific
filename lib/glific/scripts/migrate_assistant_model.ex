@@ -254,23 +254,31 @@ defmodule Glific.Scripts.MigrateAssistantModel do
               like(v.description, ^"#{@description_prefix}%") and v.inserted_at < ^cutoff
         )
 
-      found =
-        query
-        |> select([v], %{
+      listed =
+        select(query, [v], %{
           org_id: v.organization_id,
           assistant_id: v.assistant_id,
           version_id: v.id
         })
-        |> order_by([v], v.id)
-        |> Repo.all()
 
-      unless dry_run do
-        Repo.update_all(query,
-          set: [status: :failed, failure_reason: "Abandoned by an interrupted model migration"]
-        )
-      end
+      found =
+        if dry_run do
+          Repo.all(listed)
+        else
+          {_count, rows} =
+            Repo.update_all(listed,
+              set: [
+                status: :failed,
+                failure_reason: "Abandoned by an interrupted model migration"
+              ]
+            )
 
-      Enum.map(found, &Map.put(&1, :marked_failed, not dry_run))
+          rows
+        end
+
+      found
+      |> Enum.sort_by(& &1.version_id)
+      |> Enum.map(&Map.put(&1, :marked_failed, not dry_run))
     end)
   end
 

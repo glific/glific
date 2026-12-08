@@ -187,26 +187,29 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
       assert live_version_id(assistant) == from_id
     end
 
-    test "fails the copy when the ready status cannot be written",
+    test "does not make live a copy that abandoned-copy recovery already failed",
          %{organization_id: organization_id} do
       mock_apis()
       assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
       from_id = assistant.active_config_version_id
 
-      with_mock AssistantConfigVersion, [:passthrough],
-        changeset: fn version, attrs ->
-          changeset = passthrough([version, attrs])
+      with_mock Kaapi, [:passthrough],
+        create_config_version: fn _, _, _ ->
+          Repo.update_all(
+            from(v in AssistantConfigVersion, where: v.status == :in_progress),
+            set: [status: :failed]
+          )
 
-          if attrs[:status] == :ready,
-            do: Ecto.Changeset.add_error(changeset, :status, "rejected"),
-            else: changeset
+          {:ok, %{data: %{id: "x", version: 5}}}
         end do
-        assert {:error, %{reason: "Could not record the Kaapi config version"}} =
+        assert {:error, %{reason: "The copy was failed by abandoned-copy recovery" <> _}} =
                  copy(assistant, "gpt-6-luna")
       end
 
       assert live_version_id(assistant) == from_id
-      assert Enum.any?(versions(assistant), &(&1.status == :failed))
+
+      assert [%{status: :failed, kaapi_version_number: nil}] =
+               Enum.filter(versions(assistant), &(&1.id != from_id))
     end
 
     test "reports an insert failure without creating a version", %{

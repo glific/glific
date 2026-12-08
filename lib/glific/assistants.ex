@@ -1110,18 +1110,17 @@ defmodule Glific.Assistants do
       {:ok, kaapi_response} ->
         kaapi_version_number = kaapi_response.data.version
 
-        case update_config_version_status(config_version, %{
-               status: :ready,
-               kaapi_version_number: kaapi_version_number
-             }) do
-          {:ok, _config_version} ->
+        case mark_ready_if_in_progress(config_version, kaapi_version_number) do
+          :ok ->
             {:ok, kaapi_response.data.id}
 
-          {:error, changeset} ->
-            message = "Kaapi config version #{config_version.id} created but not marked ready"
-            Logger.error("#{message}: #{Glific.SafeLog.safe_inspect(changeset)}")
+          :not_in_progress ->
+            message =
+              "Config version #{config_version.id} was not in progress when Kaapi confirmed"
 
-            {:error, "Could not record the Kaapi config version"}
+            Logger.error(message)
+
+            {:error, "The copy was failed by abandoned-copy recovery before it became ready"}
         end
 
       {:error, reason} ->
@@ -1136,6 +1135,32 @@ defmodule Glific.Assistants do
         })
 
         {:error, reason}
+    end
+  end
+
+  # Compare-and-set: abandoned-copy recovery may have failed the version while Kaapi was called.
+  @spec mark_ready_if_in_progress(AssistantConfigVersion.t(), non_neg_integer()) ::
+          :ok | :not_in_progress
+  defp mark_ready_if_in_progress(config_version, kaapi_version_number) do
+    {count, _} =
+      AssistantConfigVersion
+      |> where([v], v.id == ^config_version.id and v.status == :in_progress)
+      |> Repo.update_all(
+        set: [
+          status: :ready,
+          kaapi_version_number: kaapi_version_number,
+          updated_at: DateTime.truncate(DateTime.utc_now(), :second)
+        ]
+      )
+
+    if count == 1 do
+      config_version.id
+      |> then(&Repo.get!(AssistantConfigVersion, &1))
+      |> publish_config_version_update()
+
+      :ok
+    else
+      :not_in_progress
     end
   end
 
