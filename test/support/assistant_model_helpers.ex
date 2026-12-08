@@ -14,7 +14,7 @@ defmodule Glific.AssistantModelHelpers do
   append as `{:sheet_append, values}`. Options: `:post_status` (Kaapi version call status),
   `:failing_uuids` (Kaapi config ids whose version call fails), `:sheet_values` (what the sheet
   holds, header row first; empty when omitted), `:sheets` (the spreadsheet's tab properties) and
-  `:sheet_write_status`. Each sheet read or append reaches the caller as `{:sheet_range, range}`.
+  `:sheet_write_status` (append) and `:sheet_update_status` (header rewrite). Each sheet read or append reaches the caller as `{:sheet_range, range}`.
   """
   @spec mock_apis(keyword()) :: :ok
   def mock_apis(opts \\ []) do
@@ -38,7 +38,7 @@ defmodule Glific.AssistantModelHelpers do
 
     if failing? do
       %Tesla.Env{
-        status: Keyword.get(opts, :post_status, 400),
+        status: failing_status(Keyword.get(opts, :post_status, 400)),
         body: %{error: "kaapi rejected the version"}
       }
     else
@@ -46,6 +46,9 @@ defmodule Glific.AssistantModelHelpers do
       %Tesla.Env{status: 200, body: %{data: %{id: "kaapi-config-version", version: 7}}}
     end
   end
+
+  defp failing_status(200), do: 400
+  defp failing_status(status), do: status
 
   defp sheets_response(%{method: :post, url: url, body: body}, opts, test_pid) do
     send(test_pid, {:sheet_range, sheet_range(url)})
@@ -57,6 +60,15 @@ defmodule Glific.AssistantModelHelpers do
 
       status ->
         %Tesla.Env{status: status, body: Jason.encode!(%{error: %{message: "denied"}})}
+    end
+  end
+
+  defp sheets_response(%{method: :put, url: url}, opts, test_pid) do
+    send(test_pid, {:sheet_range, sheet_range(url)})
+
+    case Keyword.get(opts, :sheet_update_status, 200) do
+      200 -> %Tesla.Env{status: 200, body: Jason.encode!(%{updatedRows: 1})}
+      status -> %Tesla.Env{status: status, body: Jason.encode!(%{error: %{message: "denied"}})}
     end
   end
 

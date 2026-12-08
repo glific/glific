@@ -241,8 +241,12 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
       with_mock Kaapi, [:passthrough],
         create_config_version: fn _, _, _ -> {:ok, %{data: %{id: "x", version: nil}}} end do
-        assert {:error, %{reason: "The copied version is not ready in Kaapi"}} =
+        assert {:error,
+                %{reason: "Kaapi returned no version number", failed_version_id: failed_id}} =
                  copy(assistant, "gpt-6-luna")
+
+        assert %{status: :failed, kaapi_version_number: nil} =
+                 Repo.get!(AssistantConfigVersion, failed_id)
       end
 
       assert live_version_id(assistant) == from_id
@@ -269,7 +273,8 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
           {:ok, %{data: %{id: "x", version: 5}}}
         end do
-        assert {:error, %{reason: "live version changed"}} = copy(assistant, "gpt-6-luna")
+        assert {:skip, :live_version_changed, copy_id} = copy(assistant, "gpt-6-luna")
+        assert %{status: :ready} = Repo.get!(AssistantConfigVersion, copy_id)
       end
 
       assert live_version_id(assistant) == moved.id
@@ -305,7 +310,8 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
       assert {:ok, %{to: to}} = copy(assistant, "gpt-6-luna")
       assert_received {:kaapi_body, %{"config_blob" => %{"completion" => %{"params" => params}}}}
-      assert length(params["knowledge_base_ids"]) == 1
+      linked = hd(Repo.preload(to, :knowledge_base_versions).knowledge_base_versions)
+      assert params["knowledge_base_ids"] == [linked.llm_service_id]
       assert length(Repo.preload(to, :knowledge_base_versions).knowledge_base_versions) == 1
     end
 
@@ -435,6 +441,58 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
                  from_id,
                  other_assistant.active_config_version_id
                )
+
+      assert live_version_id(assistant) == from_id
+    end
+  end
+
+  describe "registration connection" do
+    test "holds the registration checkout past the default timeout", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      test_pid = self()
+
+      with_mock Repo, [:passthrough],
+        checkout: fn fun, opts ->
+          send(test_pid, {:checkout_opts, opts})
+          passthrough([fun, opts])
+        end do
+        assert {:ok, _} = copy(assistant, "gpt-6-luna")
+        assert_received {:checkout_opts, opts}
+        assert opts[:timeout] > 15_000
+
+        busy =
+          Fixtures.assistant_config_version_fixture(%{
+            assistant_id: assistant.id,
+            organization_id: organization_id,
+            status: :in_progress
+          })
+
+        assert :failed = Assistants.fail_copy_unless_registering(busy.id, "x")
+        assert_received {:checkout_opts, opts}
+        assert opts[:timeout] > 15_000
+      end
+    end
+
+    test "fails the copy on a fresh connection when the checkout is lost", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      with_mock Repo, [:passthrough],
+        checkout: fn _fun, _opts -> raise DBConnection.ConnectionError, "connection is closed" end do
+        assert {:error, %{reason: "connection is closed", failed_version_id: failed_id}} =
+                 copy(assistant, "gpt-6-luna")
+
+        assert failed_id
+      end
+
+      assert %{status: :failed} =
+               Repo.get!(AssistantConfigVersion, Enum.max_by(versions(assistant), & &1.id).id)
 
       assert live_version_id(assistant) == from_id
     end
