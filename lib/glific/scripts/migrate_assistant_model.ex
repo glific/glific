@@ -12,8 +12,10 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   Run it from IEx by one admin in a quiet window: the script takes no locks, so nobody should
   edit assistants meanwhile and only one run should happen at a time.
 
-  The journal is a Google Sheet, one per run. Paste `columns/0` as the header row of its first
-  tab. Rows are only ever appended, with the SaaS organization's `google_sheets` credential.
+  The journal is a Google Sheet, one per run, whose first tab must start with the `columns/0`
+  header row. A real run writes that header to an empty sheet and refuses any other first row;
+  rollback only reads, and refuses an empty or different header. Rows are only ever appended,
+  with the SaaS organization's `google_sheets` credential.
 
   Any Kaapi error, exception or journal write failure stops the whole run, across organizations.
 
@@ -52,6 +54,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @columns ~w(run_id at org_id org assistant_id assistant action from_version_id from_model
     to_model to_version_id deprecated_draft_ids status reason)a
 
+  @header_error "the sheet's first row must be the journal header (M.columns())"
+
   @pii_guardrail %{"type" => "pii_remover"}
 
   @type result :: {:ok, [map()]} | {:stopped, map()}
@@ -68,6 +72,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     with :ok <- validate(source, target, dry_run?, opts),
          {:ok, orgs} <- list_organizations(opts[:org_ids]),
          :ok <- ensure_target_model(orgs, target),
+         :ok <- ensure_header(opts[:sheet_url], :write_if_empty, dry_run?),
          {:ok, journal} <- resume_journal(dry_run?, opts) do
       ctx = %{
         source: source,
@@ -86,7 +91,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @doc "Repoints assistants to the version they were live on before the journal's succeeded rows."
   @spec rollback(String.t(), keyword()) :: result() | {:error, any()}
   def rollback(sheet_url, opts) do
-    with {:ok, rows} <- read_journal(sheet_url) do
+    with :ok <- ensure_header(sheet_url, :read_only, false),
+         {:ok, rows} <- read_journal(sheet_url) do
       rolled_back =
         for %{"status" => "rolled_back"} = row <- rows, into: MapSet.new(), do: row_key(row)
 
@@ -484,6 +490,34 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     |> Repo.update_all(set: [status: :failed, failure_reason: "Model migration did not finish"])
 
     :ok
+  end
+
+  @spec ensure_header(String.t() | nil, :write_if_empty | :read_only, boolean()) ::
+          :ok | {:error, any()}
+  defp ensure_header(_sheet_url, _mode, true), do: :ok
+
+  defp ensure_header(sheet_url, mode, false) do
+    spreadsheet_id = Sheets.extract_spreadsheet_id(sheet_url)
+    columns = columns()
+
+    case GoogleSheets.get_headers(Saas.organization_id(), spreadsheet_id) do
+      {:ok, ^columns} ->
+        :ok
+
+      {:error, "No headers found in the spreadsheet"} when mode == :write_if_empty ->
+        with {:error, {:sheet, reason}} <-
+               append(%{sheet_url: sheet_url}, Map.new(columns, &{&1, &1})),
+             do: {:error, "could not write the journal header: #{text(reason)}"}
+
+      {:error, "No headers found in the spreadsheet"} ->
+        {:error, @header_error}
+
+      {:error, reason} ->
+        {:error, "could not read the journal header: #{text(reason)}"}
+
+      {:ok, _other} ->
+        {:error, @header_error}
+    end
   end
 
   @spec resume_journal(boolean(), keyword()) :: {:ok, map()} | {:error, any()}

@@ -1,6 +1,8 @@
 defmodule Glific.AssistantModelHelpers do
   @moduledoc false
 
+  alias Glific.Scripts.MigrateAssistantModel
+
   @models [
     %{provider: "openai", model_name: "gpt-4o", config: %{temperature: %{}}},
     %{provider: "openai", model_name: "gpt-4.1", config: %{temperature: %{}}},
@@ -15,7 +17,7 @@ defmodule Glific.AssistantModelHelpers do
   Each posted Kaapi body reaches the calling process as `{:kaapi_body, map}` and each sheet
   append as `{:sheet_append, values}`. Options: `:post_status` (Kaapi version call status),
   `:failing_uuids` (Kaapi config ids whose version call fails), `:raise_uuids` (ids whose call
-  raises), `:sheet_values` (what the sheet holds, header row first; empty when omitted) and
+  raises), `:sheet_values` (what the sheet holds, header row first; just the journal header when omitted, empty when nil) and
   `:sheet_fail_status` (appends of a row with this status answer 500) and `:before_kaapi_post`
   (a zero-arity function run before each Kaapi version call answers).
   """
@@ -65,10 +67,19 @@ defmodule Glific.AssistantModelHelpers do
   end
 
   defp sheets_response(%{method: :get, url: url}, opts, _test_pid) do
+    values = Keyword.get(opts, :sheet_values, [MigrateAssistantModel.columns()])
+
     body =
-      if String.contains?(url, "/values/"),
-        do: %{values: Keyword.get(opts, :sheet_values)},
-        else: %{sheets: [%{properties: %{sheetId: 0, title: "Sheet1", index: 0}}]}
+      cond do
+        String.ends_with?(url, "1:1") or String.ends_with?(url, "1%3A1") ->
+          %{values: values && [hd(values)]}
+
+        String.contains?(url, "/values/") ->
+          %{values: values}
+
+        true ->
+          %{sheets: [%{properties: %{sheetId: 0, title: "Sheet1", index: 0}}]}
+      end
 
     %Tesla.Env{status: 200, body: Jason.encode!(body)}
   end

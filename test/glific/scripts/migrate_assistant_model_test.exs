@@ -322,6 +322,44 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     end
   end
 
+  describe "run/3 journal header" do
+    test "writes the header to an empty sheet before any row", %{organization_id: organization_id} do
+      assistant(organization_id)
+      mock_apis(sheet_values: nil)
+
+      assert {:ok, [%{status: :succeeded}]} = run!(organization_id)
+      assert [header | rows] = appended_sheet_rows()
+      assert header == M.columns()
+      assert statuses(rows) == ["started", "succeeded"]
+      assert value_input_options() |> Enum.uniq() == ["RAW"]
+    end
+
+    test "refuses a sheet whose first row is not the header", %{organization_id: organization_id} do
+      first = assistant(organization_id)
+      mock_apis(sheet_values: [["something", "else"]])
+
+      assert {:error, "the sheet's first row must be the journal header" <> _} =
+               run!(organization_id)
+
+      assert appended_sheet_rows() == []
+      assert versions_of(first) |> length() == 1
+      assert reload(first).active_config_version_id == first.active_config_version_id
+    end
+
+    test "rollback refuses an empty or different header", %{organization_id: organization_id} do
+      assistant(organization_id)
+
+      for values <- [nil, [["something", "else"]]] do
+        mock_apis(sheet_values: values)
+
+        assert {:error, "the sheet's first row must be the journal header" <> _} =
+                 M.rollback(@sheet_url, org_ids: [organization_id])
+
+        assert appended_sheet_rows() == []
+      end
+    end
+  end
+
   describe "run/3 resume" do
     test "finishes the assistants a stopped run left", %{organization_id: organization_id} do
       first = assistant(organization_id, %{kaapi_uuid: "uuid-first"})
