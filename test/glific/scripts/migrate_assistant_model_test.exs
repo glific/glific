@@ -88,6 +88,14 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     Enum.map(M.columns(), &(base |> Map.merge(fields) |> Map.get(&1, "")))
   end
 
+  defp value_input_options do
+    receive do
+      {:sheet_value_input_option, option} -> [option | value_input_options()]
+    after
+      0 -> []
+    end
+  end
+
   defp statuses(rows), do: Enum.map(rows, &Enum.at(&1, 12))
 
   describe "run/3 validation" do
@@ -105,6 +113,15 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       assert {:error, "target model gpt-9 is not available in Kaapi"} =
                M.run("gpt-4o", "gpt-9", org_ids: [organization_id])
+    end
+
+    test "refuses a sleep_ms that is not a non-negative integer", %{
+      organization_id: organization_id
+    } do
+      for sleep_ms <- [0.5, -1, "10", nil] do
+        assert {:error, "sleep_ms must be a non-negative integer"} =
+                 M.run("gpt-4o", "gpt-6-luna", org_ids: [organization_id], sleep_ms: sleep_ms)
+      end
     end
   end
 
@@ -158,6 +175,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert Enum.at(succeeded, 11) == to_string(source_draft.id)
       assert Enum.at(started, 10) == ""
       assert_received {:sheet_value_input_option, "RAW"}
+      assert Enum.all?(value_input_options(), &(&1 == "RAW"))
     end
 
     test "adds the PII guardrail on another model without stamping drafts", %{

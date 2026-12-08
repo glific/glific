@@ -129,13 +129,25 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp validate(source, source, _dry_run?, _opts),
     do: {:error, "source and target models must differ"}
 
-  defp validate(_source, _target, false, opts) do
+  defp validate(source, target, dry_run?, opts) do
+    case Keyword.get(opts, :sleep_ms, 0) do
+      sleep_ms when is_integer(sleep_ms) and sleep_ms >= 0 ->
+        validate_sheet(source, target, dry_run?, opts)
+
+      _ ->
+        {:error, "sleep_ms must be a non-negative integer"}
+    end
+  end
+
+  @spec validate_sheet(String.t(), String.t(), boolean(), keyword()) ::
+          :ok | {:error, String.t()}
+  defp validate_sheet(_source, _target, false, opts) do
     if is_binary(opts[:sheet_url]),
       do: :ok,
       else: {:error, "sheet_url is required unless dry_run"}
   end
 
-  defp validate(_source, _target, true, _opts), do: :ok
+  defp validate_sheet(_source, _target, true, _opts), do: :ok
 
   @spec list_organizations(:all | [non_neg_integer()] | nil) ::
           {:ok, [Organization.t()]} | {:error, String.t()}
