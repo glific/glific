@@ -287,39 +287,27 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         stopped(ctx, org, assistant, "journal write failed: #{text(reason)}")
 
       {:error, reason, copy} ->
-        case committed_version(assistant.id, entry) do
-          nil ->
-            fail_copy(copy)
-            stop_after_failure(ctx, org, assistant, entry, text(reason))
-
-          live ->
-            stop_after_commit(
-              ctx,
-              org,
-              assistant,
-              %{entry | to_version_id: live.id},
-              text(reason)
-            )
+        if committed?(assistant.id, copy) do
+          stop_after_commit(ctx, org, assistant, %{entry | to_version_id: copy.id}, text(reason))
+        else
+          fail_copy(copy)
+          stop_after_failure(ctx, org, assistant, entry, text(reason))
         end
     end
   end
 
-  @spec committed_version(non_neg_integer(), map()) :: AssistantConfigVersion.t() | nil
-  defp committed_version(assistant_id, entry) do
-    live =
-      AssistantConfigVersion
-      |> join(:inner, [v], a in Assistant, on: a.active_config_version_id == v.id)
-      |> where([_v, a], a.id == ^assistant_id)
+  @spec committed?(non_neg_integer(), AssistantConfigVersion.t() | nil) :: boolean()
+  defp committed?(_assistant_id, nil), do: false
+
+  defp committed?(assistant_id, copy) do
+    live_id =
+      Assistant
+      |> where([a], a.id == ^assistant_id)
+      |> select([a], a.active_config_version_id)
       |> Repo.one()
 
-    if moved_to_target?(live, entry.to_model, entry.from_version_id), do: live
+    live_id == copy.id
   end
-
-  @spec moved_to_target?(AssistantConfigVersion.t() | nil, String.t(), term()) :: boolean()
-  defp moved_to_target?(nil, _to_model, _from_version_id), do: false
-
-  defp moved_to_target?(live, to_model, from_version_id),
-    do: live.model == to_model and to_string(live.id) != to_string(from_version_id)
 
   @spec stop_after_commit(map(), Organization.t(), Assistant.t(), map(), String.t()) ::
           {:stopped, map()}
@@ -480,38 +468,37 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @spec settle_interrupted(Assistant.t(), Organization.t(), map()) ::
           :ok | {:error, {:sheet, any()}}
   defp settle_interrupted(assistant, org, %{journal: journal} = ctx) do
-    case Map.get(journal, to_string(assistant.id)) do
-      %{"status" => status} = row when status in ["started", "copied"] ->
-        live = assistant.active_config_version
+    row = Map.get(journal, to_string(assistant.id), %{})
 
-        entry =
-          entry(org, assistant, nil,
-            from_version_id: row["from_version_id"],
-            to_model: row["to_model"]
-          )
+    entry =
+      entry(org, assistant, nil,
+        from_version_id: row["from_version_id"],
+        to_model: row["to_model"]
+      )
 
-        if moved_to_target?(live, row["to_model"], row["from_version_id"]) do
+    case row do
+      %{"status" => "copied", "to_version_id" => copy_id} ->
+        if to_string(assistant.active_config_version_id) == copy_id do
           append(
             ctx,
-            journal_row(ctx, %{entry | to_version_id: live.id}, :succeeded, action: row["action"])
+            journal_row(ctx, %{entry | to_version_id: copy_id}, :succeeded, action: row["action"])
           )
         else
-          reason = abandon(row)
-          append(ctx, journal_row(ctx, entry, :failed, action: row["action"], reason: reason))
+          fail_copy(Repo.get(AssistantConfigVersion, copy_id))
+          append_interrupted(ctx, entry, row, "interrupted; unfinished copy marked failed")
         end
+
+      %{"status" => "started"} ->
+        append_interrupted(ctx, entry, row, "interrupted before the copy was recorded")
 
       _settled ->
         :ok
     end
   end
 
-  @spec abandon(map()) :: String.t()
-  defp abandon(%{"status" => "copied", "to_version_id" => copy_id}) do
-    fail_copy(Repo.get(AssistantConfigVersion, copy_id))
-    "interrupted; unfinished copy marked failed"
-  end
-
-  defp abandon(_started), do: "interrupted before the copy was recorded"
+  @spec append_interrupted(map(), map(), map(), String.t()) :: :ok | {:error, {:sheet, any()}}
+  defp append_interrupted(ctx, entry, row, reason),
+    do: append(ctx, journal_row(ctx, entry, :failed, action: row["action"], reason: reason))
 
   @spec fail_copy(AssistantConfigVersion.t() | nil) :: :ok
   defp fail_copy(nil), do: :ok

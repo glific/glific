@@ -70,6 +70,22 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     )
   end
 
+  defp set_live(assistant, version_id),
+    do:
+      Repo.update_all(from(a in Assistant, where: a.id == ^assistant.id),
+        set: [active_config_version_id: version_id]
+      )
+
+  defp in_progress_copy(assistant) do
+    Repo.one!(
+      from(v in AssistantConfigVersion,
+        where: v.assistant_id == ^assistant.id and v.status == :in_progress,
+        order_by: [desc: v.id],
+        limit: 1
+      )
+    )
+  end
+
   defp versions_of(assistant),
     do: Repo.all(from(v in AssistantConfigVersion, where: v.assistant_id == ^assistant.id))
 
@@ -301,21 +317,16 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert statuses(appended_sheet_rows()) == ["started", "copied", "failed"]
     end
 
-    test "a move that committed before the error is journaled succeeded and rolls back", %{
+    test "a lost commit on the script's own copy is journaled succeeded and rolls back", %{
       organization_id: organization_id
     } do
       first = assistant(organization_id, %{kaapi_uuid: "uuid-lost"})
       from_id = first.active_config_version_id
 
-      move_live = fn ->
-        copy = draft(first, %{model: "gpt-6-luna", minor_version: 0})
-
-        Repo.update_all(from(a in Assistant, where: a.id == ^first.id),
-          set: [active_config_version_id: copy.id]
-        )
-      end
-
-      mock_apis(failing_uuids: ["uuid-lost"], before_kaapi_post: move_live)
+      mock_apis(
+        failing_uuids: ["uuid-lost"],
+        before_kaapi_post: fn -> set_live(first, in_progress_copy(first).id) end
+      )
 
       assert {:stopped, %{assistant_id: assistant_id, reason: reason}} = run!(organization_id)
       assert assistant_id == first.id
@@ -333,6 +344,24 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
                M.rollback(@sheet_url, org_ids: [organization_id])
 
       assert reload(first).active_config_version_id == from_id
+    end
+
+    test "another target-model version going live is not journaled as ours", %{
+      organization_id: organization_id
+    } do
+      first = assistant(organization_id, %{kaapi_uuid: "uuid-other"})
+      other = draft(first, %{model: "gpt-6-luna", minor_version: 0})
+
+      mock_apis(
+        failing_uuids: ["uuid-other"],
+        before_kaapi_post: fn -> set_live(first, other.id) end
+      )
+
+      assert {:stopped, %{assistant_id: assistant_id}} = run!(organization_id)
+      assert assistant_id == first.id
+      assert statuses(appended_sheet_rows()) == ["started", "copied", "failed"]
+      assert reload(first).active_config_version_id == other.id
+      assert [%{status: :failed}] = Enum.filter(versions_of(first), &(&1.status == :failed))
     end
 
     test "a target model without a config stops the run", %{organization_id: organization_id} do
@@ -486,6 +515,50 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert Enum.at(failed, 13) == "interrupted before the copy was recorded"
     end
 
+    test "resume with a copied row: live on the copy backfills, another version fails it", %{
+      organization_id: organization_id
+    } do
+      migrate = assistant(organization_id)
+      from_id = migrate.active_config_version_id
+      pii = [%{"type" => "pii_remover"}]
+
+      copy =
+        draft(migrate, %{
+          bump_type: :major,
+          status: :in_progress,
+          kaapi_version_number: nil,
+          model: "gpt-6-luna",
+          input_guardrails: pii
+        })
+
+      copied =
+        journal_row(%{
+          "org_id" => to_string(organization_id),
+          "assistant_id" => to_string(migrate.id),
+          "from_version_id" => to_string(from_id),
+          "to_model" => "gpt-6-luna",
+          "to_version_id" => to_string(copy.id),
+          "status" => "copied"
+        })
+
+      set_live(migrate, copy.id)
+      mock_apis(sheet_values: journal([copied]))
+      assert {:ok, []} = run!(organization_id, run_id: "run-1")
+      assert [succeeded] = appended_sheet_rows()
+      assert Enum.at(succeeded, 12) == "succeeded"
+      assert Enum.at(succeeded, 10) == to_string(copy.id)
+      assert %{status: :in_progress} = version(copy.id)
+
+      other = draft(migrate, %{model: "gpt-6-luna", minor_version: 0, input_guardrails: pii})
+      set_live(migrate, other.id)
+      mock_apis(sheet_values: journal([copied]))
+      assert {:ok, []} = run!(organization_id, run_id: "run-1")
+      assert [failed | _rest] = appended_sheet_rows()
+      assert Enum.at(failed, 12) == "failed"
+      assert %{status: :failed} = version(copy.id)
+      assert reload(migrate).active_config_version_id == other.id
+    end
+
     test "backfills a succeeded row the journal missed", %{organization_id: organization_id} do
       migrate = assistant(organization_id)
       from_id = migrate.active_config_version_id
@@ -498,7 +571,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live_id != from_id
       versions_before = length(versions_of(migrate))
 
-      mock_apis(sheet_values: journal([hd(appended_sheet_rows())]))
+      mock_apis(sheet_values: journal([Enum.at(appended_sheet_rows(), 1)]))
       assert {:ok, []} = run!(organization_id, run_id: run_id)
 
       assert length(versions_of(migrate)) == versions_before
