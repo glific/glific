@@ -618,6 +618,19 @@ defmodule Glific.ThirdParty.Kaapi do
   defp tts_model("google", _model), do: model_config(:tts_model)
   defp tts_model(_provider, model), do: model || ""
 
+  @doc "Gemini TTS step for the speech-to-speech chain: the node's voice (or the default), as mp3."
+  @spec sts_tts_step(String.t() | nil) :: map()
+  def sts_tts_step(voice) do
+    %{
+      provider: "google",
+      params: %{
+        model: "gemini-3.8-flash-lite-tts",
+        voice: tts_voice("google", voice),
+        response_format: "mp3"
+      }
+    }
+  end
+
   @spec tts_voice(String.t(), String.t() | nil) :: String.t()
   defp tts_voice("google", voice) when voice in [nil, ""], do: @default_google_tts_voice
   defp tts_voice(_provider, voice), do: voice || ""
@@ -914,19 +927,13 @@ defmodule Glific.ThirdParty.Kaapi do
     end
   end
 
-  @recommended_models [
-    {"gpt-5.6-luna", "Best value"},
-    {"gpt-5-nano", "Fastest"},
-    {"gpt-5-mini", "Budget"},
-    {"gpt-5.6-terra", "All-rounder"},
-    {"gpt-5.4", "All-rounder"}
-  ]
-  @to_be_deprecated_models ~w(gpt-4o gpt-4o-mini)
+  @recommended_models [{"gpt-6-luna", "Best value"}]
+  @deprecated_models ~w(
+    gpt-4o gpt-4o-mini gpt-4.1 gpt-4.1-mini gpt-4.1-nano
+    gpt-5 gpt-5-mini gpt-5-nano gpt-5.1 gpt-5.4-nano
+  )
 
-  # Deliberately still gpt-4o. Moving the default to gpt-5.6-luna changes the model every
-  # assistant created without an explicit one is persisted with, so it is held back from
-  # the dropdown categorisation change.
-  @default_model "gpt-4o"
+  @default_model "gpt-6-luna"
 
   @doc """
   The model an assistant is created with when the caller supplies none.
@@ -951,8 +958,8 @@ defmodule Glific.ThirdParty.Kaapi do
         entry = List.keyfind(@recommended_models, model_name, 0) ->
           %{category: "recommended", badge: elem(entry, 1)}
 
-        model_name in @to_be_deprecated_models ->
-          %{category: "to_be_deprecated", badge: "Deprecating"}
+        model_name in @deprecated_models ->
+          %{category: "deprecated", badge: "Deprecated"}
 
         true ->
           %{category: "all", badge: nil}

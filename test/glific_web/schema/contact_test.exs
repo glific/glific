@@ -71,7 +71,7 @@ defmodule GlificWeb.Schema.ContactTest do
     assert {:ok, query_data} = result
 
     contacts = get_in(query_data, [:data, "contacts"])
-    assert length(contacts) > 0
+    assert [_ | _] = contacts
 
     res =
       contacts
@@ -89,7 +89,7 @@ defmodule GlificWeb.Schema.ContactTest do
     assert {:ok, query_data} = result
 
     contacts = get_in(query_data, [:data, "contacts"])
-    assert length(contacts) > 0
+    assert [_ | _] = contacts
 
     [contact_a, contact_b | _] = contacts
 
@@ -419,18 +419,14 @@ defmodule GlificWeb.Schema.ContactTest do
     assert Contacts.count_contacts(%{filter: %{term: "#{test_name} updated"}}) == 0
 
     # # Test success for uploading contact through url
-    Tesla.Mock.mock(fn
-      %{method: :post} ->
-        %Tesla.Env{
-          status: 200
-        }
+    Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-      %{method: :get} ->
-        %Tesla.Env{
-          body:
-            "name,phone,Language,opt_in,delete,collection\r\nuploaded_contact,+919876543211,english,2021-03-09 12:34:25,,collection",
-          status: 200
-        }
+    Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+      Plug.Conn.send_resp(
+        conn,
+        200,
+        "name,phone,Language,opt_in,delete,collection\r\nuploaded_contact,+919876543211,english,2021-03-09 12:34:25,,collection"
+      )
     end)
 
     result =
@@ -452,28 +448,40 @@ defmodule GlificWeb.Schema.ContactTest do
     assert count == 1
   end
 
-  test "Test success for uploading contact through filepath", %{manager: user} do
+  test "importing contacts by file path is rejected", %{manager: user} do
     user = Map.put(user, :roles, [:glific_admin])
-
-    file =
-      System.tmp_dir!()
-      |> Path.join("fixture.csv")
-      |> File.open!([:write, :utf8])
-
-    [
-      ~w(name phone Language opt_in collection),
-      ["test", "+919876543210", "english", "2021-03-09 12:34:25", "collection"]
-    ]
-    |> CSV.encode()
-    |> Enum.each(&IO.write(file, &1))
-
-    file_name = System.tmp_dir!() |> Path.join("fixture.csv")
 
     result =
       auth_query_gql_by(:import_contacts, user,
         variables: %{
           "type" => "FILE_PATH",
-          "data" => file_name,
+          "data" => "/etc/passwd",
+          "group_label" => "collection"
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert [%{message: message}] = query_data.errors
+    assert message =~ "type"
+    refute_enqueued(worker: BulkImportWorker, prefix: "global")
+  end
+
+  test "Test success for uploading contact with mixed case headers", %{manager: user} do
+    user = Map.put(user, :roles, [:glific_admin])
+
+    data =
+      [
+        ~w(name phone Language opt_in collection),
+        ["test", "+919876543210", "english", "2021-03-09 12:34:25", "collection"]
+      ]
+      |> CSV.encode()
+      |> Enum.join()
+
+    result =
+      auth_query_gql_by(:import_contacts, user,
+        variables: %{
+          "type" => "DATA",
+          "data" => data,
           "group_label" => "collection"
         }
       )
@@ -488,28 +496,47 @@ defmodule GlificWeb.Schema.ContactTest do
     assert count == 1
   end
 
-  test "test success for uploading contact for different csv", %{manager: user} do
+  test "importing contacts from an internal URL is rejected", %{manager: user} do
     user = Map.put(user, :roles, [:glific_admin])
+    test_pid = self()
 
-    file =
-      System.tmp_dir!()
-      |> Path.join("fixture.csv")
-      |> File.open!([:write, :utf8])
-
-    [
-      ~w(name phone language opt_in delete collection),
-      ["test", "+919989329297", "english", "2021-03-09 12:34:25", "0", "collection"]
-    ]
-    |> CSV.encode()
-    |> Enum.each(&IO.write(file, &1))
-
-    file_name = System.tmp_dir!() |> Path.join("fixture.csv")
+    Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+      send(test_pid, :csv_fetched)
+      Plug.Conn.send_resp(conn, 200, "name,phone\n")
+    end)
 
     result =
       auth_query_gql_by(:import_contacts, user,
         variables: %{
-          "type" => "FILE_PATH",
-          "data" => file_name,
+          "type" => "URL",
+          "data" => "http://169.254.169.254/latest/meta-data",
+          "group_label" => "collection"
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert [%{message: message}] = query_data.errors
+    assert message =~ "public"
+    refute_received :csv_fetched
+    refute_enqueued(worker: BulkImportWorker, prefix: "global")
+  end
+
+  test "test success for uploading contact for different csv", %{manager: user} do
+    user = Map.put(user, :roles, [:glific_admin])
+
+    data =
+      [
+        ~w(name phone language opt_in delete collection),
+        ["test", "+919989329297", "english", "2021-03-09 12:34:25", "0", "collection"]
+      ]
+      |> CSV.encode()
+      |> Enum.join()
+
+    result =
+      auth_query_gql_by(:import_contacts, user,
+        variables: %{
+          "type" => "DATA",
+          "data" => data,
           "group_label" => "collection"
         }
       )
@@ -653,7 +680,7 @@ defmodule GlificWeb.Schema.ContactTest do
     assert {:ok, query_data} = result
 
     contacts = get_in(query_data, [:data, "contacts"])
-    assert length(contacts) >= 1
+    assert [_ | _] = contacts
     [contact_a, contact_b | _] = contacts
 
     # sometime the contact we create from the user is sorted before our friend
@@ -986,7 +1013,7 @@ defmodule GlificWeb.Schema.ContactTest do
 
     assert {:ok, query_data} = result
     contact_history = get_in(query_data, [:data, "contactHistory"])
-    assert length(contact_history) > 0
+    assert [_ | _] = contact_history
 
     result =
       auth_query_gql_by(:contact_history_list, user,
@@ -997,7 +1024,7 @@ defmodule GlificWeb.Schema.ContactTest do
 
     assert {:ok, query_data} = result
     contact_history = get_in(query_data, [:data, "contactHistory"])
-    assert length(contact_history) > 0
+    assert [_ | _] = contact_history
 
     result =
       auth_query_gql_by(:contact_history_list, user,
@@ -1008,7 +1035,7 @@ defmodule GlificWeb.Schema.ContactTest do
 
     assert {:ok, query_data} = result
     contact_history = get_in(query_data, [:data, "contactHistory"])
-    assert length(contact_history) > 0
+    assert [_ | _] = contact_history
 
     result =
       auth_query_gql_by(:contact_history_list, user,

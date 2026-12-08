@@ -106,9 +106,6 @@ defmodule Glific.Enums do
   iex> Glific.Enums.InteractiveMessageType.__enum_map__()
   Glific.Enums.interactive_message_type_const()
 
-  iex> Glific.Enums.ImportContactsType.__enum_map__()
-  Glific.Enums.import_contacts_type_const()
-
   iex> Glific.Enums.certificate_template_type_const()
   [:slides]
 

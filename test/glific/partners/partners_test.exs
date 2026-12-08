@@ -6,6 +6,7 @@ defmodule Glific.PartnersTest do
   import Swoosh.TestAssertions
 
   alias Glific.{
+    Caches,
     Communications.Mailer,
     Fixtures,
     Mails.MailLog,
@@ -70,7 +71,7 @@ defmodule Glific.PartnersTest do
 
     test "list_providers/0 returns all providers" do
       _provider = provider_fixture()
-      assert length(Partners.list_providers()) >= 1
+      assert [_ | _] = Partners.list_providers()
     end
 
     test "list_providers/1 with multiple provider filteres" do
@@ -328,7 +329,7 @@ defmodule Glific.PartnersTest do
 
     test "list_organizations/0 returns all organizations" do
       _organization = Fixtures.organization_fixture()
-      assert length(Partners.list_organizations()) >= 1
+      assert [_ | _] = Partners.list_organizations()
     end
 
     test "count_organizations/0 returns count of all organizations" do
@@ -2451,5 +2452,101 @@ defmodule Glific.PartnersTest do
       assert body ==
                JSON.encode!(state.error)
     end
+  end
+
+  describe "gupshup app token" do
+    setup %{organization_id: organization_id} do
+      organization = Partners.get_organization!(organization_id)
+      on_exit(fn -> clear_organization_cache(organization) end)
+      {:ok, credential} = gupshup_credential(organization_id)
+      %{credential: credential}
+    end
+
+    test "put_gupshup_app_token/2 stores the token and keeps the other secrets",
+         %{organization_id: organization_id, credential: credential} do
+      assert {:ok, updated} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+
+      assert updated.secrets["app_token"] == "stored-app-token"
+
+      assert Map.delete(updated.secrets, "app_token") ==
+               Map.delete(credential.secrets, "app_token")
+
+      assert Partners.organization(organization_id).services["bsp"].secrets["app_token"] ==
+               "stored-app-token"
+    end
+
+    test "put_gupshup_app_token/2 replaces a cached app token",
+         %{organization_id: organization_id} do
+      on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
+      Caches.set(organization_id, "partner_app_token", "old-app-token")
+
+      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
+
+      assert {:ok, %{partner_app_token: "new-app-token"}} =
+               PartnerAPI.get_partner_app_token(organization_id)
+    end
+
+    test "update_credential/2 keeps the stored app token when the app id is unchanged",
+         %{organization_id: organization_id, credential: credential} do
+      mock_gupshup_settings(credential.secrets["app_id"], credential.secrets["app_name"])
+      {:ok, credential} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+
+      secrets = Map.delete(credential.secrets, "app_token")
+
+      assert {:ok, updated} =
+               Partners.update_credential(credential, %{
+                 secrets: secrets,
+                 organization_id: organization_id
+               })
+
+      assert updated.secrets["app_token"] == "stored-app-token"
+    end
+
+    test "update_credential/2 drops the stored app token when the app id changes",
+         %{organization_id: organization_id, credential: credential} do
+      mock_gupshup_settings("new_app_id", credential.secrets["app_name"])
+      {:ok, credential} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+
+      secrets =
+        credential.secrets
+        |> Map.delete("app_token")
+        |> Map.put("app_id", "new_app_id")
+
+      assert {:ok, updated} =
+               Partners.update_credential(credential, %{
+                 secrets: secrets,
+                 organization_id: organization_id
+               })
+
+      refute Map.has_key?(updated.secrets, "app_token")
+    end
+  end
+
+  defp gupshup_credential(organization_id),
+    do: Partners.get_credential(%{organization_id: organization_id, shortcode: "gupshup"})
+
+  # on_exit runs outside the sandbox, so clear the cached organization without touching the DB.
+  defp clear_organization_cache(organization) do
+    Caches.remove(0, [
+      {:organization, organization.id},
+      {:organization, organization.shortcode},
+      "organization_services"
+    ])
+  end
+
+  defp mock_gupshup_settings(app_id, app_name) do
+    details_url = "https://partner.gupshup.io/partner/app/#{app_id}/details"
+
+    Tesla.Mock.mock(fn
+      %{method: :get, url: ^details_url} ->
+        {:ok,
+         %Tesla.Env{
+           status: 200,
+           body: Jason.encode!(%{appDetails: %{name: app_name, id: app_id}})
+         }}
+
+      _ ->
+        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}}
+    end)
   end
 end

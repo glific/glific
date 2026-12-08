@@ -134,9 +134,12 @@ defmodule Glific.Groups.WAGroupMemberImportTest do
   end
 
   test "imports members from a url", %{organization_id: organization_id, wa_group: wa_group} do
-    Tesla.Mock.mock(fn
-      %{method: :get} -> %Tesla.Env{status: 200, body: "phone,name\n919900112255,Carol\n"}
-      %{method: :post} -> %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true})}
+    Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+      Plug.Conn.send_resp(conn, 200, "phone,name\n919900112255,Carol\n")
+    end)
+
+    Tesla.Mock.mock(fn %{method: :post} ->
+      %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true})}
     end)
 
     assert {:ok, _} =
@@ -153,28 +156,13 @@ defmodule Glific.Groups.WAGroupMemberImportTest do
     organization_id: organization_id,
     wa_group: wa_group
   } do
-    Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 404, body: "Not Found"} end)
+    Req.Test.stub(Glific.CSV.Encoding, fn conn -> Plug.Conn.send_resp(conn, 404, "Not Found") end)
 
     assert {:error, "Could not download the CSV from the given URL."} =
              WAGroupMemberImport.import_members(organization_id, wa_group.id,
                url: "http://www.bar.com/missing.csv"
              )
 
-    refute Repo.get_by(UserJob, type: "wa_group_member_import")
-  end
-
-  test "rejects a non-utf8 csv read from a file path", %{
-    organization_id: organization_id,
-    wa_group: wa_group
-  } do
-    path = Path.join(System.tmp_dir!(), "latin1_#{System.unique_integer([:positive])}.csv")
-    File.write!(path, <<"phone,name\n919900112266,Ren", 0xE9, "e\n">>)
-    on_exit(fn -> File.rm(path) end)
-
-    assert {:error, message} =
-             WAGroupMemberImport.import_members(organization_id, wa_group.id, file_path: path)
-
-    assert message =~ "Line 2 is not valid UTF-8"
     refute Repo.get_by(UserJob, type: "wa_group_member_import")
   end
 
@@ -187,17 +175,5 @@ defmodule Glific.Groups.WAGroupMemberImportTest do
                data: "phone,name\n919900112277,Extra\n",
                unrelated: true
              )
-  end
-
-  test "returns an error when the file path cannot be read", %{
-    organization_id: organization_id,
-    wa_group: wa_group
-  } do
-    path = Path.join(System.tmp_dir!(), "missing_#{System.unique_integer([:positive])}.csv")
-
-    assert {:error, "Could not read the CSV file."} =
-             WAGroupMemberImport.import_members(organization_id, wa_group.id, file_path: path)
-
-    refute Repo.get_by(UserJob, type: "wa_group_member_import")
   end
 end
