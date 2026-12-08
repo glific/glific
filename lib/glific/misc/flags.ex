@@ -514,7 +514,8 @@ defmodule Glific.Flags do
       :bulk_contact_update_enabled,
       :bulk_flow_results_enabled,
       :is_ai_guardrail_enabled,
-      :voice_sts_enabled
+      :voice_sts_enabled,
+      :open_ai_responses_api_enabled
     ]
     |> Enum.each(fn flag ->
       if !FunWithFlags.enabled?(

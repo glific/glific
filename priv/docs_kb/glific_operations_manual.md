@@ -1954,7 +1954,7 @@ source: https://glific.github.io/docs/docs/Integrations/ChatGPT%20using%20OpenAI
 
 | Provider | Module | Shortcode / Key | Default model |
 | --- | --- | --- | --- |
-| OpenAI | `Glific.OpenAI.ChatGPT` | `"open_ai"` credential, `organization.services["open_ai"]["secrets"]["api_key"]` | `"gpt-4o"` |
+| OpenAI | `Glific.OpenAI` | `"open_ai"` credential, `organization.services["open_ai"]["secrets"]["api_key"]` | `OPEN_AI_MODEL` env var (default `"gpt-6-luna"`); without the `open_ai_responses_api_enabled` flag, `parse_via_chat_gpt` uses `"gpt-4o"` |
 | Gemini | `Glific.ThirdParty.Gemini` | `"gemini"` credential | Configurable |
 | Kaapi (async LLM/STT/TTS orchestrator) | `Glific.ThirdParty.Kaapi` | internal service, keys in `organization.services` | — |
 

@@ -147,7 +147,7 @@ defmodule Glific.Scripts.BackfillWAGroupPrimaryTest do
       results = BackfillWAGroupPrimary.run_all()
 
       assert is_list(results)
-      assert [_ | _] = results
+      assert length(results) >= 1
 
       Enum.each(results, fn r ->
         assert %{org_id: _, groups_examined: _, fixed_via_legacy: _, unfixable: _} = r
