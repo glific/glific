@@ -282,13 +282,14 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         Process.sleep(ctx.sleep_ms)
         {:ok, [entry]}
 
-      {:error, {:sheet, reason}} ->
+      {:error, {:sheet, reason}, copy} ->
+        fail_copy(copy)
         stopped(ctx, org, assistant, "journal write failed: #{text(reason)}")
 
-      {:error, reason} ->
+      {:error, reason, copy} ->
         case committed_version(assistant.id, entry) do
           nil ->
-            fail_copies(assistant.id, started_at)
+            fail_copy(copy)
             stop_after_failure(ctx, org, assistant, entry, text(reason))
 
           live ->
@@ -344,35 +345,61 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @spec attempt(Assistant.t(), map(), DateTime.t(), map()) :: {:ok, map()} | {:error, any()}
+  @spec attempt(Assistant.t(), map(), DateTime.t(), map()) ::
+          {:ok, map()} | {:error, any(), AssistantConfigVersion.t() | nil}
   defp attempt(assistant, entry, started_at, ctx) do
+    with {:ok, copy, kaapi_config} <- prepare_copy(assistant, entry, started_at, ctx) do
+      finish_migration(assistant, copy, kaapi_config, entry, ctx)
+    end
+  end
+
+  @spec prepare_copy(Assistant.t(), map(), DateTime.t(), map()) ::
+          {:ok, AssistantConfigVersion.t(), map()}
+          | {:error, any(), AssistantConfigVersion.t() | nil}
+  defp prepare_copy(assistant, entry, started_at, ctx) do
+    live = assistant.active_config_version
+    knowledge_base_version = List.first(live.knowledge_base_versions)
     started = journal_row(ctx, entry, :started, at: DateTime.to_iso8601(started_at))
 
     with :ok <- append(ctx, started),
-         {:ok, copy} <- create_copy(assistant, entry),
-         {:ok, version_ids} <- go_live(assistant, copy.id, entry, ctx),
-         entry = %{entry | to_version_id: copy.id, deprecated_version_ids: version_ids},
-         :ok <- append(ctx, journal_row(ctx, entry, :succeeded)) do
-      {:ok, %{entry | status: :succeeded}}
+         {:ok, settings} <- copy_settings(live, entry.to_model, assistant.organization_id),
+         kaapi_config = kaapi_config(assistant, entry, settings, knowledge_base_version),
+         {:ok, copy} <-
+           Assistants.insert_config_copy(assistant, kaapi_config, knowledge_base_version) do
+      record_copy(copy, kaapi_config, entry, ctx)
+    else
+      {:error, reason} -> {:error, reason, nil}
     end
   rescue
     exception ->
       Glific.log_exception(exception)
-      {:error, Exception.message(exception)}
+      {:error, Exception.message(exception), nil}
   end
 
-  @spec create_copy(Assistant.t(), map()) :: {:ok, AssistantConfigVersion.t()} | {:error, any()}
-  defp create_copy(assistant, entry) do
-    live = assistant.active_config_version
-    knowledge_base_version = List.first(live.knowledge_base_versions)
-
-    with {:ok, settings} <- copy_settings(live, entry.to_model, assistant.organization_id),
-         kaapi_config = kaapi_config(assistant, entry, settings, knowledge_base_version),
-         {:ok, copy} <-
-           Assistants.insert_config_copy(assistant, kaapi_config, knowledge_base_version),
-         {:ok, _kaapi_id} <- Assistants.create_kaapi_config_version(assistant, copy, kaapi_config) do
-      {:ok, copy}
+  @spec record_copy(AssistantConfigVersion.t(), map(), map(), map()) ::
+          {:ok, AssistantConfigVersion.t(), map()} | {:error, any(), AssistantConfigVersion.t()}
+  defp record_copy(copy, kaapi_config, entry, ctx) do
+    case append(ctx, journal_row(ctx, %{entry | to_version_id: copy.id}, :copied)) do
+      :ok -> {:ok, copy, kaapi_config}
+      {:error, reason} -> {:error, reason, copy}
     end
+  end
+
+  @spec finish_migration(Assistant.t(), AssistantConfigVersion.t(), map(), map(), map()) ::
+          {:ok, map()} | {:error, any(), AssistantConfigVersion.t()}
+  defp finish_migration(assistant, copy, kaapi_config, entry, ctx) do
+    with {:ok, _kaapi_id} <- Assistants.create_kaapi_config_version(assistant, copy, kaapi_config),
+         {:ok, version_ids} <- go_live(assistant, copy.id, entry, ctx),
+         entry = %{entry | to_version_id: copy.id, deprecated_version_ids: version_ids},
+         :ok <- append(ctx, journal_row(ctx, entry, :succeeded)) do
+      {:ok, %{entry | status: :succeeded}}
+    else
+      {:error, reason} -> {:error, reason, copy}
+    end
+  rescue
+    exception ->
+      Glific.log_exception(exception)
+      {:error, Exception.message(exception), copy}
   end
 
   @spec kaapi_config(Assistant.t(), map(), map(), map() | nil) :: map()
@@ -453,42 +480,45 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @spec settle_interrupted(Assistant.t(), Organization.t(), map()) ::
           :ok | {:error, {:sheet, any()}}
   defp settle_interrupted(assistant, org, %{journal: journal} = ctx) do
-    with %{"status" => "started"} = row <- Map.get(journal, to_string(assistant.id)),
-         {:ok, at, _offset} <- DateTime.from_iso8601(row["at"]) do
-      live = assistant.active_config_version
+    case Map.get(journal, to_string(assistant.id)) do
+      %{"status" => status} = row when status in ["started", "copied"] ->
+        live = assistant.active_config_version
 
-      entry =
-        entry(org, assistant, nil,
-          from_version_id: row["from_version_id"],
-          to_model: row["to_model"]
-        )
-
-      if moved_to_target?(live, row["to_model"], row["from_version_id"]) do
-        append(
-          ctx,
-          journal_row(ctx, %{entry | to_version_id: live.id}, :succeeded, action: row["action"])
-        )
-      else
-        fail_copies(assistant.id, at)
-
-        append(
-          ctx,
-          journal_row(ctx, entry, :failed,
-            action: row["action"],
-            reason: "interrupted; unfinished copy marked failed"
+        entry =
+          entry(org, assistant, nil,
+            from_version_id: row["from_version_id"],
+            to_model: row["to_model"]
           )
-        )
-      end
-    else
-      _settled -> :ok
+
+        if moved_to_target?(live, row["to_model"], row["from_version_id"]) do
+          append(
+            ctx,
+            journal_row(ctx, %{entry | to_version_id: live.id}, :succeeded, action: row["action"])
+          )
+        else
+          reason = abandon(row)
+          append(ctx, journal_row(ctx, entry, :failed, action: row["action"], reason: reason))
+        end
+
+      _settled ->
+        :ok
     end
   end
 
-  @spec fail_copies(non_neg_integer(), DateTime.t()) :: :ok
-  defp fail_copies(assistant_id, at) do
+  @spec abandon(map()) :: String.t()
+  defp abandon(%{"status" => "copied", "to_version_id" => copy_id}) do
+    fail_copy(Repo.get(AssistantConfigVersion, copy_id))
+    "interrupted; unfinished copy marked failed"
+  end
+
+  defp abandon(_started), do: "interrupted before the copy was recorded"
+
+  @spec fail_copy(AssistantConfigVersion.t() | nil) :: :ok
+  defp fail_copy(nil), do: :ok
+
+  defp fail_copy(%AssistantConfigVersion{id: id}) do
     AssistantConfigVersion
-    |> where([v], v.assistant_id == ^assistant_id and v.status == :in_progress)
-    |> where([v], is_nil(v.kaapi_version_number) and v.inserted_at >= ^at)
+    |> where([v], v.id == ^id and v.status == :in_progress)
     |> Repo.update_all(set: [status: :failed, failure_reason: "Model migration did not finish"])
 
     :ok
