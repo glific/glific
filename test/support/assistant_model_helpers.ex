@@ -16,7 +16,8 @@ defmodule Glific.AssistantModelHelpers do
   append as `{:sheet_append, values}`. Options: `:post_status` (Kaapi version call status),
   `:failing_uuids` (Kaapi config ids whose version call fails), `:raise_uuids` (ids whose call
   raises), `:sheet_values` (what the sheet holds, header row first; empty when omitted) and
-  `:sheet_fail_status` (appends of a row with this status answer 500).
+  `:sheet_fail_status` (appends of a row with this status answer 500) and `:before_kaapi_post`
+  (a zero-arity function run before each Kaapi version call answers).
   """
   @spec mock_apis(keyword()) :: :ok
   def mock_apis(opts \\ []) do
@@ -34,6 +35,8 @@ defmodule Glific.AssistantModelHelpers do
     do: %Tesla.Env{status: 200, body: %{data: %{data: @models}}}
 
   defp kaapi_response(%{method: :post, url: url, body: body}, opts, test_pid) do
+    Keyword.get(opts, :before_kaapi_post, fn -> :ok end).()
+
     if Enum.any?(Keyword.get(opts, :raise_uuids, []), &String.contains?(url, &1)),
       do: raise("kaapi exploded")
 

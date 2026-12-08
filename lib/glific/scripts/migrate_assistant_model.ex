@@ -280,8 +280,49 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         stopped(ctx, org, assistant, "journal write failed: #{text(reason)}")
 
       {:error, reason} ->
-        fail_copies(assistant.id, started_at)
-        stop_after_failure(ctx, org, assistant, entry, text(reason))
+        case committed_version(assistant.id, entry) do
+          nil ->
+            fail_copies(assistant.id, started_at)
+            stop_after_failure(ctx, org, assistant, entry, text(reason))
+
+          live ->
+            stop_after_commit(
+              ctx,
+              org,
+              assistant,
+              %{entry | to_version_id: live.id},
+              text(reason)
+            )
+        end
+    end
+  end
+
+  @spec committed_version(non_neg_integer(), map()) :: AssistantConfigVersion.t() | nil
+  defp committed_version(assistant_id, entry) do
+    live =
+      AssistantConfigVersion
+      |> join(:inner, [v], a in Assistant, on: a.active_config_version_id == v.id)
+      |> where([_v, a], a.id == ^assistant_id)
+      |> Repo.one()
+
+    if moved_to_target?(live, entry.to_model, entry.from_version_id), do: live
+  end
+
+  @spec moved_to_target?(AssistantConfigVersion.t() | nil, String.t(), term()) :: boolean()
+  defp moved_to_target?(nil, _to_model, _from_version_id), do: false
+
+  defp moved_to_target?(live, to_model, from_version_id),
+    do: live.model == to_model and to_string(live.id) != to_string(from_version_id)
+
+  @spec stop_after_commit(map(), Organization.t(), Assistant.t(), map(), String.t()) ::
+          {:stopped, map()}
+  defp stop_after_commit(ctx, org, assistant, entry, reason) do
+    case append(ctx, journal_row(ctx, entry, :succeeded)) do
+      :ok ->
+        stopped(ctx, org, assistant, reason)
+
+      {:error, {:sheet, sheet}} ->
+        stopped(ctx, org, assistant, "#{reason}; journal write failed: #{text(sheet)}")
     end
   end
 
@@ -414,8 +455,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
           to_model: row["to_model"]
         )
 
-      if live != nil and live.model == row["to_model"] and
-           to_string(live.id) != row["from_version_id"] do
+      if moved_to_target?(live, row["to_model"], row["from_version_id"]) do
         append(
           ctx,
           journal_row(ctx, %{entry | to_version_id: live.id}, :succeeded, action: row["action"])

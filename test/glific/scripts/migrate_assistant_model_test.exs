@@ -273,6 +273,40 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert statuses(appended_sheet_rows()) == ["started", "failed"]
     end
 
+    test "a move that committed before the error is journaled succeeded and rolls back", %{
+      organization_id: organization_id
+    } do
+      first = assistant(organization_id, %{kaapi_uuid: "uuid-lost"})
+      from_id = first.active_config_version_id
+
+      move_live = fn ->
+        copy = draft(first, %{model: "gpt-6-luna", minor_version: 0})
+
+        Repo.update_all(from(a in Assistant, where: a.id == ^first.id),
+          set: [active_config_version_id: copy.id]
+        )
+      end
+
+      mock_apis(failing_uuids: ["uuid-lost"], before_kaapi_post: move_live)
+
+      assert {:stopped, %{assistant_id: assistant_id, reason: reason}} = run!(organization_id)
+      assert assistant_id == first.id
+      assert reason =~ "kaapi rejected the version"
+
+      live_id = reload(first).active_config_version_id
+      assert live_id != from_id
+      assert [started, succeeded] = rows = appended_sheet_rows()
+      assert statuses([started, succeeded]) == ["started", "succeeded"]
+      assert Enum.at(succeeded, 10) == to_string(live_id)
+
+      mock_apis(sheet_values: journal(rows))
+
+      assert {:ok, [%{status: :rolled_back}]} =
+               M.rollback(@sheet_url, org_ids: [organization_id])
+
+      assert reload(first).active_config_version_id == from_id
+    end
+
     test "a failed started write stops before anything changes", %{
       organization_id: organization_id
     } do
