@@ -418,7 +418,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec get_templates(non_neg_integer()) :: {:ok, list(map())} | {:error, String.t()}
   def get_templates(org_id) do
-    with {:ok, %{partner_app_token: token}} <- get_partner_app_token(org_id) do
+    with {:ok, %{app_token: token}} <- get_app_token(org_id) do
       url = app_url!(org_id) <> "/template/list"
       fetch_template_pages(url, [{"Authorization", token}], 1, [])
     end
