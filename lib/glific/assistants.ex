@@ -432,7 +432,9 @@ defmodule Glific.Assistants do
   end
 
   @spec insert_and_activate_copy(Assistant.t(), map(), [String.t()]) ::
-          {:ok, map()} | {:error, map()}
+          {:ok, map()}
+          | {:skip, :live_version_changed, non_neg_integer()}
+          | {:error, map()}
   defp insert_and_activate_copy(assistant, kaapi_config, dropped_settings) do
     knowledge_base_version = List.first(assistant.active_config_version.knowledge_base_versions)
 
@@ -463,7 +465,10 @@ defmodule Glific.Assistants do
           AssistantConfigVersion.t(),
           map(),
           [String.t()]
-        ) :: {:ok, map()} | {:error, map()}
+        ) ::
+          {:ok, map()}
+          | {:skip, :live_version_changed, non_neg_integer()}
+          | {:error, map()}
   defp register_and_activate_copy(assistant, config_version, kaapi_config, dropped_settings) do
     # Warms the organization cache so the Kaapi call needs no second connection under the lock.
     _ = Kaapi.fetch_kaapi_creds(kaapi_config.organization_id)
