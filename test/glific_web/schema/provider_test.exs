@@ -27,7 +27,7 @@ defmodule GlificWeb.Schema.ProviderTest do
     assert {:ok, query_data} = result
 
     providers = get_in(query_data, [:data, "providers"])
-    assert [_ | _] = providers
+    assert length(providers) > 0
 
     res =
       providers

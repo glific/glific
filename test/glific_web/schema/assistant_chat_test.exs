@@ -111,7 +111,7 @@ defmodule GlificWeb.Schema.AssistantChatTest do
 
       assert {:ok, query_data} = result
       errors = get_in(query_data, [:errors])
-      assert [_ | _] = errors
+      assert errors != nil && length(errors) > 0
     end
   end
 end
