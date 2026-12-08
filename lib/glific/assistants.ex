@@ -486,9 +486,42 @@ defmodule Glific.Assistants do
         {:skip, :live_version_changed, copy_id}
 
       {:failed, reason} ->
+        settle_failed_registration(assistant, config_version, dropped_settings, reason)
+    end
+  end
+
+  # The pointer move may have committed before the connection failed, so look before failing.
+  @spec settle_failed_registration(Assistant.t(), AssistantConfigVersion.t(), [String.t()], any()) ::
+          {:ok, map()} | {:error, map()}
+  defp settle_failed_registration(assistant, config_version, dropped_settings, reason) do
+    with true <- live_on_version?(assistant.id, config_version.id),
+         {:ok, copy} <- fetch_ready_copy(config_version.id) do
+      {:ok, copy_result(assistant.active_config_version, copy, dropped_settings)}
+    else
+      _ ->
         fail_unfinished_copy(config_version.id, reason)
         {:error, %{reason: copy_error_reason(reason), failed_version_id: config_version.id}}
     end
+  end
+
+  @spec live_on_version?(non_neg_integer(), non_neg_integer()) :: boolean()
+  defp live_on_version?(assistant_id, version_id) do
+    Repo.exists?(
+      from(a in Assistant,
+        where: a.id == ^assistant_id and a.active_config_version_id == ^version_id
+      )
+    )
+  end
+
+  @spec copy_result(AssistantConfigVersion.t(), AssistantConfigVersion.t(), [String.t()]) ::
+          map()
+  defp copy_result(live, copy, dropped_settings) do
+    %{
+      from: live,
+      to: copy,
+      pii_added: not pii_guardrail?(live),
+      dropped_settings: dropped_settings
+    }
   end
 
   @spec register_copy(Assistant.t(), AssistantConfigVersion.t(), map(), [String.t()]) ::
@@ -496,17 +529,12 @@ defmodule Glific.Assistants do
   defp register_copy(assistant, config_version, kaapi_config, dropped_settings) do
     live = assistant.active_config_version
 
-    with {:ok, _kaapi_config_id} <-
+    with :ok <- ensure_copy_in_progress(config_version.id),
+         {:ok, _kaapi_config_id} <-
            create_kaapi_config_version(assistant, config_version, kaapi_config),
          {:ok, copy} <- fetch_ready_copy(config_version.id),
          {:ok, _assistant} <- repoint_live_version(assistant.id, live.id, copy.id) do
-      {:ok,
-       %{
-         from: live,
-         to: copy,
-         pii_added: not pii_guardrail?(live),
-         dropped_settings: dropped_settings
-       }}
+      {:ok, copy_result(live, copy, dropped_settings)}
     else
       {:error, :live_version_changed} -> {:live_version_changed, config_version.id}
       {:error, reason} -> {:failed, reason}
@@ -589,6 +617,17 @@ defmodule Glific.Assistants do
     if count == 1, do: :failed, else: :not_in_progress
   end
 
+  @spec ensure_copy_in_progress(non_neg_integer()) :: :ok | {:error, String.t()}
+  defp ensure_copy_in_progress(config_version_id) do
+    if Repo.exists?(
+         from(v in AssistantConfigVersion,
+           where: v.id == ^config_version_id and v.status == :in_progress
+         )
+       ),
+       do: :ok,
+       else: {:error, "The copied version is no longer in progress"}
+  end
+
   @spec fetch_ready_copy(non_neg_integer()) ::
           {:ok, AssistantConfigVersion.t()} | {:error, String.t()}
   defp fetch_ready_copy(config_version_id) do
@@ -624,28 +663,58 @@ defmodule Glific.Assistants do
   defp copy_error_reason(reason), do: Glific.SafeLog.safe_inspect(reason)
 
   @doc """
-  Moves the live pointer from `expected_live_id` to `new_live_id` in one conditional update,
-  only while the assistant is still live on `expected_live_id` and the target is a `:ready`
-  version of the assistant with a Kaapi version number.
+  Moves the live pointer from `expected_live_id` to `new_live_id` under the assistant lock, in one
+  conditional update that also picks the latest completed evaluation of the new version. Only
+  while the assistant is still live on `expected_live_id` and the target is a `:ready`, not
+  deprecated version of the assistant with a Kaapi version number. Returns the updated row.
   """
   @spec repoint_live_version(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
           {:ok, Assistant.t()} | {:error, :live_version_changed | any()}
   def repoint_live_version(assistant_id, expected_live_id, new_live_id) do
-    with {:ok, _version} <- fetch_repoint_target(assistant_id, new_live_id) do
-      {count, _} =
-        Assistant
-        |> where([a], a.id == ^assistant_id and a.active_config_version_id == ^expected_live_id)
-        |> Repo.update_all(
-          set: [
-            active_config_version_id: new_live_id,
-            last_evaluation_run_id: latest_evaluation_run_id(new_live_id),
-            updated_at: DateTime.truncate(DateTime.utc_now(), :second)
-          ]
-        )
+    Repo.transaction(fn ->
+      with :ok <- lock_assistant(assistant_id),
+           {:ok, assistant} <-
+             repoint_live_version_locked(assistant_id, expected_live_id, new_live_id) do
+        assistant
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
 
-      if count == 1,
-        do: Repo.fetch_by(Assistant, %{id: assistant_id}),
-        else: {:error, :live_version_changed}
+  @doc """
+  The body of `repoint_live_version/3` for a caller that already holds `lock_assistant/1` inside
+  its own transaction, so a refusal does not roll that transaction back by itself.
+  """
+  @spec repoint_live_version_locked(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, Assistant.t()} | {:error, :live_version_changed | any()}
+  def repoint_live_version_locked(assistant_id, expected_live_id, new_live_id) do
+    with {:ok, _version} <- fetch_repoint_target(assistant_id, new_live_id) do
+      update_live_pointer(assistant_id, expected_live_id, new_live_id)
+    end
+  end
+
+  @spec update_live_pointer(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, Assistant.t()} | {:error, :live_version_changed}
+  defp update_live_pointer(assistant_id, expected_live_id, new_live_id) do
+    Assistant
+    |> where([a], a.id == ^assistant_id and a.active_config_version_id == ^expected_live_id)
+    |> select([a], a)
+    |> update([a],
+      set: [
+        active_config_version_id: ^new_live_id,
+        last_evaluation_run_id:
+          fragment(
+            "(SELECT e.id FROM ai_evaluations e WHERE e.assistant_config_version_id = ? AND e.status = 'completed' ORDER BY e.inserted_at DESC, e.id DESC LIMIT 1)",
+            ^new_live_id
+          ),
+        updated_at: ^DateTime.truncate(DateTime.utc_now(), :second)
+      ]
+    )
+    |> Repo.update_all([])
+    |> case do
+      {1, [assistant]} -> {:ok, assistant}
+      _ -> {:error, :live_version_changed}
     end
   end
 
@@ -655,6 +724,7 @@ defmodule Glific.Assistants do
     with {:ok, version} <-
            Repo.fetch_by(AssistantConfigVersion, %{id: version_id, assistant_id: assistant_id}) do
       case version do
+        %{deprecated_at: %DateTime{}} -> {:error, "A deprecated version cannot be set as live"}
         %{status: :ready, kaapi_version_number: number} when not is_nil(number) -> {:ok, version}
         _ -> {:error, "Target version is not ready in Kaapi"}
       end

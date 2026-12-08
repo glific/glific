@@ -461,7 +461,8 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
         end do
         assert {:ok, _} = copy(assistant, "gpt-6-luna")
         assert_received {:checkout_opts, opts}
-        assert opts[:timeout] > 15_000
+        assert {:ok, timeout} = Keyword.fetch(opts, :timeout)
+        assert is_integer(timeout) and timeout > 15_000
 
         busy =
           Fixtures.assistant_config_version_fixture(%{
@@ -472,7 +473,8 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
         assert :failed = Assistants.fail_copy_unless_registering(busy.id, "x")
         assert_received {:checkout_opts, opts}
-        assert opts[:timeout] > 15_000
+        assert {:ok, timeout} = Keyword.fetch(opts, :timeout)
+        assert is_integer(timeout) and timeout > 15_000
       end
     end
 
@@ -493,6 +495,137 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
       assert %{status: :failed} =
                Repo.get!(AssistantConfigVersion, Enum.max_by(versions(assistant), & &1.id).id)
+
+      assert live_version_id(assistant) == from_id
+    end
+  end
+
+  describe "registration under the lock" do
+    test "does not call Kaapi for a copy that left the in-progress state before the lock", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      with_mock Repo, [:passthrough],
+        checkout: fn fun, opts ->
+          # Run in another process: a mocked module cannot be re-entered before passthrough/1.
+          Task.await(
+            Task.async(fn ->
+              from(v in AssistantConfigVersion,
+                where: v.assistant_id == ^assistant.id and v.status == :in_progress
+              )
+              |> Repo.update_all([set: [status: :failed, failure_reason: "abandoned"]],
+                skip_organization_id: true
+              )
+            end)
+          )
+
+          passthrough([fun, opts])
+        end do
+        assert {:error, %{reason: "The copied version is no longer in progress"}} =
+                 copy(assistant, "gpt-6-luna")
+      end
+
+      refute_received {:kaapi_body, _body}
+      assert live_version_id(assistant) == from_id
+    end
+
+    test "reports a copy that went live as migrated when the lock release fails", %{
+      organization_id: organization_id
+    } do
+      mock_apis()
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      with_mock Repo, [:passthrough],
+        checkout: fn fun, opts ->
+          passthrough([fun, opts])
+          raise DBConnection.ConnectionError, "connection is closed"
+        end do
+        assert {:ok, %{from: from, to: to}} = copy(assistant, "gpt-6-luna")
+        assert from.id == from_id
+        assert to.status == :ready
+        assert live_version_id(assistant) == to.id
+      end
+    end
+  end
+
+  describe "repoint_live_version/3 evaluation summary and target checks" do
+    defp ready_version(assistant, attrs \\ %{}) do
+      Fixtures.assistant_config_version_fixture(
+        Map.merge(
+          %{
+            assistant_id: assistant.id,
+            organization_id: assistant.organization_id,
+            model: "gpt-6-luna",
+            kaapi_version_number: 5
+          },
+          attrs
+        )
+      )
+    end
+
+    defp completed_evaluation(version) do
+      Fixtures.ai_evaluation_fixture(%{
+        organization_id: version.organization_id,
+        assistant_config_version_id: version.id,
+        status: :completed
+      })
+    end
+
+    test "returns the updated row and picks up an evaluation that completed before the move", %{
+      organization_id: organization_id
+    } do
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      target = ready_version(assistant)
+      evaluation = completed_evaluation(target)
+
+      assert {:ok, %Assistant{} = updated} =
+               Assistants.repoint_live_version(
+                 assistant.id,
+                 assistant.active_config_version_id,
+                 target.id
+               )
+
+      assert updated.active_config_version_id == target.id
+      assert updated.last_evaluation_run_id == evaluation.id
+    end
+
+    test "an evaluation that completes after the move still updates the summary", %{
+      organization_id: organization_id
+    } do
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      target = ready_version(assistant)
+
+      assert {:ok, %Assistant{last_evaluation_run_id: nil}} =
+               Assistants.repoint_live_version(
+                 assistant.id,
+                 assistant.active_config_version_id,
+                 target.id
+               )
+
+      evaluation = completed_evaluation(target)
+      Assistants.set_last_evaluation_run(target.id, evaluation.id)
+
+      assert Repo.get!(Assistant, assistant.id).last_evaluation_run_id == evaluation.id
+    end
+
+    test "refuses a deprecated target and a moved pointer", %{organization_id: organization_id} do
+      assistant = Fixtures.model_assistant_fixture(%{organization_id: organization_id})
+      from_id = assistant.active_config_version_id
+
+      stamped =
+        ready_version(assistant, %{deprecated_at: DateTime.utc_now(), deprecation_reason: "r"})
+
+      target = ready_version(assistant)
+
+      assert {:error, "A deprecated version cannot be set as live"} =
+               Assistants.repoint_live_version(assistant.id, from_id, stamped.id)
+
+      assert {:error, :live_version_changed} =
+               Assistants.repoint_live_version(assistant.id, target.id, target.id)
 
       assert live_version_id(assistant) == from_id
     end
