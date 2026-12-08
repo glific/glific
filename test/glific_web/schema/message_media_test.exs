@@ -40,7 +40,7 @@ defmodule GlificWeb.Schema.MessageMediaTest do
     assert {:ok, query_data} = result
 
     messages_media = get_in(query_data, [:data, "messagesMedia"])
-    assert [_ | _] = messages_media
+    assert length(messages_media) > 0
 
     # the list has no default order, so assert membership rather than position
     captions = Enum.map(messages_media, &get_in(&1, ["caption"]))

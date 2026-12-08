@@ -14,7 +14,7 @@ defmodule Glific.MixProject do
     [
       app: :glific,
       version: "8.23.0",
-      elixir: "~> 1.19.7",
+      elixir: "~> 1.18.3",
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
         plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
@@ -40,6 +40,13 @@ defmodule Glific.MixProject do
         main: "readme",
         extras: ["README.md", "CHANGELOG.md"]
       ],
+      preferred_cli_env: [
+        coveralls: :test,
+        "coveralls.html": :test,
+        "coveralls.json": :test,
+        test_full: :test,
+        "test.watch": :test
+      ],
       # Lets add meta information on project
       name: "Glific",
       description: "An open source two way communication platform for the social sector",
@@ -52,18 +59,6 @@ defmodule Glific.MixProject do
           "GitHub" => @github_url
         },
         exclude_patterns: ["priv/plts", "build_scripts/*", "assets/*"]
-      ]
-    ]
-  end
-
-  def cli do
-    [
-      preferred_envs: [
-        coveralls: :test,
-        "coveralls.html": :test,
-        "coveralls.json": :test,
-        test_full: :test,
-        "test.watch": :test
       ]
     ]
   end
@@ -99,8 +94,6 @@ defmodule Glific.MixProject do
       {:telemetry, "~> 1.0"},
       {:telemetry_metrics, "~> 0.6"},
       {:telemetry_poller, "~> 1.0"},
-      # Oban Pro 1.6 generates invalid SQL on Ecto 3.13+; lift this pin with the Oban Pro 1.8 upgrade.
-      {:ecto, "~> 3.12.5"},
       {:ecto_sql, "~> 3.9"},
       {:ecto_psql_extras, "~> 0.8"},
       {:esbuild, "~> 0.6", runtime: Mix.env() == :dev},

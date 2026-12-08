@@ -633,8 +633,8 @@ defmodule Glific.Templates do
       |> Enum.filter(fn db_template -> db_template.status == "APPROVED" end)
 
     with true <- template["status"] == "APPROVED",
-         true <- db_template_translations != [],
-         true <- approved_db_templates != [] do
+         true <- length(db_template_translations) >= 1,
+         true <- length(approved_db_templates) >= 1 do
       approved_db_templates
       |> Enum.each(fn approved_db_template ->
         update_hsm_translation(template, approved_db_template, organization, languages)
