@@ -3,6 +3,6 @@
 # so the credentials are read here instead of in elixir_buildpack.config.
 set -euo pipefail
 
-mix hex.repo add oban https://getoban.pro/repo \
+mix hex.repo add oban https://oban.pro/repo \
   --fetch-public-key "${OBAN_KEY_FINGERPRINT}" \
   --auth-key "${OBAN_KEY}"

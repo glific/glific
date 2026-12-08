@@ -187,7 +187,7 @@ defmodule Glific.TrialWorkerTest do
         |> where([u], u.organization_id == ^trial_org_id)
         |> Repo.all()
 
-      assert length(remaining_users) > 0
+      assert [_ | _] = remaining_users
 
       simulator_contacts =
         Contact
