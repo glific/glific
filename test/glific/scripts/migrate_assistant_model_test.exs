@@ -985,6 +985,60 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert {:error, "unknown organization ids: 0"} = M.fail_abandoned_copies([0], 30)
     end
 
+    test "omits a copy that left the in-progress state before it was locked",
+         %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
+
+      stale =
+        draft(migrate, %{
+          status: :in_progress,
+          kaapi_version_number: nil,
+          description: "Model migration: gpt-4o -> gpt-6-luna"
+        })
+
+      Repo.update_all(from(v in AssistantConfigVersion, where: v.id == ^stale.id),
+        set: [inserted_at: ~U[2020-01-01 00:00:00Z]]
+      )
+
+      with_mock Assistants, [:passthrough],
+        fail_copy_unless_registering: fn _, _ -> :not_in_progress end do
+        assert {:ok, []} = M.fail_abandoned_copies([organization_id], 30, dry_run: false)
+      end
+    end
+
+    test "leaves a copy whose registration still holds its lock",
+         %{organization_id: organization_id} do
+      migrate = assistant(organization_id)
+
+      busy =
+        draft(migrate, %{
+          status: :in_progress,
+          kaapi_version_number: nil,
+          description: "Model migration: gpt-4o -> gpt-6-luna"
+        })
+
+      Repo.update_all(from(v in AssistantConfigVersion, where: v.id == ^busy.id),
+        set: [inserted_at: ~U[2020-01-01 00:00:00Z]]
+      )
+
+      config = Keyword.drop(Repo.config(), [:pool, :pool_size, :name])
+      {:ok, other_session} = Postgrex.start_link(config)
+      {class, id} = Assistants.copy_registration_lock_key(busy.id)
+      Postgrex.query!(other_session, "SELECT pg_advisory_lock($1, $2)", [class, id])
+
+      assert {:ok, [%{marked_failed: false, skipped: :active_registration}]} =
+               M.fail_abandoned_copies([organization_id], 30, dry_run: false)
+
+      assert %{status: :in_progress} = version(busy.id)
+
+      Postgrex.query!(other_session, "SELECT pg_advisory_unlock($1, $2)", [class, id])
+
+      assert {:ok, [%{marked_failed: true}]} =
+               M.fail_abandoned_copies([organization_id], 30, dry_run: false)
+
+      assert %{status: :failed} = version(busy.id)
+    end
+
     test "a copy it failed stays failed when its paused registration resumes",
          %{organization_id: organization_id} do
       migrate = assistant(organization_id)
@@ -1008,7 +1062,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
       assert reload(migrate).active_config_version_id == from_id
 
-      assert [%{status: :failed, kaapi_version_number: nil}] =
+      assert [%{status: :failed, kaapi_version_number: 5}] =
                Enum.filter(versions_of(migrate), &(&1.id != from_id))
     end
   end

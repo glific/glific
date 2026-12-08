@@ -227,6 +227,8 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   @doc """
   Finds copies this script left `:in_progress` with no Kaapi version for longer than the given
   minutes, in the given organizations, and marks them failed unless `dry_run: true` (default).
+  A copy whose registration still holds its advisory lock is reported as `active_registration`
+  and left alone.
   """
   @spec fail_abandoned_copies([non_neg_integer()], pos_integer(), keyword()) ::
           {:ok, [map()]} | {:error, String.t()}
@@ -261,25 +263,29 @@ defmodule Glific.Scripts.MigrateAssistantModel do
           version_id: v.id
         })
 
-      found =
-        if dry_run do
-          Repo.all(listed)
-        else
-          {_count, rows} =
-            Repo.update_all(listed,
-              set: [
-                status: :failed,
-                failure_reason: "Abandoned by an interrupted model migration"
-              ]
-            )
+      found = Repo.all(listed)
 
-          rows
-        end
-
-      found
-      |> Enum.sort_by(& &1.version_id)
-      |> Enum.map(&Map.put(&1, :marked_failed, not dry_run))
+      if dry_run,
+        do: Enum.map(found, &Map.put(&1, :marked_failed, false)),
+        else: Enum.flat_map(found, &fail_abandoned_copy/1)
     end)
+  end
+
+  @spec fail_abandoned_copy(map()) :: [map()]
+  defp fail_abandoned_copy(copy) do
+    case Assistants.fail_copy_unless_registering(
+           copy.version_id,
+           "Abandoned by an interrupted model migration"
+         ) do
+      :failed ->
+        [Map.put(copy, :marked_failed, true)]
+
+      :active_registration ->
+        [copy |> Map.put(:marked_failed, false) |> Map.put(:skipped, :active_registration)]
+
+      :not_in_progress ->
+        []
+    end
   end
 
   @spec validate_run(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}

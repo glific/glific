@@ -208,7 +208,7 @@ defmodule Glific.Assistants.CopyLiveVersionTest do
 
       assert live_version_id(assistant) == from_id
 
-      assert [%{status: :failed, kaapi_version_number: nil}] =
+      assert [%{status: :failed, kaapi_version_number: 5}] =
                Enum.filter(versions(assistant), &(&1.id != from_id))
     end
 

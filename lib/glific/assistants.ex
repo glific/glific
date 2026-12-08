@@ -443,6 +443,17 @@ defmodule Glific.Assistants do
           [String.t()]
         ) :: {:ok, map()} | {:error, map()}
   defp register_and_activate_copy(assistant, config_version, kaapi_config, dropped_settings) do
+    # Warms the organization cache so the Kaapi call needs no second connection under the lock.
+    _ = Kaapi.fetch_kaapi_creds(kaapi_config.organization_id)
+
+    with_copy_registration_lock(config_version.id, fn ->
+      register_copy(assistant, config_version, kaapi_config, dropped_settings)
+    end)
+  end
+
+  @spec register_copy(Assistant.t(), AssistantConfigVersion.t(), map(), [String.t()]) ::
+          {:ok, map()} | {:error, map()}
+  defp register_copy(assistant, config_version, kaapi_config, dropped_settings) do
     live = assistant.active_config_version
 
     with {:ok, _kaapi_config_id} <-
@@ -466,6 +477,65 @@ defmodule Glific.Assistants do
       Glific.log_exception(exception)
       fail_unfinished_copy(config_version.id, exception)
       {:error, %{reason: Exception.message(exception), failed_version_id: config_version.id}}
+  end
+
+  @registration_lock_class 41_001
+
+  @doc """
+  Advisory lock key `{class, version_id}` held for the whole registration of a copied version.
+  """
+  @spec copy_registration_lock_key(non_neg_integer()) :: {integer(), non_neg_integer()}
+  def copy_registration_lock_key(version_id), do: {@registration_lock_class, version_id}
+
+  # A session lock on one checked-out connection: Postgres drops it if the process dies, because
+  # DBConnection disconnects a connection whose owner exits.
+  @spec with_copy_registration_lock(non_neg_integer(), (-> result)) :: result when result: var
+  defp with_copy_registration_lock(version_id, fun) do
+    {class, id} = copy_registration_lock_key(version_id)
+
+    Repo.checkout(fn ->
+      Repo.query!("SELECT pg_advisory_lock($1, $2)", [class, id])
+
+      try do
+        fun.()
+      after
+        Repo.query!("SELECT pg_advisory_unlock($1, $2)", [class, id])
+      end
+    end)
+  end
+
+  @doc """
+  Marks a copy `:failed` unless its registration is still running (`:active_registration`) or it
+  is no longer in progress (`:not_in_progress`).
+  """
+  @spec fail_copy_unless_registering(non_neg_integer(), String.t()) ::
+          :failed | :active_registration | :not_in_progress
+  def fail_copy_unless_registering(version_id, reason) do
+    {class, id} = copy_registration_lock_key(version_id)
+
+    Repo.checkout(fn ->
+      %{rows: [[locked?]]} = Repo.query!("SELECT pg_try_advisory_lock($1, $2)", [class, id])
+
+      if locked? do
+        try do
+          fail_in_progress_copy(version_id, reason)
+        after
+          Repo.query!("SELECT pg_advisory_unlock($1, $2)", [class, id])
+        end
+      else
+        :active_registration
+      end
+    end)
+  end
+
+  @spec fail_in_progress_copy(non_neg_integer(), String.t()) :: :failed | :not_in_progress
+  defp fail_in_progress_copy(version_id, reason) do
+    {count, _} =
+      AssistantConfigVersion
+      |> where([v], v.id == ^version_id and v.status == :in_progress)
+      |> Repo.update_all(set: [status: :failed, failure_reason: reason])
+
+    if count == 1, do: :failed, else: :not_in_progress
   end
 
   @spec fetch_ready_copy(non_neg_integer()) ::
@@ -1119,6 +1189,10 @@ defmodule Glific.Assistants do
               "Config version #{config_version.id} was not in progress when Kaapi confirmed"
 
             Logger.error(message)
+
+            AssistantConfigVersion
+            |> where([v], v.id == ^config_version.id)
+            |> Repo.update_all(set: [kaapi_version_number: kaapi_version_number])
 
             {:error, "The copy was failed by abandoned-copy recovery before it became ready"}
         end
