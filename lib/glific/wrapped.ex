@@ -11,10 +11,11 @@ defmodule Glific.Wrapped do
   year. Messages are purged from Postgres after two months, so the rankings that need raw
   messages come from the org's BigQuery export and stay `nil` for orgs without BigQuery.
 
-  BigQuery queries are billed to the org and can be slow, so the rankings are queried once per
-  org and year, after the window closes, by `Glific.Wrapped.RankingsWorker`, and kept in
-  `organization_data`. Requests never wait on BigQuery: they report `:bigquery_pending` until
-  the stored rankings exist. The full result is also cached, briefly when partial or empty.
+  BigQuery queries are billed to the org, so the rankings are queried once per org and year,
+  once the year is final, and kept in `organization_data`. The first request runs the queries in
+  parallel; an advisory lock lets only one request query at a time, and the others report
+  `:bigquery_pending`. A failed run is recorded and not retried for an hour. The full result is
+  also cached, briefly when partial or empty.
   """
 
   import Ecto.Query
@@ -28,8 +29,7 @@ defmodule Glific.Wrapped do
     RepoReplica,
     SafeLog,
     Stats.Stat,
-    Templates.SessionTemplate,
-    Wrapped.RankingsWorker
+    Templates.SessionTemplate
   }
 
   alias GoogleApi.BigQuery.V2.Api.Jobs
@@ -38,6 +38,7 @@ defmodule Glific.Wrapped do
   @partial_ttl :timer.hours(1)
   @pending_ttl :timer.minutes(1)
   @retry_after_seconds 60 * 60
+  @query_timeout_ms 20_000
   @top_limit 5
 
   @empty_rankings %{
@@ -215,7 +216,7 @@ defmodule Glific.Wrapped do
       rankings = stored_rankings(organization_id, year) -> {:bigquery, rankings}
       not bigquery_active?(organization_id) -> {:stats, @empty_rankings}
       recently_failed?(organization_id, year) -> {:bigquery_error, @empty_rankings}
-      true -> request_rankings(organization_id, year)
+      true -> query_rankings(organization_id, year)
     end
   end
 
@@ -223,18 +224,23 @@ defmodule Glific.Wrapped do
   defp bigquery_active?(organization_id),
     do: Partners.organization(organization_id).services["bigquery"] != nil
 
-  @spec request_rankings(non_neg_integer, non_neg_integer) :: {atom(), map()}
-  defp request_rankings(organization_id, year) do
-    %{organization_id: organization_id, year: year}
-    |> RankingsWorker.new()
-    |> Oban.insert()
+  # The lock is held for the transaction, so a request that dies mid-query releases it.
+  @spec query_rankings(non_neg_integer, non_neg_integer) :: {atom(), map()}
+  defp query_rankings(organization_id, year) do
+    fn ->
+      case Repo.query!("SELECT pg_try_advisory_xact_lock($1, $2)", [organization_id, year]) do
+        %{rows: [[true]]} -> store_bigquery_rankings(organization_id, year)
+        _locked -> :locked
+      end
+    end
+    |> Repo.transaction(timeout: @query_timeout_ms * 2)
     |> case do
-      {:ok, _job} -> {:bigquery_pending, @empty_rankings}
-      {:error, _reason} -> {:bigquery_error, @empty_rankings}
+      {:ok, {:ok, rankings}} -> {:bigquery, rankings}
+      {:ok, :locked} -> {:bigquery_pending, @empty_rankings}
+      _failed -> {:bigquery_error, @empty_rankings}
     end
   end
 
-  # Failures are kept here rather than read from Oban, which prunes finished jobs within minutes.
   @spec recently_failed?(non_neg_integer, non_neg_integer) :: boolean
   defp recently_failed?(organization_id, year) do
     retry_from = DateTime.add(DateTime.utc_now(), -@retry_after_seconds)
@@ -289,11 +295,11 @@ defmodule Glific.Wrapped do
     end
   end
 
-  @doc """
-  Queries the year's rankings from BigQuery and stores them, unless they are already stored.
-  """
-  @spec store_bigquery_rankings(non_neg_integer, non_neg_integer) :: :ok | {:error, any()}
-  def store_bigquery_rankings(organization_id, year) do
+  # Checks the stored rankings again: another request may have stored them before this one
+  # took the lock.
+  @spec store_bigquery_rankings(non_neg_integer, non_neg_integer) ::
+          {:ok, map()} | {:error, any()}
+  defp store_bigquery_rankings(organization_id, year) do
     with nil <- stored_rankings(organization_id, year),
          {:ok, %{conn: _, project_id: _, dataset_id: _} = credentials} <-
            BigQuery.fetch_bigquery_credentials(organization_id),
@@ -306,9 +312,10 @@ defmodule Glific.Wrapped do
              json: %{"status" => "done", "rankings" => rankings}
            }) do
       clear_failure(organization_id, year)
+      {:ok, rankings}
     else
-      %{} ->
-        :ok
+      %{} = rankings ->
+        {:ok, rankings}
 
       {:ok, not_active} ->
         record_failure(organization_id, year)
@@ -346,12 +353,33 @@ defmodule Glific.Wrapped do
     in_year =
       "inserted_at >= DATETIME '#{year}-01-01' AND inserted_at < DATETIME '#{year}-12-01'"
 
-    with {:ok, [reach]} <- query(credentials, reach_sql(table, in_year)),
-         {:ok, flows} <- query(credentials, top_flows_sql(table, in_year)),
-         {:ok, templates} <- query(credentials, top_templates_sql(table, in_year)),
-         {:ok, contacts} <- query(credentials, top_contact_sql(table, in_year)),
-         {:ok, staff} <- query(credentials, top_staff_sql(table, in_year)),
-         {:ok, hours} <- query(credentials, busiest_hour_sql(table, in_year)) do
+    sqls = [
+      reach_sql(table, in_year),
+      top_flows_sql(table, in_year),
+      top_templates_sql(table, in_year),
+      top_contact_sql(table, in_year),
+      top_staff_sql(table, in_year),
+      busiest_hour_sql(table, in_year)
+    ]
+
+    [reach_result, flow_result, template_result, contact_result, staff_result, hour_result] =
+      sqls
+      |> Glific.Task.Supervisor.async_stream_nolink(&query(credentials, &1),
+        max_concurrency: length(sqls),
+        timeout: @query_timeout_ms + 5_000,
+        on_timeout: :kill_task
+      )
+      |> Enum.map(fn
+        {:ok, result} -> result
+        {:exit, reason} -> {:error, reason}
+      end)
+
+    with {:ok, [reach]} <- reach_result,
+         {:ok, flows} <- flow_result,
+         {:ok, templates} <- template_result,
+         {:ok, contacts} <- contact_result,
+         {:ok, staff} <- staff_result,
+         {:ok, hours} <- hour_result do
       {:ok,
        %{
          contacts_reached: to_int(reach["reached"]),
@@ -437,7 +465,7 @@ defmodule Glific.Wrapped do
   @spec query(map(), String.t()) :: {:ok, [map()]} | {:error, any()}
   defp query(%{conn: conn, project_id: project_id}, sql) do
     case Jobs.bigquery_jobs_query(conn, project_id,
-           body: %{query: sql, useLegacySql: false, timeoutMs: 60_000}
+           body: %{query: sql, useLegacySql: false, timeoutMs: @query_timeout_ms}
          ) do
       {:ok, %{jobComplete: true} = response} -> {:ok, decode_rows(response)}
       {:ok, _incomplete} -> {:error, :timeout}

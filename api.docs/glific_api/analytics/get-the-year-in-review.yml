@@ -67,7 +67,8 @@ docs: |
   (`contactsReached`, `contactsResponded`, `topFlows`, `topTemplates`, `topContact`,
   `topStaff`) need the organization's BigQuery export and are `null` without it, and also
   before the year is final. BigQuery is billed to the organization, so the rankings are
-  queried once per year, in a background job, and stored; later calls reuse them.
+  queried once per year and stored; later calls reuse them. The first call after the year is
+  final runs the queries, in parallel, so it can take a few seconds.
 
   **Role:** staff
 
@@ -79,7 +80,7 @@ docs: |
 
   `source` is `bigquery` when the rankings came from BigQuery, `stats` when they aren't
   available (no BigQuery export, no messages, or the year isn't final yet),
-  `bigquery_pending` while the background job is querying BigQuery, and `bigquery_error` for an
+  `bigquery_pending` while another call is querying BigQuery, and `bigquery_error` for an
   hour after a failed run, after which the next call tries again. `complete` is `false` for
   the last two, and for a year that isn't final yet. `busiestHour` is 0–23 in the organization's timezone.
   `messagesPercentile` is the share of organizations that sent fewer messages that year.
