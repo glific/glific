@@ -13,7 +13,7 @@ defmodule GlificWeb.Schema.WebhookLogTest do
     result = auth_query_gql_by(:list, user, variables: %{})
     assert {:ok, query_data} = result
     webhook_logs = get_in(query_data, [:data, "webhookLogs"])
-    assert [_ | _] = webhook_logs
+    assert length(webhook_logs) > 0
     [webhook_log | _] = webhook_logs
     assert webhook_log["url"] == wl.url
   end
@@ -28,7 +28,7 @@ defmodule GlificWeb.Schema.WebhookLogTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "DESC"}})
     assert {:ok, query_data} = result
     webhook_logs = get_in(query_data, [:data, "webhookLogs"])
-    assert [_ | _] = webhook_logs
+    assert length(webhook_logs) > 0
     [webhook_log | _] = webhook_logs
     assert webhook_log["url"] == wl_2.url
   end
@@ -42,7 +42,7 @@ defmodule GlificWeb.Schema.WebhookLogTest do
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"url" => wl_1.url}})
     assert {:ok, query_data} = result
     webhook_logs = get_in(query_data, [:data, "webhookLogs"])
-    assert [_ | _] = webhook_logs
+    assert length(webhook_logs) > 0
     [webhook_log | _] = webhook_logs
     assert get_in(webhook_log, ["url"]) == wl_1.url
 
@@ -53,7 +53,7 @@ defmodule GlificWeb.Schema.WebhookLogTest do
 
     assert {:ok, query_data} = result
     webhook_logs = get_in(query_data, [:data, "webhookLogs"])
-    assert [_ | _] = webhook_logs
+    assert length(webhook_logs) > 0
     [webhook_log | _] = webhook_logs
     assert get_in(webhook_log, ["statusCode"]) == wl_1.status_code
   end

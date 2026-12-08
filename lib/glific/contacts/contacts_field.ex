@@ -6,8 +6,8 @@ defmodule Glific.Contacts.ContactsField do
   import Ecto.Changeset
 
   alias __MODULE__
-  alias Glific.Enums.{ContactFieldScope, ContactFieldValueType}
   alias Glific.Partners.Organization
+  alias Glific.Enums.{ContactFieldScope, ContactFieldValueType}
 
   @required_fields [
     :name,
