@@ -21,6 +21,7 @@ defmodule GlificWeb.Providers.Maytapi.Router do
       post("/sticker", MessageController, :sticker)
       post("/poll", MessageController, :poll)
       post("/reaction", MessageEventController, :reaction)
+      post("/pollVoteUpdate", MessageEventController, :poll_vote)
     end
 
     scope "/message-event" do

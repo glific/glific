@@ -48,8 +48,8 @@ sudo apt install inotify-tools
 
 We tested and developed against the following versions (please check `.tool-versions` in the repository for the latest version we are using):
 
-- erlang : 27.3.3
-- elixir : 1.18.3-otp-27
+- erlang : 28.5.0.9
+- elixir : 1.19.7-otp-28
 
 After installing the `asdf` core, install the Erlang and Elixir plugins:
 
@@ -158,7 +158,7 @@ Gupshup is a messaging platform that enables bots and businesses to communicate 
 
 ### Oban
 
- [Oban](https://getoban.pro) is a job processing library for Elixir. It supports features like background jobs and scheduled tasks (cron-style).
+ [Oban](https://oban.pro) is a job processing library for Elixir. It supports features like background jobs and scheduled tasks (cron-style).
  Oban is **required** before running mix for Glific to operate.
 
  **For contributors on social impact projects (including NGOs):**
@@ -166,7 +166,7 @@ Gupshup is a messaging platform that enables bots and businesses to communicate 
   Please get in touch with the team on Discord and request a limited-time Oban Pro key.
   Once provided, run the following command to add the Oban repository with your credentials:
    ```bash
-  mix hex.repo add oban https://getoban.pro/repo --fetch-public-key SHA256:4/abc/edf/gef+aIWPc --auth-key abcdefghi
+  mix hex.repo add oban https://oban.pro/repo --fetch-public-key SHA256:4/abc/edf/gef+aIWPc --auth-key abcdefghi
    ```
 
  **For others, if you want to use the free Oban solution**
@@ -186,7 +186,7 @@ Gupshup is a messaging platform that enables bots and businesses to communicate 
    Run the following command inside your glific_backend directory:
 
   ```bash
-     mix hex.repo add oban https://getoban.pro/repo --fetch-public-key SHA256:4/abc/edf/gef+aIWPc --auth-key abcdefghi
+     mix hex.repo add oban https://oban.pro/repo --fetch-public-key SHA256:4/abc/edf/gef+aIWPc --auth-key abcdefghi
   ```
 
    where public key "SHA256:4/abc/edf/gef+aIWPc" is replaced by your public key and auth key "abcdefghi" is replaced by your auth key.
@@ -199,14 +199,14 @@ Gupshup is a messaging platform that enables bots and businesses to communicate 
 
      Name        URL                             Public key                                          Auth key
      hexpm       https://repo.hex.pm             SHA256:abc/edf/gef+aIWPc
-     oban        https://getoban.pro/repo        SHA256:4/abc/edf/gef+aIWPc   abdedcqweasdj__KEY_AUTH__asdafasdf
+     oban        https://oban.pro/repo        SHA256:4/abc/edf/gef+aIWPc   abdedcqweasdj__KEY_AUTH__asdafasdf
 
    If you see two Auth key entries - caused by Oban moving from a public to a private repository - it will fail.
    This is what an example of failing looks like:
 
      Name        URL                             Public key                                          Auth key
      hexpm:oban  https://repo.hex.pm/repos/oban  SHA256:abc/edf/gef+aIWPc     abdedcqweasdj__KEY_AUTH__asdafasdf
-     oban        https://getoban.pro/repo        SHA256:4/abc/edf/gef+aIWPc   abdedcqweasdj__KEY_AUTH__asdafasdf
+     oban        https://oban.pro/repo        SHA256:4/abc/edf/gef+aIWPc   abdedcqweasdj__KEY_AUTH__asdafasdf
 
    This is wrong. When you run mix deps.get as is, it will try to fetch from the public repository instead of the private one and fail.
    Simply follow the instructions below to remove the public key:
@@ -222,7 +222,7 @@ Gupshup is a messaging platform that enables bots and businesses to communicate 
    ```
 
      Name        URL                             Public key                                          Auth key
-     oban        https://getoban.pro/repo        SHA256:4/abc/edf/gef+aIWPc   abdedcqweasdj__KEY_AUTH__asdafasdf
+     oban        https://oban.pro/repo        SHA256:4/abc/edf/gef+aIWPc   abdedcqweasdj__KEY_AUTH__asdafasdf
 
 ### 5. Backend - Config
 
