@@ -1,7 +1,9 @@
 defmodule GlificWeb.UserSocket do
   @moduledoc false
 
-  use Absinthe.GraphqlWS.Socket, schema: GlificWeb.Schema
+  use Absinthe.GraphqlWS.Socket,
+    schema: GlificWeb.Schema,
+    pipeline: {GlificWeb.Schema.Phase.OperationName, :socket_pipeline}
 
   require Logger
 
