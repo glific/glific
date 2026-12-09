@@ -204,7 +204,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       source_draft = draft(migrate)
       older_major = draft(migrate, %{minor_version: 0})
       deprecated_draft = draft(migrate, %{model: "gpt-4.1"})
-      other_draft = draft(migrate, %{model: "gpt-5.4"})
+      other_draft = draft(migrate, %{model: "gpt-5.6-luna"})
       from_id = migrate.active_config_version_id
       Repo.update_all(Assistant, set: [last_evaluation_run_id: nil])
 
@@ -263,12 +263,12 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     test "adds the PII guardrail on another model without stamping drafts", %{
       organization_id: organization_id
     } do
-      add_pii = assistant(organization_id, %{model: "gpt-5.4"})
-      draft = draft(add_pii, %{model: "gpt-5.4"})
+      add_pii = assistant(organization_id, %{model: "gpt-5.6-luna"})
+      draft = draft(add_pii, %{model: "gpt-5.6-luna"})
 
-      assert {:ok, [%{action: :add_pii, to_model: "gpt-5.4"}]} = run!(organization_id)
+      assert {:ok, [%{action: :add_pii, to_model: "gpt-5.6-luna"}]} = run!(organization_id)
 
-      assert %{model: "gpt-5.4", input_guardrails: [%{"type" => "pii_remover"}]} =
+      assert %{model: "gpt-5.6-luna", input_guardrails: [%{"type" => "pii_remover"}]} =
                version(reload(add_pii).active_config_version_id)
 
       from = version(add_pii.active_config_version_id)
@@ -492,20 +492,20 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     } do
       gpt_4o = assistant(organization_id)
       gpt_5 = assistant(organization_id, %{model: "gpt-5"})
-      gpt_5_4 = assistant(organization_id, %{model: "gpt-5.4"})
+      gpt_5_6 = assistant(organization_id, %{model: "gpt-5.6-luna"})
 
       assert {:ok, report} = run!(organization_id)
 
       assert Enum.map(report, &{&1.assistant_id, &1.action, &1.to_model}) == [
                {gpt_4o.id, :migrate, "gpt-6-luna"},
                {gpt_5.id, :migrate, "gpt-6.1-sol"},
-               {gpt_5_4.id, :add_pii, "gpt-5.4"}
+               {gpt_5_6.id, :add_pii, "gpt-5.6-luna"}
              ]
 
       for {assistant, model} <- [
             {gpt_4o, "gpt-6-luna"},
             {gpt_5, "gpt-6.1-sol"},
-            {gpt_5_4, "gpt-5.4"}
+            {gpt_5_6, "gpt-5.6-luna"}
           ] do
         assert [_original, _copy] = versions_of(assistant)
 
@@ -536,10 +536,10 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
     end
 
     test "models overrides the default mapping", %{organization_id: organization_id} do
-      migrate = assistant(organization_id, %{model: "gpt-5.4"})
+      migrate = assistant(organization_id, %{model: "gpt-5.6-luna"})
 
       assert {:ok, [%{action: :migrate, to_model: "gpt-6-luna"}]} =
-               run!(organization_id, models: %{"gpt-5.4" => "gpt-6-luna"})
+               run!(organization_id, models: %{"gpt-5.6-luna" => "gpt-6-luna"})
 
       assert %{model: "gpt-6-luna"} = version(reload(migrate).active_config_version_id)
     end
@@ -876,14 +876,14 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
     test "models overrides the default mapping", %{organization_id: organization_id} do
       assistant(organization_id, %{
-        model: "gpt-5.4",
+        model: "gpt-5.6-luna",
         input_guardrails: [%{"type" => "pii_remover"}]
       })
 
       assert M.verify(org_ids: [organization_id]) == []
 
       assert [%{problems: [:live_on_deprecated_model]}] =
-               M.verify(org_ids: [organization_id], models: %{"gpt-5.4" => "gpt-6-luna"})
+               M.verify(org_ids: [organization_id], models: %{"gpt-5.6-luna" => "gpt-6-luna"})
     end
   end
 end

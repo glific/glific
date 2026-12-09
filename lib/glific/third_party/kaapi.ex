@@ -940,7 +940,16 @@ defmodule Glific.ThirdParty.Kaapi do
     "gpt-5-mini" => "gpt-6-luna",
     "gpt-5-nano" => "gpt-6-luna",
     "gpt-5.1" => "gpt-6.1-sol",
-    "gpt-5.4-nano" => "gpt-6-luna"
+    "gpt-5.2" => "gpt-6.1-sol",
+    "gpt-5.2-pro" => "gpt-6.1-sol",
+    "gpt-5.3-chat-latest" => "gpt-6-luna",
+    "gpt-5.4" => "gpt-6.1-sol",
+    "gpt-5.4-mini" => "gpt-6-luna",
+    "gpt-5.4-nano" => "gpt-6-luna",
+    "gpt-5.4-pro" => "gpt-6.1-sol",
+    "o3" => "gpt-6.1-sol",
+    "o3-mini" => "gpt-6-luna",
+    "o4-mini" => "gpt-6-luna"
   }
   @deprecated_models Map.keys(@model_replacements)
 

@@ -366,10 +366,12 @@ defmodule Glific.ThirdParty.KaapiTest do
     test "orders recommended first, then all alphabetically, then deprecated" do
       mock_models([
         "gpt-4o-mini",
+        "gpt-6.1-sol",
         "o3",
         "gpt-4o",
+        "gpt-5.6-terra",
         "gpt-5.4",
-        "gpt-5.2-pro",
+        "gpt-5.6-sol",
         "gpt-5-mini",
         "gpt-6-luna"
       ])
@@ -378,12 +380,14 @@ defmodule Glific.ThirdParty.KaapiTest do
 
       assert Enum.map(models, &{&1.model_name, &1.category, &1.badge}) == [
                {"gpt-6-luna", "recommended", "Best value"},
-               {"gpt-5.2-pro", "all", nil},
-               {"gpt-5.4", "all", nil},
-               {"o3", "all", nil},
+               {"gpt-5.6-sol", "all", nil},
+               {"gpt-5.6-terra", "all", nil},
+               {"gpt-6.1-sol", "all", nil},
                {"gpt-4o", "deprecated", "Deprecated"},
                {"gpt-4o-mini", "deprecated", "Deprecated"},
-               {"gpt-5-mini", "deprecated", "Deprecated"}
+               {"gpt-5-mini", "deprecated", "Deprecated"},
+               {"gpt-5.4", "deprecated", "Deprecated"},
+               {"o3", "deprecated", "Deprecated"}
              ]
     end
 
