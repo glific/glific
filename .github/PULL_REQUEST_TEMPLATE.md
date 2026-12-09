@@ -3,6 +3,16 @@
 Closes #_PLEASE_TYPE_ISSUE_NUMBER_  
 Explain the **motivation** for making this change. What existing problem does the pull request solve?
 
+## Risk
+
+<!--
+  Add exactly one risk label to this PR — the PR Title Check fails without it:
+  - `risk: low`    — small, isolated change (docs, tests, internal refactor with full coverage)
+  - `risk: medium` — touches shared contexts, GraphQL schema or user-facing behaviour
+  - `risk: high`   — migrations, auth/org scoping, billing, provider/messaging paths, Oban jobs at scale or wide refactors
+  Say why you picked it in one line.
+-->
+
 ## Checklist
 
 Before submitting a pull request, please ensure that you mark these task.

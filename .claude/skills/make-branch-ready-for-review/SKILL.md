@@ -148,6 +148,13 @@ git push -u origin HEAD
 
 Record the PR number (open one with `gh pr create` only if the user asked or no PR exists and they want one).
 
+5. The **PR Title Check** needs a conventional-commit title and **exactly one** risk label. Pick it from
+   the diff (anything in Phase 2.2 is `risk: high`), confirm with the user, then:
+
+```bash
+gh pr edit <PR#> --add-label "risk: medium"
+```
+
 ---
 
 ## Phase 4 — Post-push CI loop (1 minute cadence)

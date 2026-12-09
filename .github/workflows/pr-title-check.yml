@@ -1,0 +1,39 @@
+name: PR Title Check
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    name: Validate PR title format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^((feat|fix|build|chore|ci|docs|style|refactor|perf|test|revert)(\([a-z0-9._/-]+\))?!?: .+|Revert ".+")$'
+          if ! printf '%s' "$PR_TITLE" | grep -qE "$pattern"; then
+            echo "::error::PR title must start with '<type>: ' or '<type>(<scope>): ' where type is one of: feat, fix, build, chore, ci, docs, style, refactor, perf, test, revert (optional ! for breaking changes, e.g. feat!)"
+            echo "Current title: $PR_TITLE"
+            echo "Examples: feat: add AI evaluation list page | feat(gupshup): page through templates"
+            exit 1
+          fi
+          echo "PR title is valid: $PR_TITLE"
+
+      - name: Check risk label
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          risk_labels=$(printf '%s' "$PR_LABELS" | jq -r '.[] | select(. == "risk: low" or . == "risk: medium" or . == "risk: high")')
+          count=$(printf '%s' "$risk_labels" | grep -c . || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::PR must have exactly one risk label: 'risk: low', 'risk: medium' or 'risk: high'. Found $count."
+            [ -n "$risk_labels" ] && echo "Risk labels on PR: $(echo "$risk_labels" | paste -sd, -)"
+            exit 1
+          fi
+          echo "Risk label is valid: $risk_labels"
