@@ -5,8 +5,8 @@ defmodule Glific.AI.SkillsTest do
   alias FunWithFlags.Store.Cache
 
   alias Glific.AI.{Router, Skills, Tools}
-  alias Glific.AI.Skills.{DraftHSM, Knowledge}
   alias Glific.Fixtures
+  alias Glific.AI.Skills.{DraftHSM, Knowledge}
 
   setup do
     original = Application.get_env(:glific, Glific.AI, [])

@@ -82,7 +82,7 @@ defmodule GlificWeb.Schema.SearchTest do
     result = auth_query_gql_by(:list, user)
     assert {:ok, query_data} = result
     saved_searches = get_in(query_data, [:data, "savedSearches"])
-    assert [_ | _] = saved_searches
+    assert length(saved_searches) > 0
     [saved_search | _] = saved_searches
     assert get_in(saved_search, ["label"]) != nil
   end
