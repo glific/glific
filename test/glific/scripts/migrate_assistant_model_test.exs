@@ -218,19 +218,18 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       from = version(from_id)
 
       assert live.description ==
-               "Updated by System from Version #{from.major_version}.#{from.minor_version}: " <>
-                 "model migrated from gpt-4o (deprecated) to gpt-6-luna and PII guardrail added."
+               "Updated by system from Version #{from.major_version}.#{from.minor_version} - " <>
+                 "model changed from gpt-4o to gpt-6-luna because gpt-4o is deprecated, " <>
+                 "and PII guardrail enabled"
 
-      assert live.description =~ ~r/^Updated by System from Version \d+\.\d+: /
+      assert live.description =~ ~r/^Updated by system from Version \d+\.\d+ - /
 
       assert live.kaapi_version_number == 7
       assert is_nil(reload(migrate).last_evaluation_run_id)
 
       assert %{deprecated_at: %DateTime{}, deprecation_reason: reason} = version(from_id)
 
-      assert reason ==
-               "Replaced by Version #{live.major_version}.#{live.minor_version} on gpt-6-luna: " <>
-                 "gpt-4o is deprecated."
+      assert reason == "Replaced by Version #{live.major_version}.#{live.minor_version}"
 
       for draft <- [source_draft, older_major, deprecated_draft, other_draft],
           do: assert(%{deprecated_at: nil, deprecation_reason: nil} = version(draft.id))
@@ -243,7 +242,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live.major_version > version(from_id).major_version
       assert Enum.at(succeeded, 10) == to_string(live.id)
 
-      assert Enum.at(succeeded, 11) == to_string(from_id)
+      assert Enum.at(succeeded, 11) == "added"
 
       assert_received {:sheet_value_input_option, "RAW"}
       assert Enum.all?(value_input_options(), &(&1 == "RAW"))
@@ -276,11 +275,11 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       from_label = "#{from.major_version}.#{from.minor_version}"
 
       assert version(reload(add_pii).active_config_version_id).description ==
-               "Updated by System from Version #{from_label}: PII guardrail added."
+               "Updated by system from Version #{from_label} - PII guardrail enabled"
 
       assert %{deprecated_at: nil} = version(draft.id)
       assert [_, succeeded] = appended_sheet_rows()
-      assert Enum.at(succeeded, 11) == ""
+      assert Enum.at(succeeded, 11) == "added"
     end
 
     test "skips silently when done and reports the reasons it cannot copy", %{
@@ -407,7 +406,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
         result = :meck.passthrough([fun, opts])
 
         case result do
-          {:ok, version_ids} when is_list(version_ids) ->
+          {:ok, %Assistant{}} ->
             raise DBConnection.ConnectionError, "lost after commit"
 
           other ->
@@ -529,8 +528,11 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live.input_guardrails == [%{"type" => "pii_remover"}]
 
       assert live.description ==
-               "Updated by System from Version #{from.major_version}.#{from.minor_version}: " <>
-                 "model migrated from gpt-4o (deprecated) to gpt-6-luna."
+               "Updated by system from Version #{from.major_version}.#{from.minor_version} - " <>
+                 "model changed from gpt-4o to gpt-6-luna because gpt-4o is deprecated"
+
+      assert [_started, succeeded] = appended_sheet_rows()
+      assert Enum.at(succeeded, 11) == "already_present"
     end
 
     test "models overrides the default mapping", %{organization_id: organization_id} do

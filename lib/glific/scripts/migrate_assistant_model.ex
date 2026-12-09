@@ -57,7 +57,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   alias Glific.ThirdParty.Kaapi
 
   @columns ~w(run_id at org_id org assistant_id assistant action from_version_id from_model
-    to_model to_version_id deprecated_version_ids status reason)a
+    to_model to_version_id pii_guardrail status reason)a
 
   @header_error "the sheet's first row must be the journal header (M.columns())"
 
@@ -409,9 +409,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
            Assistants.insert_config_copy(assistant, kaapi_config, knowledge_base_version,
              id: entry.to_version_id
            ),
-         {:ok, _kaapi_id} <- Assistants.create_kaapi_config_version(assistant, copy, kaapi_config),
-         {:ok, version_ids} <- go_live(assistant, copy.id, entry),
-         entry = %{entry | deprecated_version_ids: version_ids},
+         {:ok, _kaapi_id} <-
+           Assistants.create_kaapi_config_version(assistant, copy, kaapi_config),
+         {:ok, _assistant} <- go_live(assistant, copy.id, entry),
          :ok <- append(ctx, journal_row(ctx, entry, :succeeded)) do
       {:ok, %{entry | status: :succeeded}}
     end
@@ -444,13 +444,13 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     changes =
       [
         entry.action == :migrate &&
-          "model migrated from #{live.model} (deprecated) to #{entry.to_model}",
-        not pii?(live) && "PII guardrail added"
+          "model changed from #{live.model} to #{entry.to_model} because #{live.model} is deprecated",
+        not pii?(live) && "PII guardrail enabled"
       ]
       |> Enum.filter(&is_binary/1)
-      |> Enum.join(" and ")
+      |> Enum.join(", and ")
 
-    "Updated by System from Version #{live.major_version}.#{live.minor_version}: #{changes}."
+    "Updated by system from Version #{live.major_version}.#{live.minor_version} - #{changes}"
   end
 
   @spec copy_settings(AssistantConfigVersion.t(), String.t(), non_neg_integer()) ::
@@ -470,13 +470,12 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @spec go_live(Assistant.t(), non_neg_integer(), map()) ::
-          {:ok, [non_neg_integer()]} | {:error, any()}
+  @spec go_live(Assistant.t(), non_neg_integer(), map()) :: {:ok, Assistant.t()} | {:error, any()}
   defp go_live(assistant, copy_id, entry) do
     Repo.transaction(fn ->
       with %AssistantConfigVersion{status: :ready, kaapi_version_number: number} = copy
            when not is_nil(number) <- Repo.get(AssistantConfigVersion, copy_id),
-           {:ok, _assistant} <-
+           {:ok, updated} <-
              assistant
              |> Assistant.set_active_config_version_changeset(%{
                active_config_version_id: copy_id,
@@ -484,8 +483,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
              })
              |> Repo.update() do
         if entry.action == :migrate,
-          do: stamp_previous_live(assistant.active_config_version, copy),
-          else: []
+          do: stamp_previous_live(assistant.active_config_version, copy)
+
+        updated
       else
         {:error, reason} -> Repo.rollback(reason)
         _not_ready -> Repo.rollback("The copied version is not ready in Kaapi")
@@ -494,20 +494,14 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   end
 
   @spec stamp_previous_live(AssistantConfigVersion.t(), AssistantConfigVersion.t()) ::
-          [non_neg_integer()]
+          {non_neg_integer(), nil}
   defp stamp_previous_live(live, copy) do
-    reason =
-      "Replaced by Version #{copy.major_version}.#{copy.minor_version} on #{copy.model}: " <>
-        "#{live.model} is deprecated."
+    reason = "Replaced by Version #{copy.major_version}.#{copy.minor_version}"
 
-    {_count, ids} =
-      AssistantConfigVersion
-      |> where([v], v.id == ^live.id and is_nil(v.deprecated_at))
-      |> select([v], v.id)
-      |> update(set: [deprecated_at: ^DateTime.utc_now(), deprecation_reason: ^reason])
-      |> Repo.update_all([])
-
-    ids
+    AssistantConfigVersion
+    |> where([v], v.id == ^live.id and is_nil(v.deprecated_at))
+    |> update(set: [deprecated_at: ^DateTime.utc_now(), deprecation_reason: ^reason])
+    |> Repo.update_all([])
   end
 
   @spec settle_interrupted(Assistant.t(), Organization.t(), map()) ::
@@ -713,7 +707,6 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   defp journal_row(ctx, entry, status, extra \\ []) do
     entry
     |> Map.merge(%{run_id: ctx.run_id, at: now(), status: status})
-    |> Map.update!(:deprecated_version_ids, &Enum.join(&1, ","))
     |> Map.merge(Map.new(extra))
   end
 
@@ -732,7 +725,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
         from_model: live && live.model,
         to_model: nil,
         to_version_id: nil,
-        deprecated_version_ids: [],
+        pii_guardrail: live && if(pii?(live), do: "already_present", else: "added"),
         status: if(action, do: :planned, else: :skipped),
         reason: nil
       },
