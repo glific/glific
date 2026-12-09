@@ -21,9 +21,15 @@ defmodule GlificWeb.RateLimitPlug do
   that match nothing. Its bucket is the source address alone rather than address and path, so
   sweeping many URLs buys a caller nothing. Over the limit answers 429.
 
+  Two more modes guard password checks outside the `:api` budget. `:login` is mounted on the
+  password sign-in routes and charges both the address and the organization and phone being tried.
+  `:basic_auth` is called from `GlificWeb.Router.auth/2` before the shared basic-auth password is
+  compared.
+
   Each limit's count is an environment variable read at boot — `RATE_LIMIT_API_UNROUTED`,
-  `RATE_LIMIT_API_UNAUTHENTICATED`, `RATE_LIMIT_API_AUTHENTICATED_PER_SEC` and
-  `RATE_LIMIT_WEB_CHANNEL_API` — while its window is fixed in `config/runtime.exs`.
+  `RATE_LIMIT_API_UNAUTHENTICATED`, `RATE_LIMIT_API_AUTHENTICATED_PER_SEC`,
+  `RATE_LIMIT_WEB_CHANNEL_API`, `RATE_LIMIT_API_LOGIN_IP`, `RATE_LIMIT_API_LOGIN_PHONE` and
+  `RATE_LIMIT_BASIC_AUTH_IP` — while its window is fixed in `config/runtime.exs`.
   """
 
   alias GlificWeb.{Router, Tenants}
@@ -48,6 +54,28 @@ defmodule GlificWeb.RateLimitPlug do
   # sharing the staff one.
   def call(conn, :web_channel) do
     rate_limit(conn, :rate_limit_web_channel_api, "WebChannel: #{Tenants.remote_ip(conn)}")
+  end
+
+  # Every attempt is counted, not only failures: counting failures alone would still let a correct
+  # guess through once the budget was spent.
+  def call(conn, :login) do
+    conn = rate_limit(conn, :rate_limit_api_login_ip, "Login: #{Tenants.remote_ip(conn)}")
+
+    case {conn.halted, login_phone(conn)} do
+      {false, phone} when is_binary(phone) and phone != "" ->
+        rate_limit(
+          conn,
+          :rate_limit_api_login_phone,
+          "LoginPhone: #{conn.assigns[:organization_id]}:#{phone}"
+        )
+
+      _ ->
+        conn
+    end
+  end
+
+  def call(conn, :basic_auth) do
+    rate_limit(conn, :rate_limit_basic_auth_ip, "BasicAuth: #{Tenants.remote_ip(conn)}")
   end
 
   def call(conn, _opts) do
@@ -113,6 +141,11 @@ defmodule GlificWeb.RateLimitPlug do
       "Unauthenticated: #{Tenants.remote_ip(conn)}"
     )
   end
+
+  defp login_phone(%Conn{params: %{"user" => %{"phone" => phone}}}) when is_binary(phone),
+    do: Glific.string_clean(phone)
+
+  defp login_phone(_conn), do: nil
 
   defp render_error(conn) do
     conn

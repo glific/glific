@@ -105,6 +105,12 @@ config :glific,
   rate_limit_api_unauthenticated: rate_limit.("RATE_LIMIT_API_UNAUTHENTICATED", 60_000, 300),
   # Staff registration OTP, per phone.
   rate_limit_api_otp: rate_limit.("RATE_LIMIT_API_OTP", 30_000, 1),
+  # Password sign-in attempts per address, across both login endpoints.
+  rate_limit_api_login_ip: rate_limit.("RATE_LIMIT_API_LOGIN_IP", 60_000, 10),
+  # Attempts per organization and phone, so spreading guesses across addresses buys nothing.
+  rate_limit_api_login_phone: rate_limit.("RATE_LIMIT_API_LOGIN_PHONE", 900_000, 10),
+  # Requests to the basic-auth pages (LiveDashboard, feature flags), per address.
+  rate_limit_basic_auth_ip: rate_limit.("RATE_LIMIT_BASIC_AUTH_IP", 60_000, 20),
   # The web channel is embedded on public sites, where a school, office or carrier NAT fronts many
   # unrelated beneficiaries on one address, so its per-address budgets are far looser.
   rate_limit_web_channel_api: rate_limit.("RATE_LIMIT_WEB_CHANNEL_API", 60_000, 1200),

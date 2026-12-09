@@ -47,6 +47,10 @@ defmodule GlificWeb.Router do
     # plug :debug_response
   end
 
+  pipeline :login_rate_limit do
+    plug(GlificWeb.RateLimitPlug, :login)
+  end
+
   pipeline :api_protected do
     plug(Pow.Plug.RequireAuthenticated, error_handler: GlificWeb.APIAuthErrorHandler)
     plug(GlificWeb.ContextPlug)
@@ -79,7 +83,7 @@ defmodule GlificWeb.Router do
     resources("/registration", RegistrationController, singleton: true, only: [:create])
     post("/registration/send-otp", RegistrationController, :send_otp)
     post("/registration/reset-password", RegistrationController, :reset_password)
-    resources("/session", SessionController, singleton: true, only: [:create, :delete])
+    resources("/session", SessionController, singleton: true, only: [:delete])
     post("/session/renew", SessionController, :renew)
     post("/session/name", SessionController, :name)
     post("/session/tracker", SessionController, :tracker)
@@ -87,6 +91,12 @@ defmodule GlificWeb.Router do
     post("/onboard/reachout", OnboardController, :reachout)
     post("/trial/allocate-account", TrialAccountController, :trial)
     post("/trial/create-trial-user", TrialUsersController, :create_trial_user)
+  end
+
+  scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do
+    pipe_through([:api, :login_rate_limit])
+
+    post("/session", SessionController, :create)
   end
 
   scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do
@@ -265,9 +275,15 @@ defmodule GlificWeb.Router do
   """
   @spec auth(any(), any()) :: any()
   def auth(conn, _opts) do
-    username = Application.fetch_env!(:glific, :auth_username)
-    password = Application.fetch_env!(:glific, :auth_password)
-    Plug.BasicAuth.basic_auth(conn, username: username, password: password)
+    conn = GlificWeb.RateLimitPlug.call(conn, :basic_auth)
+
+    if conn.halted do
+      conn
+    else
+      username = Application.fetch_env!(:glific, :auth_username)
+      password = Application.fetch_env!(:glific, :auth_password)
+      Plug.BasicAuth.basic_auth(conn, username: username, password: password)
+    end
   end
 
   ## Authentication routes
@@ -275,6 +291,10 @@ defmodule GlificWeb.Router do
   scope "/", GlificWeb do
     pipe_through([:phx_browser, :redirect_if_user_is_authenticated])
     get("/users/log_in", UserSessionController, :new)
+  end
+
+  scope "/", GlificWeb do
+    pipe_through([:phx_browser, :redirect_if_user_is_authenticated, :login_rate_limit])
     post("/users/log_in", UserSessionController, :create)
   end
 
