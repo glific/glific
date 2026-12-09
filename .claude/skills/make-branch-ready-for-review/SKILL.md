@@ -152,7 +152,8 @@ Record the PR number (open one with `gh pr create` only if the user asked or no 
    the diff (anything in Phase 2.2 is `risk: high`), confirm with the user, then:
 
 ```bash
-gh pr edit <PR#> --add-label "risk: medium"
+# --add-label does not replace: drop the other two risk labels in the same call
+gh pr edit <PR#> --remove-label "risk: low,risk: high" --add-label "risk: medium"
 ```
 
 ---
