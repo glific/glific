@@ -197,7 +197,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   end
 
   describe "run/1" do
-    test "journals started then succeeded and stamps every deprecated-model version", %{
+    test "journals started then succeeded and stamps only the replaced live version", %{
       organization_id: organization_id
     } do
       migrate = assistant(organization_id, %{settings: %{"temperature" => 0.5}})
@@ -226,15 +226,15 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live.kaapi_version_number == 7
       assert is_nil(reload(migrate).last_evaluation_run_id)
 
-      assert %{deprecated_at: %DateTime{}, deprecation_reason: reason} = version(source_draft.id)
-      assert reason == "gpt-4o is deprecated; migrated to gpt-6-luna"
+      assert %{deprecated_at: %DateTime{}, deprecation_reason: reason} = version(from_id)
 
-      assert %{deprecation_reason: "gpt-4.1 is deprecated; migrated to gpt-6-luna"} =
-               version(deprecated_draft.id)
+      assert reason ==
+               "Replaced by Version #{live.major_version}.#{live.minor_version} on gpt-6-luna: " <>
+                 "gpt-4o is deprecated."
 
-      assert %{deprecated_at: nil} = version(other_draft.id)
-      assert %{deprecated_at: %DateTime{}} = version(from_id)
-      assert %{deprecated_at: %DateTime{}} = version(older_major.id)
+      for draft <- [source_draft, older_major, deprecated_draft, other_draft],
+          do: assert(%{deprecated_at: nil, deprecation_reason: nil} = version(draft.id))
+
       assert %{deprecated_at: nil} = version(live.id)
 
       assert [started, succeeded] = appended_sheet_rows()
@@ -243,13 +243,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert live.major_version > version(from_id).major_version
       assert Enum.at(succeeded, 10) == to_string(live.id)
 
-      assert succeeded |> Enum.at(11) |> String.split(",") |> Enum.sort() ==
-               Enum.sort(
-                 Enum.map(
-                   [from_id, source_draft.id, older_major.id, deprecated_draft.id],
-                   &to_string/1
-                 )
-               )
+      assert Enum.at(succeeded, 11) == to_string(from_id)
 
       assert_received {:sheet_value_input_option, "RAW"}
       assert Enum.all?(value_input_options(), &(&1 == "RAW"))
@@ -862,10 +856,9 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   end
 
   describe "verify/1" do
-    test "lists live deprecated model, missing PII and unstamped deprecated versions, then comes clean",
-         %{
-           organization_id: organization_id
-         } do
+    test "lists live deprecated model and missing PII, then comes clean", %{
+      organization_id: organization_id
+    } do
       migrate = assistant(organization_id)
       draft(migrate, %{model: "gpt-4.1"})
 
@@ -873,22 +866,10 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
                M.verify(org_ids: [organization_id])
 
       assert assistant_id == migrate.id
-
-      assert problems == [
-               :live_on_deprecated_model,
-               :pii_guardrail_missing,
-               :deprecated_versions_not_stamped
-             ]
+      assert problems == [:live_on_deprecated_model, :pii_guardrail_missing]
 
       assert {:ok, _report} = run!(organization_id)
       assert M.verify(org_ids: [organization_id]) == []
-    end
-
-    test "does not flag the live version as unstamped", %{organization_id: organization_id} do
-      assistant(organization_id)
-
-      assert [%{problems: [:live_on_deprecated_model, :pii_guardrail_missing]}] =
-               M.verify(org_ids: [organization_id])
     end
 
     test "models overrides the default mapping", %{organization_id: organization_id} do

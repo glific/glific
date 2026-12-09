@@ -8,9 +8,9 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   an assistant live on a deprecated model, a new major version is copied from the live one (same
   prompt, knowledge base and guardrails, settings filtered to what the replacement accepts,
   reasoning `effort` kept, or `"low"` when unset), registered in Kaapi and only then made live.
-  The assistant's other versions on any deprecated model are stamped deprecated in the same
-  transaction. A live version on any other model without the PII guardrail gets a copy on the
-  same model (`add_pii`).
+  The version it replaces is stamped deprecated, with the reason, in the same transaction; other
+  versions keep their state. A live version on any other model without the PII guardrail gets a
+  copy on the same model (`add_pii`).
 
   Run it from IEx by one admin in a quiet window: the script takes no locks, so nobody should
   edit assistants meanwhile and only one run should happen at a time.
@@ -110,7 +110,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @doc "Lists assistants live on a deprecated model, without PII, or with unstamped deprecated versions."
+  @doc "Lists assistants live on a deprecated model or without the PII guardrail."
   @spec verify(keyword()) :: [map()] | {:error, any()}
   def verify(opts \\ []) do
     sources = opts |> Keyword.get(:models, Kaapi.model_replacements()) |> Map.keys()
@@ -121,7 +121,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
         Assistant
         |> Repo.all()
-        |> Repo.preload([:active_config_version, :config_versions])
+        |> Repo.preload(:active_config_version)
         |> Enum.map(&%{org_id: org.id, assistant_id: &1.id, problems: problems(&1, sources)})
         |> Enum.reject(&(&1.problems == []))
       end)
@@ -129,12 +129,10 @@ defmodule Glific.Scripts.MigrateAssistantModel do
   end
 
   @spec problems(Assistant.t(), [String.t()]) :: [atom()]
-  defp problems(%Assistant{active_config_version: live, config_versions: versions}, sources) do
+  defp problems(%Assistant{active_config_version: live}, sources) do
     for {problem, true} <- [
           live_on_deprecated_model: live != nil and live.model in sources,
-          pii_guardrail_missing: live != nil and not pii?(live),
-          deprecated_versions_not_stamped:
-            Enum.any?(versions, &unstamped_deprecated?(&1, live, sources))
+          pii_guardrail_missing: live != nil and not pii?(live)
         ],
         do: problem
   end
@@ -412,7 +410,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
              id: entry.to_version_id
            ),
          {:ok, _kaapi_id} <- Assistants.create_kaapi_config_version(assistant, copy, kaapi_config),
-         {:ok, version_ids} <- go_live(assistant, copy.id, entry, ctx),
+         {:ok, version_ids} <- go_live(assistant, copy.id, entry),
          entry = %{entry | deprecated_version_ids: version_ids},
          :ok <- append(ctx, journal_row(ctx, entry, :succeeded)) do
       {:ok, %{entry | status: :succeeded}}
@@ -472,11 +470,11 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end
   end
 
-  @spec go_live(Assistant.t(), non_neg_integer(), map(), map()) ::
+  @spec go_live(Assistant.t(), non_neg_integer(), map()) ::
           {:ok, [non_neg_integer()]} | {:error, any()}
-  defp go_live(assistant, copy_id, entry, ctx) do
+  defp go_live(assistant, copy_id, entry) do
     Repo.transaction(fn ->
-      with %AssistantConfigVersion{status: :ready, kaapi_version_number: number}
+      with %AssistantConfigVersion{status: :ready, kaapi_version_number: number} = copy
            when not is_nil(number) <- Repo.get(AssistantConfigVersion, copy_id),
            {:ok, _assistant} <-
              assistant
@@ -486,7 +484,7 @@ defmodule Glific.Scripts.MigrateAssistantModel do
              })
              |> Repo.update() do
         if entry.action == :migrate,
-          do: stamp_deprecated_versions(assistant.id, copy_id, entry.to_model, ctx),
+          do: stamp_previous_live(assistant.active_config_version, copy),
           else: []
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -495,21 +493,18 @@ defmodule Glific.Scripts.MigrateAssistantModel do
     end)
   end
 
-  @spec stamp_deprecated_versions(non_neg_integer(), non_neg_integer(), String.t(), map()) ::
+  @spec stamp_previous_live(AssistantConfigVersion.t(), AssistantConfigVersion.t()) ::
           [non_neg_integer()]
-  defp stamp_deprecated_versions(assistant_id, copy_id, target, ctx) do
+  defp stamp_previous_live(live, copy) do
+    reason =
+      "Replaced by Version #{copy.major_version}.#{copy.minor_version} on #{copy.model}: " <>
+        "#{live.model} is deprecated."
+
     {_count, ids} =
       AssistantConfigVersion
-      |> where([v], v.assistant_id == ^assistant_id and v.id != ^copy_id)
-      |> where([v], v.model in ^Map.keys(ctx.models) and is_nil(v.deprecated_at))
+      |> where([v], v.id == ^live.id and is_nil(v.deprecated_at))
       |> select([v], v.id)
-      |> update([v],
-        set: [
-          deprecated_at: ^DateTime.utc_now(),
-          deprecation_reason:
-            fragment("? || ' is deprecated; migrated to ' || ?", v.model, type(^target, :string))
-        ]
-      )
+      |> update(set: [deprecated_at: ^DateTime.utc_now(), deprecation_reason: ^reason])
       |> Repo.update_all([])
 
     ids
@@ -756,16 +751,6 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
   @spec pii?(AssistantConfigVersion.t()) :: boolean()
   defp pii?(version), do: Enum.any?(version.input_guardrails, &(&1["type"] == "pii_remover"))
-
-  @spec unstamped_deprecated?(
-          AssistantConfigVersion.t(),
-          AssistantConfigVersion.t() | nil,
-          [String.t()]
-        ) :: boolean()
-  defp unstamped_deprecated?(version, live, sources),
-    do:
-      version.model in sources and is_nil(version.deprecated_at) and
-        version.id != (live && live.id)
 
   @spec now() :: String.t()
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
