@@ -201,7 +201,7 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
 
     assert {:ok, query_data} = result
     assert length(get_in(query_data, [:data, "listContactWaGroup"])) <= limit
-    assert [_ | _] = get_in(query_data, [:data, "listContactWaGroup"])
+    assert length(get_in(query_data, [:data, "listContactWaGroup"])) > 0
 
     # get the contacts using wa_group id
     result =
