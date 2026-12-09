@@ -6,7 +6,7 @@ Explain the **motivation** for making this change. What existing problem does th
 ## Risk
 
 <!--
-  Add exactly one risk label to this PR — the PR Title Check fails without it:
+  Add exactly one risk label to this PR — the PR Audit fails without it:
   - `risk: low`    — small, isolated change (docs, tests, internal refactor with full coverage)
   - `risk: medium` — touches shared contexts, GraphQL schema or user-facing behaviour
   - `risk: high`   — migrations, auth/org scoping, billing, provider/messaging paths, Oban jobs at scale or wide refactors

@@ -1,4 +1,4 @@
-name: PR Title Check
+name: PR Audit
 
 on:
   pull_request:

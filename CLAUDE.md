@@ -120,7 +120,7 @@ paths. **Oban workers and resolver by-id lookups have extra rules** — see
 - **CI**: `MIX_ENV=test mix check` — Credo + Dialyzer + Doctor + Format + compile with
   warnings-as-errors
 - **Security**: Sobelow
-- **PR title check** (`pr-title-check.yml`): conventional-commit title (`feat:`, `fix(scope):`, …) and
+- **PR Audit** (`pr-audit.yml`): conventional-commit title (`feat:`, `fix(scope):`, …) and
   exactly one `risk: low` / `risk: medium` / `risk: high` label — see the Risk section of the PR template
 
 ## Common Commands
