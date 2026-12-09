@@ -407,6 +407,8 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
               id: input.config_id,
               organization_id: user.organization_id
             })},
+         {:config_ready, true} <- {:config_ready, evaluable_config_version?(config_version)},
+         {:config_current, true} <- {:config_current, is_nil(config_version.deprecated_at)},
          config_version = Repo.preload(config_version, :assistant),
          {:golden_qa, {:ok, golden_qa}} <-
            {:golden_qa,
@@ -444,6 +446,12 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
 
       {:assistant_config_version, {:error, _}} ->
         {:error, "The specified config version does not exist."}
+
+      {:config_ready, false} ->
+        {:error, "The specified config version is not ready to be evaluated."}
+
+      {:config_current, false} ->
+        {:error, "A deprecated version cannot be evaluated"}
 
       {:golden_qa, {:error, _}} ->
         {:error,
@@ -486,6 +494,10 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
     |> Map.put(:duplication_factor, duplication_factor)
     |> Kaapi.create_evaluation_v2(organization_id)
   end
+
+  @spec evaluable_config_version?(AssistantConfigVersion.t()) :: boolean()
+  defp evaluable_config_version?(config_version),
+    do: config_version.status == :ready and not is_nil(config_version.kaapi_version_number)
 
   @spec parse_ai_evaluation_status(String.t()) :: {:ok, atom()} | {:error, String.t()}
   defp parse_ai_evaluation_status(status) when status in @known_ai_evaluation_statuses,

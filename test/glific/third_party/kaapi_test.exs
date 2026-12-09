@@ -366,10 +366,12 @@ defmodule Glific.ThirdParty.KaapiTest do
     test "orders recommended first, then all alphabetically, then deprecated" do
       mock_models([
         "gpt-4o-mini",
+        "gpt-6.1-sol",
         "o3",
         "gpt-4o",
+        "gpt-5.6-terra",
         "gpt-5.4",
-        "gpt-5.2-pro",
+        "gpt-5.6-sol",
         "gpt-5-mini",
         "gpt-6-luna"
       ])
@@ -378,12 +380,14 @@ defmodule Glific.ThirdParty.KaapiTest do
 
       assert Enum.map(models, &{&1.model_name, &1.category, &1.badge}) == [
                {"gpt-6-luna", "recommended", "Best value"},
-               {"gpt-5.2-pro", "all", nil},
-               {"gpt-5.4", "all", nil},
-               {"o3", "all", nil},
+               {"gpt-5.6-sol", "all", nil},
+               {"gpt-5.6-terra", "all", nil},
+               {"gpt-6.1-sol", "all", nil},
                {"gpt-4o", "deprecated", "Deprecated"},
                {"gpt-4o-mini", "deprecated", "Deprecated"},
-               {"gpt-5-mini", "deprecated", "Deprecated"}
+               {"gpt-5-mini", "deprecated", "Deprecated"},
+               {"gpt-5.4", "deprecated", "Deprecated"},
+               {"o3", "deprecated", "Deprecated"}
              ]
     end
 
@@ -396,6 +400,19 @@ defmodule Glific.ThirdParty.KaapiTest do
 
     test "defaults to gpt-6-luna" do
       assert Kaapi.default_model() == "gpt-6-luna"
+    end
+
+    test "replaces every deprecated model with one that is not deprecated" do
+      replacements = Kaapi.model_replacements()
+      mock_models(Map.keys(replacements) ++ Map.values(replacements))
+
+      assert {:ok, models} = Kaapi.list_models_with_metadata(1)
+      categories = Map.new(models, &{&1.model_name, &1.category})
+
+      for {deprecated, replacement} <- replacements do
+        assert categories[deprecated] == "deprecated"
+        assert categories[replacement] != "deprecated"
+      end
     end
 
     test "propagates the error when the model list cannot be fetched" do

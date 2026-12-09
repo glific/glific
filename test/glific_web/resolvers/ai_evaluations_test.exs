@@ -1,5 +1,7 @@
 defmodule GlificWeb.Resolvers.AIEvaluationsTest do
   use GlificWeb.ConnCase
+
+  import Ecto.Query
   import Mock
 
   alias Glific.{
@@ -1591,6 +1593,68 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
       assert evaluation.golden_qa_id == golden_qa.id
     end
 
+    test "rejects a config version that is not ready in Kaapi", %{
+      staff: user,
+      assistant_config_version: assistant_config_version,
+      golden_qa: golden_qa
+    } do
+      resolution = %{context: %{current_user: user}}
+
+      args = fn name ->
+        %{
+          input: %{
+            golden_qa_id: golden_qa.id,
+            evaluation_name: name,
+            config_id: assistant_config_version.id
+          }
+        }
+      end
+
+      Repo.update_all(
+        from(v in Glific.Assistants.AssistantConfigVersion,
+          where: v.id == ^assistant_config_version.id
+        ),
+        set: [status: :in_progress]
+      )
+
+      assert {:error, "The specified config version is not ready to be evaluated."} =
+               AIEvaluations.create_evaluation(nil, args.("not_ready"), resolution)
+
+      Repo.update_all(
+        from(v in Glific.Assistants.AssistantConfigVersion,
+          where: v.id == ^assistant_config_version.id
+        ),
+        set: [status: :ready, kaapi_version_number: nil]
+      )
+
+      assert {:error, "The specified config version is not ready to be evaluated."} =
+               AIEvaluations.create_evaluation(nil, args.("no_number"), resolution)
+    end
+
+    test "rejects a deprecated config version", %{
+      staff: user,
+      assistant_config_version: assistant_config_version,
+      golden_qa: golden_qa
+    } do
+      Repo.update_all(
+        from(v in Glific.Assistants.AssistantConfigVersion,
+          where: v.id == ^assistant_config_version.id
+        ),
+        set: [deprecated_at: DateTime.utc_now()]
+      )
+
+      args = %{
+        input: %{
+          golden_qa_id: golden_qa.id,
+          evaluation_name: "deprecated",
+          config_id: assistant_config_version.id
+        }
+      }
+
+      assert {:error, "A deprecated version cannot be evaluated"} =
+               AIEvaluations.create_evaluation(nil, args, %{context: %{current_user: user}})
+    end
+
     test "returns error when golden_qa_id does not exist", %{
       staff: user,
       assistant_config_version: assistant_config_version
@@ -1803,6 +1867,7 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
           model: "gpt-4o",
           settings: %{"temperature" => 1.0},
           status: :ready,
+          kaapi_version_number: 1,
           organization_id: other_org.id
         })
         |> Repo.insert()
@@ -2073,6 +2138,7 @@ defmodule GlificWeb.Resolvers.AIEvaluationsTest do
         model: "gpt-4o",
         settings: %{"temperature" => 1.0},
         status: :ready,
+        kaapi_version_number: 1,
         organization_id: organization_id
       })
       |> Repo.insert()
