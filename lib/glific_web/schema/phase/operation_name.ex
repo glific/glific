@@ -41,7 +41,10 @@ defmodule GlificWeb.Schema.Phase.OperationName do
   @impl Absinthe.Phase
   @spec run(Blueprint.t(), Keyword.t()) :: {:ok, Blueprint.t()}
   def run(blueprint, _options) do
-    case blueprint |> Blueprint.current_operation() |> operation_name() do
+    blueprint
+    |> Blueprint.current_operation()
+    |> operation_name()
+    |> case do
       nil -> Logger.metadata(graphql_operation: nil)
       name -> tag(name)
     end
