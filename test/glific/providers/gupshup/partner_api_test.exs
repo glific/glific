@@ -281,12 +281,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     test "mints a new universal token when the stored one cannot be decrypted",
          %{organization_id: organization_id} do
       {:ok, _} =
-        Saas.update_isv_credentials(
-          &Map.merge(&1, %{
-            "universal_token" => "not-a-ciphertext",
-            "universal_token_expires_at" => System.system_time(:millisecond) + :timer.hours(240)
-          })
-        )
+        Saas.update_isv_credentials(%{
+          "universal_token" => "not-a-ciphertext",
+          "universal_token_expires_at" => System.system_time(:millisecond) + :timer.hours(240)
+        })
 
       Tesla.Mock.mock_global(fn
         %{method: :post, url: @mint_url} ->
@@ -433,12 +431,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     {:ok, ciphertext} = Glific.Vault.encrypt(token)
 
     {:ok, _} =
-      Saas.update_isv_credentials(
-        &Map.merge(&1, %{
-          "universal_token" => Base.encode64(ciphertext),
-          "universal_token_expires_at" => System.system_time(:millisecond) + expires_in
-        })
-      )
+      Saas.update_isv_credentials(%{
+        "universal_token" => Base.encode64(ciphertext),
+        "universal_token_expires_at" => System.system_time(:millisecond) + expires_in
+      })
   end
 
   defp restore_cache(organization_id, key, value) when is_binary(value),

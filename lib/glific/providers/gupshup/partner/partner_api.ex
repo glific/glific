@@ -727,12 +727,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
         with {:ok, token} <- decode_minted_token(body),
              {:ok, encrypted_token} <- encrypt_universal_token(token),
              {:ok, _saas} <-
-               Saas.update_isv_credentials(
-                 &Map.merge(&1, %{
-                   "universal_token" => encrypted_token,
-                   "universal_token_expires_at" => expires_at
-                 })
-               ) do
+               Saas.update_isv_credentials(%{
+                 "universal_token" => encrypted_token,
+                 "universal_token_expires_at" => expires_at
+               }) do
           {:ok, token, @universal_token_lifetime - @universal_token_renew_before}
         end
 
