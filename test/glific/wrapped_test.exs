@@ -82,7 +82,6 @@ defmodule Glific.WrappedTest do
     end)
   end
 
-  # Another request holds the lock: the sandbox shares one connection, so it can't be taken for real.
   defp enable_bigquery do
     service_account =
       ~s({"project_id": "WRAPPEDPROJECT", "private_key": "KEY", "client_email": "bq@example.com"})

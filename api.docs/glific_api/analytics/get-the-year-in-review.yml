@@ -56,17 +56,9 @@ graphql:
   auth: inherit
 
 docs: |
-  Returns the organization's year in review: message and contact totals, its busiest month,
-  day and hour, and its top flows, templates, contact and staff member. Like Spotify Wrapped,
-  a year covers 1 January to 30 November.
-
-  The year in review is computed once a year for every organization, at deploy, by
-  `Glific.Scripts.PrecomputeWrapped`, and stored. This query only reads the stored result, and
-  returns `null` until it has been computed.
-
-  Totals and busiest periods come from Glific's stats rollups. The rankings
-  (`contactsReached`, `contactsResponded`, `topFlows`, `topTemplates`, `topContact`,
-  `topStaff`) need the organization's BigQuery export and are `null` without it.
+  Returns the organization's stored year in review (1 January to 30 November), or `null` if it
+  hasn't been generated. The rankings (`contactsReached`, `contactsResponded`, `topFlows`,
+  `topTemplates`, `topContact`, `topStaff`) are `null` for organizations without BigQuery.
 
   **Role:** staff
 
@@ -76,9 +68,8 @@ docs: |
   | -------- | ----- | -------- | ------------------------------------------------------------- |
   | `year`   | `Int` | No       | From 2020 to the current year. Defaults to the current year.   |
 
-  `source` is `bigquery` when the rankings came from BigQuery, `stats` when the organization
-  has no BigQuery export or no messages, and `bigquery_error` when the BigQuery queries failed,
-  in which case `complete` is `false` and running the script again retries them.
+  `source` is `bigquery`, `stats` (no BigQuery or no messages) or `bigquery_error` (`complete`
+  is `false`).
   `busiestHour` is 0–23 in the organization's timezone.
   `messagesPercentile` is the share of organizations that sent fewer messages that year.
   `topContact.phone` is masked.

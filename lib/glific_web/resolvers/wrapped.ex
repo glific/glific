@@ -8,7 +8,7 @@ defmodule GlificWeb.Resolvers.Wrapped do
   @first_year 2020
 
   @doc """
-  Get the stored year in review for the current user's organization, or nil before it's computed
+  Get the stored year in review for the current user's organization
   """
   @spec wrapped(Absinthe.Resolution.t(), map(), %{context: map()}) ::
           {:ok, map() | nil} | {:error, String.t()}
