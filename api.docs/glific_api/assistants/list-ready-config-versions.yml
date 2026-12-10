@@ -26,6 +26,8 @@ graphql:
           outputGuardrails
           status
           failureReason
+          deprecatedAt
+          deprecationReason
           insertedAt
           updatedAt
         }
@@ -44,6 +46,10 @@ docs: |
   None.
 
   ## Example response
+
+  `deprecatedAt` and `deprecationReason` are set when the version's model is being retired
+  (for example by a model migration) and are `null` otherwise. A deprecated version still
+  works in flows but cannot be set live again.
 
   `kaapiUuid` is the assistant's Kaapi config ID and `kaapiVersionNumber` the version's
   number on Kaapi.
@@ -69,6 +75,8 @@ docs: |
           "outputGuardrails": "[]",
           "status": "ready",
           "failureReason": null,
+          "deprecatedAt": null,
+          "deprecationReason": null,
           "insertedAt": "2026-11-12T11:02:15Z",
           "updatedAt": "2026-11-12T11:02:15Z"
         }

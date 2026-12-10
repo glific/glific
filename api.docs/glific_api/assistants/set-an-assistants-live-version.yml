@@ -74,4 +74,6 @@ docs: |
     (or `...Assistant`).
   - The version is not `ready`: a top-level error
     `Version must be in ready status to be set as live`.
+  - The version is deprecated (`deprecatedAt` is set): a top-level error
+    `A deprecated version cannot be set as live`.
   - A user without the manager role gets a top-level `Unauthorized` error.

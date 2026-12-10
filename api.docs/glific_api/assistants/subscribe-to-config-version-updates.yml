@@ -21,6 +21,8 @@ graphql:
           inputGuardrails
           outputGuardrails
           status
+          deprecatedAt
+          deprecationReason
           vectorStore {
             id
             knowledgeBaseVersionId
@@ -49,6 +51,10 @@ docs: |
 
   ## Example response
 
+  `deprecatedAt` and `deprecationReason` are set when the version's model is being retired
+  (for example by a model migration) and are `null` otherwise. A deprecated version still
+  works in flows but cannot be set live again.
+
   `isLive` is not set on this payload. The payload has no assistant ID; match it by version
   `id` against **List an assistant's versions**.
 
@@ -67,6 +73,8 @@ docs: |
         "inputGuardrails": "[{\"type\":\"pii_remover\"}]",
         "outputGuardrails": "[]",
         "status": "ready",
+        "deprecatedAt": null,
+        "deprecationReason": null,
         "vectorStore": {
           "id": "4",
           "knowledgeBaseVersionId": "13",
