@@ -135,6 +135,10 @@ jobs:
           yarn dev > ../frontend-server.log 2>&1 &
 
       - name: Run glific backend
+        env:
+          # Cypress signs in before every test from one address with one phone.
+          RATE_LIMIT_API_LOGIN_IP: 1000000
+          RATE_LIMIT_API_LOGIN_PHONE: 1000000
         run: |
           ENABLE_DB_SSL=false mix phx.server > phoenix-server.log 2>&1 &
           echo "artifacts_path=${PWD}/phoenix-server.log" >> $GITHUB_ENV
