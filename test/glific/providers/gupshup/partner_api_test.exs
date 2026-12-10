@@ -230,7 +230,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           assert params["name"] =~ "glific-"
 
           assert_in_delta String.to_integer(params["expiry"]),
-                          System.system_time(:millisecond) + :timer.hours(24 * 59),
+                          System.system_time(:millisecond) + :timer.hours(24),
                           :timer.minutes(1)
 
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "ut"})}
@@ -241,7 +241,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
       assert {:ok, "ut"} = Caches.get(0, "universal_token")
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
-      assert_in_delta ttl, :timer.hours(24 * 57), :timer.minutes(1)
+      assert_in_delta ttl, :timer.hours(18), :timer.minutes(1)
 
       assert %{"universal_token" => encrypted_token, "universal_token_expires_at" => _} =
                Saas.isv_credentials()
@@ -252,14 +252,14 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "reuses the stored universal token when the cache is empty",
          %{organization_id: organization_id} do
-      store_universal_token("stored-ut", :timer.hours(24 * 30))
+      store_universal_token("stored-ut", :timer.hours(20))
       Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
 
       assert {:ok, %{app_token: "Bearer stored-ut"}} =
                PartnerAPI.get_app_token(organization_id)
 
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
-      assert_in_delta ttl, :timer.hours(24 * 28), :timer.minutes(1)
+      assert_in_delta ttl, :timer.hours(14), :timer.minutes(1)
     end
 
     test "reuses a cached universal token", %{organization_id: organization_id} do
@@ -299,7 +299,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "renews a universal token close to expiry and revokes the replaced one",
          %{organization_id: organization_id} do
-      store_universal_token("old-ut", :timer.hours(24))
+      store_universal_token("old-ut", :timer.hours(3))
       test_pid = self()
 
       Tesla.Mock.mock_global(fn
@@ -321,7 +321,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "keeps the new universal token when revoking the replaced one fails",
          %{organization_id: organization_id} do
-      store_universal_token("old-ut", :timer.hours(24))
+      store_universal_token("old-ut", :timer.hours(3))
 
       Tesla.Mock.mock_global(fn
         %{method: :post, url: @mint_url} ->
@@ -337,7 +337,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "keeps using the current universal token when its renewal fails, retrying later",
          %{organization_id: organization_id} do
-      store_universal_token("old-ut", :timer.hours(24))
+      store_universal_token("old-ut", :timer.hours(3))
 
       Tesla.Mock.mock_global(fn
         %{method: :post, url: @mint_url} -> %Tesla.Env{status: 409, body: "limit reached"}
