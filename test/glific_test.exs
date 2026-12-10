@@ -29,6 +29,25 @@ defmodule GlificTest do
     end
   end
 
+  describe "execute_eex/1 failure logging" do
+    setup do
+      level = Logger.level()
+      Logger.configure(level: :error)
+      on_exit(fn -> Logger.configure(level: level) end)
+    end
+
+    test "logs the reason category but not the snippet, which can hold contact input" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          template = ~s|<%= case "SECRETX" do "SECRET" <> _ -> 1 end %>|
+          assert Glific.execute_eex(template) == "Invalid Code"
+        end)
+
+      assert log =~ "Safe expression eval failed: unsupported pattern"
+      refute log =~ "SECRET"
+    end
+  end
+
   describe "validate_flow_expression/1" do
     test "accepts blank, non-string and safe expressions" do
       assert Glific.validate_flow_expression("") == :ok

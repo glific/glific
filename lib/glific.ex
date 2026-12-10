@@ -275,9 +275,15 @@ defmodule Glific do
     end
   end
 
+  # Reasons carry the offending snippet after the first colon, and at runtime that
+  # snippet can contain substituted contact input; only the category is logged.
   @spec redact_reason(String.t()) :: String.t()
-  defp redact_reason("disallowed expression:" <> _snippet), do: "disallowed expression"
-  defp redact_reason(reason), do: reason
+  defp redact_reason(reason) do
+    reason
+    |> String.split(":", parts: 2)
+    |> hd()
+    |> String.trim()
+  end
 
   @spec record_expression_metrics(String.t(), integer()) :: :ok
   defp record_expression_metrics(status, started_at) do
