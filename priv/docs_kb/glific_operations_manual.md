@@ -2398,7 +2398,7 @@ source: https://glific.github.io/docs/docs/Product%20Features/Flows/Flow%20Actio
 
 Elixir syntax — not FLOIP or Liquid. Entry: `Glific.execute_eex/1`, which runs every expression through `Glific.Flows.Expression.eval/1`: a fail-closed allowlist **interpreter**. It never calls `EEx.eval_string/1` or `Code.eval_quoted/2` — it walks and executes the parsed AST, and anything outside the allowlist is rejected.
 
-A rejected or failing expression returns `"Invalid Code"`. Each evaluation emits AppSignal telemetry (`flow_expression_eval_count`, `flow_expression_eval_latency`) tagged `path: safe` and `status` (ok / error).
+A rejected or failing expression returns `"Invalid Code"`. Each evaluation emits AppSignal telemetry (`flow_expression_eval_count`, `flow_expression_eval_latency`) tagged by `status` (ok / error).
 
 
 - Modules: `String`, `Decimal`, `Enum`, `List`, `Map`, `MapSet`, `Integer`, `Float`, `URI`, `Jason`, `Date`, `Time`, `DateTime`, `NaiveDateTime`, `Calendar.strftime/2`, `Timex` (incl. `Timex.Timezone.convert/2`), `Regex`, plus `Glific.send_template/2` and a handful of per-NGO `Glific.Clients.*` template helpers. Module resolution goes through `@mfa` only, keyed on the *literal* alias — `alias System, as: Timex` cannot smuggle a call through.

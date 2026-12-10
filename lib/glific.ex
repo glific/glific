@@ -284,8 +284,7 @@ defmodule Glific do
     duration_ms =
       System.convert_time_unit(System.monotonic_time() - started_at, :native, :millisecond)
 
-    # `path` is constant now, but existing AppSignal dashboards filter on it.
-    tags = %{path: "safe", status: status}
+    tags = %{status: status}
     Appsignal.increment_counter("flow_expression_eval_count", 1, tags)
     Appsignal.add_distribution_value("flow_expression_eval_latency", duration_ms, tags)
     :ok
