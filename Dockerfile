@@ -27,7 +27,7 @@ RUN mix local.hex --force && \
     mix local.rebar --force
 
 # configure hex to use oban repo
-RUN mix hex.repo add oban https://getoban.pro/repo --fetch-public-key $FP --auth-key $AUTH_KEY
+RUN mix hex.repo add oban https://oban.pro/repo --fetch-public-key $FP --auth-key $AUTH_KEY
 
 # Install mkcert
 RUN wget -O mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.3/mkcert-v1.4.3-linux-amd64 && \
@@ -64,5 +64,5 @@ RUN mix deps.compile
 
 # Lets make sure everything is in /app
 # COPY . .
-    
+
 ENTRYPOINT ["/bin/sh", "/app/glific/config/entrypoint.sh"]

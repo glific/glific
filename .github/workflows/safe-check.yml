@@ -41,7 +41,7 @@ jobs:
         run: |
           mix local.rebar --force
           mix local.hex --force
-          mix hex.repo add oban https://getoban.pro/repo \
+          mix hex.repo add oban https://oban.pro/repo \
             --fetch-public-key ${{ secrets.OBAN_PUBLIC_KEY }} \
             --auth-key ${{ secrets.OBAN_PRO_KEY }}
           mix deps.get

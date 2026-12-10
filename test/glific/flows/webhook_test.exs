@@ -1,5 +1,5 @@
 defmodule Glific.Flows.WebhookTest do
-  use Glific.DataCase, async: true
+  use Glific.DataCase, async: false
   use Oban.Pro.Testing, repo: Glific.Repo
 
   alias Glific.Flows.{
@@ -18,6 +18,7 @@ defmodule Glific.Flows.WebhookTest do
   setup do
     default_provider = SeedsDev.seed_providers()
     SeedsDev.seed_organizations(default_provider)
+    FunWithFlags.disable(:open_ai_responses_api_enabled, for_actor: %{organization_id: 1})
     :ok
   end
 

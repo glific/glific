@@ -14,7 +14,7 @@ defmodule Glific.Flows.Webhooks.VoiceFilesearchGpt do
   alias Glific.Flows.Webhooks.Instrumentation
   alias Glific.Flows.Webhooks.Kaapi, as: KaapiWebhook
   alias Glific.Flows.Webhooks.VoiceSts
-  alias Glific.OpenAI.ChatGPT
+  alias Glific.OpenAI
   alias Glific.Partners
   alias Glific.Repo
   alias Glific.SafeLog
@@ -270,7 +270,7 @@ defmodule Glific.Flows.Webhooks.VoiceFilesearchGpt do
   @spec tts_only(String.t(), non_neg_integer(), String.t(), String.t()) :: map()
   defp tts_only(language, organization_id, text, speech_engine) do
     if speech_engine == "open_ai" || language == "english" do
-      ChatGPT.text_to_speech_with_open_ai(organization_id, text)
+      OpenAI.text_to_speech_with_open_ai(organization_id, text)
     else
       Gemini.text_to_speech(organization_id, text)
     end
