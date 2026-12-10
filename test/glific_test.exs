@@ -17,6 +17,10 @@ defmodule GlificTest do
       assert Glific.execute_eex("<%= Enum.map(@l, &String.upcase/1) %>") == "Invalid Code"
     end
 
+    test "a malformed expression from substituted contact input returns Invalid Code" do
+      assert Glific.execute_eex("<%= cond do: 1 %>") == "Invalid Code"
+    end
+
     test "renders a string literal that mentions a module name" do
       assert Glific.execute_eex(~s|<%= "Node.js is great" %>|) == "Node.js is great"
 
