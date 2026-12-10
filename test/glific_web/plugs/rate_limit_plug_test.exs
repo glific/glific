@@ -276,11 +276,22 @@ defmodule GlificWeb.RateLimitPlugTest do
 
     test "limits guesses at the shared password per address", %{organization_id: organization_id} do
       statuses =
-        Enum.map(1..5, fn _ -> basic_auth_request(organization_id, "198.51.100.45").status end)
+        Enum.map(1..5, fn _ ->
+          basic_auth_request(organization_id, "198.51.100.45", "/dashboard").status
+        end)
 
       assert Enum.take(statuses, 3) == [401, 401, 401]
       assert Enum.drop(statuses, 3) == [429, 429]
-      assert basic_auth_request(organization_id, "198.51.100.46").status == 401
+      assert basic_auth_request(organization_id, "198.51.100.46", "/dashboard").status == 401
+    end
+
+    test "never limits the feature-flags page", %{organization_id: organization_id} do
+      statuses =
+        Enum.map(1..5, fn _ ->
+          basic_auth_request(organization_id, "198.51.100.47", "/feature-flags").status
+        end)
+
+      assert statuses == [401, 401, 401, 401, 401]
     end
   end
 
@@ -298,7 +309,7 @@ defmodule GlificWeb.RateLimitPlugTest do
     |> post("/api/v1/session", %{"user" => %{"phone" => phone, "password" => "wrong-password"}})
   end
 
-  defp basic_auth_request(organization_id, client_ip) do
+  defp basic_auth_request(organization_id, client_ip, path) do
     build_conn()
     |> Plug.Conn.assign(:organization_id, organization_id)
     |> Plug.Conn.put_req_header("x-forwarded-for", client_ip)
@@ -306,6 +317,6 @@ defmodule GlificWeb.RateLimitPlugTest do
       "authorization",
       Plug.BasicAuth.encode_basic_auth("not-the-user", "not-the-password")
     )
-    |> get("/feature-flags")
+    |> get(path)
   end
 end

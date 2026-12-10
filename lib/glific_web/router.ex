@@ -36,7 +36,7 @@ defmodule GlificWeb.Router do
   end
 
   scope path: "/feature-flags" do
-    pipe_through([:mounted_apps, :auth])
+    pipe_through([:mounted_apps, :basic_auth])
     forward("/", FunWithFlags.UI.Router, namespace: "feature-flags")
   end
 
@@ -277,13 +277,17 @@ defmodule GlificWeb.Router do
   def auth(conn, _opts) do
     conn = GlificWeb.RateLimitPlug.call(conn, :basic_auth)
 
-    if conn.halted do
-      conn
-    else
-      username = Application.fetch_env!(:glific, :auth_username)
-      password = Application.fetch_env!(:glific, :auth_password)
-      Plug.BasicAuth.basic_auth(conn, username: username, password: password)
-    end
+    if conn.halted, do: conn, else: basic_auth(conn, [])
+  end
+
+  @doc """
+  Basic authentication with no rate limit, for the feature-flags UI.
+  """
+  @spec basic_auth(Plug.Conn.t(), any()) :: Plug.Conn.t()
+  def basic_auth(conn, _opts) do
+    username = Application.fetch_env!(:glific, :auth_username)
+    password = Application.fetch_env!(:glific, :auth_password)
+    Plug.BasicAuth.basic_auth(conn, username: username, password: password)
   end
 
   ## Authentication routes
