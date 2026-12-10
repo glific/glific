@@ -3,7 +3,6 @@ defmodule Glific.WrappedTest do
   import Mock
 
   alias Glific.{
-    Caches,
     Fixtures,
     Partners,
     Partners.OrganizationData,
@@ -13,11 +12,6 @@ defmodule Glific.WrappedTest do
   }
 
   @year 2025
-
-  setup do
-    Caches.remove(1, [{:wrapped, @year}])
-    :ok
-  end
 
   defp create_stat(attrs) do
     {:ok, stat} =
@@ -89,34 +83,6 @@ defmodule Glific.WrappedTest do
   end
 
   # Another request holds the lock: the sandbox shares one connection, so it can't be taken for real.
-  defp with_lock_taken(fun) do
-    with_mock Repo, [:passthrough],
-      query!: fn
-        "SELECT pg_try_advisory_xact_lock" <> _rest, _params -> %Postgrex.Result{rows: [[false]]}
-        sql, params -> :meck.passthrough([sql, params])
-      end do
-      fun.()
-    end
-  end
-
-  defp failures do
-    OrganizationData
-    |> Ecto.Query.where([d], d.key == ^"wrapped_rankings_failed_#{@year}")
-    |> Repo.all()
-  end
-
-  defp age_failures do
-    OrganizationData
-    |> Ecto.Query.where([d], d.key == ^"wrapped_rankings_failed_#{@year}")
-    |> Repo.update_all(set: [updated_at: DateTime.add(DateTime.utc_now(), -2 * 3600)])
-  end
-
-  defp stored_rankings do
-    OrganizationData
-    |> Ecto.Query.where([d], d.key == ^"wrapped_rankings_#{@year}")
-    |> Repo.all()
-  end
-
   defp enable_bigquery do
     service_account =
       ~s({"project_id": "WRAPPEDPROJECT", "private_key": "KEY", "client_email": "bq@example.com"})
@@ -247,18 +213,9 @@ defmodule Glific.WrappedTest do
     assert Wrapped.build(1, @year).messages_percentile == 33
   end
 
-  test "build/2 fills the rankings from BigQuery and stores them" do
+  test "build/2 fills the rankings from BigQuery" do
     seed_year_stats()
     template = Fixtures.session_template_fixture(%{label: "Weekly reminder"})
-
-    {:ok, _old_failure} =
-      Partners.create_organization_data(%{
-        key: "wrapped_rankings_failed_#{@year}",
-        organization_id: 1,
-        json: %{"status" => "failed"}
-      })
-
-    age_failures()
 
     wrapped =
       with_goth_token(fn ->
@@ -282,39 +239,6 @@ defmodule Glific.WrappedTest do
     assert wrapped.top_contact == %{name: "Asha", phone: "9198765*****", messages: 41}
     assert wrapped.top_staff == %{name: "Ravi", messages: 230}
     assert wrapped.busiest_hour == 19
-    assert [_stored] = stored_rankings()
-    assert failures() == []
-
-    refuse_bigquery_queries()
-    rebuilt = with_goth_token(fn -> Wrapped.build(1, @year) end)
-
-    assert rebuilt.source == :bigquery
-    assert rebuilt.top_flows == wrapped.top_flows
-    assert rebuilt.top_staff == wrapped.top_staff
-  end
-
-  test "build/2 reports pending while another request is querying BigQuery" do
-    seed_year_stats()
-    Tesla.Mock.mock_global(fn env -> %{env | status: 200, body: "{}"} end)
-    with_goth_token(&enable_bigquery/0)
-    refuse_bigquery_queries()
-
-    wrapped = with_lock_taken(fn -> Wrapped.build(1, @year) end)
-
-    assert wrapped.source == :bigquery_pending
-    refute wrapped.complete
-    assert wrapped.messages == 270
-    assert stored_rankings() == []
-  end
-
-  test "get/2 caches a pending result only briefly" do
-    seed_year_stats()
-    Tesla.Mock.mock_global(fn env -> %{env | status: 200, body: "{}"} end)
-    with_goth_token(&enable_bigquery/0)
-
-    assert with_lock_taken(fn -> Wrapped.get(1, @year) end).source == :bigquery_pending
-    {:ok, ttl} = Cachex.ttl(:glific_cache, {1, {:wrapped, @year}})
-    assert ttl <= :timer.minutes(1)
   end
 
   test "build/2 skips BigQuery for a year with no messages" do
@@ -325,23 +249,6 @@ defmodule Glific.WrappedTest do
     assert Wrapped.build(1, @year).source == :stats
   end
 
-  test "build/2 leaves the rankings out until the year is final on 2 December" do
-    seed_year_stats()
-    Tesla.Mock.mock_global(fn env -> %{env | status: 200, body: "{}"} end)
-    with_goth_token(&enable_bigquery/0)
-    refuse_bigquery_queries()
-
-    wrapped =
-      with_mock Timex, [:passthrough],
-        now: fn timezone -> Timex.to_datetime(~N[2025-12-01 23:00:00], timezone) end do
-        Wrapped.build(1, @year)
-      end
-
-    assert wrapped.source == :stats
-    refute wrapped.complete
-    assert wrapped.messages == 270
-  end
-
   test "build/2 counts only January to November" do
     create_stat(%{period: "day", date: ~D[2025-11-30], messages: 10})
     create_stat(%{period: "day", date: ~D[2025-12-01], messages: 500})
@@ -349,10 +256,10 @@ defmodule Glific.WrappedTest do
     assert Wrapped.build(1, @year).messages == 10
   end
 
-  test "build/2 reports an error for an hour after BigQuery fails, then tries again" do
+  test "build/2 marks the result incomplete when BigQuery fails" do
     seed_year_stats()
 
-    failed =
+    wrapped =
       with_goth_token(fn ->
         Tesla.Mock.mock_global(fn %{url: url} = env ->
           if String.ends_with?(url, "/queries"),
@@ -364,22 +271,10 @@ defmodule Glific.WrappedTest do
         Wrapped.build(1, @year)
       end)
 
-    assert failed.source == :bigquery_error
-    refute failed.complete
-    assert failed.messages == 270
-    assert failed.top_flows == nil
-    assert stored_rankings() == []
-    assert [_failure] = failures()
-
-    refuse_bigquery_queries()
-    assert with_goth_token(fn -> Wrapped.build(1, @year) end).source == :bigquery_error
-
-    age_failures()
-
-    template = Fixtures.session_template_fixture(%{label: "Weekly reminder"})
-    mock_bigquery(template.uuid)
-    assert with_goth_token(fn -> Wrapped.build(1, @year) end).source == :bigquery
-    assert failures() == []
+    assert wrapped.source == :bigquery_error
+    refute wrapped.complete
+    assert wrapped.messages == 270
+    assert wrapped.top_flows == nil
   end
 
   test "build/2 handles a year BigQuery has no rows for" do
@@ -410,12 +305,9 @@ defmodule Glific.WrappedTest do
     assert wrapped.top_contact == nil
     assert wrapped.top_staff == nil
     assert wrapped.busiest_hour == nil
-
-    rebuilt = with_goth_token(fn -> Wrapped.build(1, @year) end)
-    assert rebuilt.top_contact == nil
   end
 
-  test "build/2 reports an error when a BigQuery query doesn't finish in time" do
+  test "build/2 marks the result incomplete when a BigQuery query doesn't finish in time" do
     seed_year_stats()
 
     wrapped =
@@ -431,10 +323,9 @@ defmodule Glific.WrappedTest do
       end)
 
     assert wrapped.source == :bigquery_error
-    assert [_failure] = failures()
   end
 
-  test "build/2 reports an error when the BigQuery token can't be fetched" do
+  test "build/2 marks the result incomplete when the BigQuery token can't be fetched" do
     seed_year_stats()
     Tesla.Mock.mock_global(fn env -> %{env | status: 200, body: "{}"} end)
     with_goth_token(&enable_bigquery/0)
@@ -447,17 +338,47 @@ defmodule Glific.WrappedTest do
 
     assert wrapped.source == :bigquery_error
     refute wrapped.complete
-    assert [_failure] = failures()
   end
 
-  test "get/2 caches the result per organization and year" do
+  test "get/2 returns nil until the year in review is stored" do
     seed_year_stats()
 
-    assert Wrapped.get(1, @year).messages == 270
+    assert Wrapped.get(1, @year) == nil
+  end
 
+  test "store/2 stores the year in review, and get/2 reads it back as built" do
+    seed_year_stats()
+    template = Fixtures.session_template_fixture(%{label: "Weekly reminder"})
+
+    {:ok, stored} =
+      with_goth_token(fn ->
+        mock_bigquery(template.uuid)
+        enable_bigquery()
+        Wrapped.store(1, @year)
+      end)
+
+    refuse_bigquery_queries()
     create_stat(%{period: "day", date: ~D[2025-09-01], messages: 1000})
 
-    assert Wrapped.get(1, @year).messages == 270
-    assert Wrapped.build(1, @year).messages == 1270
+    assert Wrapped.get(1, @year) == stored
+    assert Wrapped.get(1, @year).busiest_month == ~D[2025-07-01]
+    assert Wrapped.get(1, 2024) == nil
+  end
+
+  test "store/2 replaces an earlier result" do
+    seed_year_stats()
+    {:ok, first} = Wrapped.store(1, @year)
+
+    create_stat(%{period: "day", date: ~D[2025-09-01], messages: 1000})
+    {:ok, second} = Wrapped.store(1, @year)
+
+    assert first.messages == 270
+    assert second.messages == 1270
+    assert Wrapped.get(1, @year).messages == 1270
+
+    assert [_only_one] =
+             OrganizationData
+             |> Ecto.Query.where([d], d.key == ^"wrapped_#{@year}")
+             |> Repo.all()
   end
 end

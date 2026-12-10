@@ -57,18 +57,16 @@ graphql:
 
 docs: |
   Returns the organization's year in review: message and contact totals, its busiest month,
-  day and hour, and its top flows, templates, contact and staff member. Like Spotify Wrapped, a
-  year covers 1 January to 30 November, and the numbers are final from 2 December (1 December
-  leaves time for the last daily rollup and the BigQuery export to catch up). The result
-  is cached for a week, for an hour when it is partial, and for a minute while the rankings are
-  being queried.
+  day and hour, and its top flows, templates, contact and staff member. Like Spotify Wrapped,
+  a year covers 1 January to 30 November.
+
+  The year in review is computed once a year for every organization, at deploy, by
+  `Glific.Scripts.PrecomputeWrapped`, and stored. This query only reads the stored result, and
+  returns `null` until it has been computed.
 
   Totals and busiest periods come from Glific's stats rollups. The rankings
   (`contactsReached`, `contactsResponded`, `topFlows`, `topTemplates`, `topContact`,
-  `topStaff`) need the organization's BigQuery export and are `null` without it, and also
-  before the year is final. BigQuery is billed to the organization, so the rankings are
-  queried once per year and stored; later calls reuse them. The first call after the year is
-  final runs the queries, in parallel, so it can take a few seconds.
+  `topStaff`) need the organization's BigQuery export and are `null` without it.
 
   **Role:** staff
 
@@ -78,11 +76,10 @@ docs: |
   | -------- | ----- | -------- | ------------------------------------------------------------- |
   | `year`   | `Int` | No       | From 2020 to the current year. Defaults to the current year.   |
 
-  `source` is `bigquery` when the rankings came from BigQuery, `stats` when they aren't
-  available (no BigQuery export, no messages, or the year isn't final yet),
-  `bigquery_pending` while another call is querying BigQuery, and `bigquery_error` for an
-  hour after a failed run, after which the next call tries again. `complete` is `false` for
-  the last two, and for a year that isn't final yet. `busiestHour` is 0–23 in the organization's timezone.
+  `source` is `bigquery` when the rankings came from BigQuery, `stats` when the organization
+  has no BigQuery export or no messages, and `bigquery_error` when the BigQuery queries failed,
+  in which case `complete` is `false` and running the script again retries them.
+  `busiestHour` is 0–23 in the organization's timezone.
   `messagesPercentile` is the share of organizations that sent fewer messages that year.
   `topContact.phone` is masked.
 

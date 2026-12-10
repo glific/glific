@@ -2,13 +2,11 @@ defmodule GlificWeb.Schema.WrappedTest do
   use GlificWeb.ConnCase
   use Wormwood.GQLCase
 
-  alias Glific.{Caches, Fixtures, Partners, Stats}
+  alias Glific.{Fixtures, Partners, Stats, Wrapped}
 
   load_gql(:get, GlificWeb.Schema, "assets/gql/wrapped/get.gql")
 
   setup do
-    Caches.remove(1, [{:wrapped, 2025}])
-
     {:ok, _stat} =
       Stats.create_stat(%{
         organization_id: 1,
@@ -19,6 +17,7 @@ defmodule GlificWeb.Schema.WrappedTest do
         outbound: 200
       })
 
+    {:ok, _wrapped} = Wrapped.store(1, 2025)
     :ok
   end
 
@@ -34,8 +33,16 @@ defmodule GlificWeb.Schema.WrappedTest do
     assert wrapped["topFlows"] == nil
   end
 
+  test "the year in review is null until it has been computed", %{staff: user} do
+    result = auth_query_gql_by(:get, user, variables: %{"year" => 2024})
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "wrapped"]) == nil
+    assert get_in(query_data, [:errors]) == nil
+  end
+
   test "the year defaults to the current year", %{staff: user} do
     current_year = Timex.now(Partners.organization_timezone(1)).year
+    {:ok, _wrapped} = Wrapped.store(1, current_year)
 
     result = auth_query_gql_by(:get, user)
     assert {:ok, query_data} = result

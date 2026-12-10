@@ -3,26 +3,22 @@ defmodule Glific.Wrapped do
   An organization's year in review: message and contact totals, busiest periods, and its
   top flows, templates, contact and staff member.
 
-  Like Spotify Wrapped, a year covers 1 January to 30 November. Its numbers are final from
-  2 December: 1 December leaves time for the last daily rollup and the BigQuery export to catch
-  up, after which nothing in the window can change.
+  Like Spotify Wrapped, a year covers 1 January to 30 November.
+
+  Wrapped is precomputed once a year for every organization by
+  `Glific.Scripts.PrecomputeWrapped`, run at deploy once the year is final, and stored in
+  `organization_data`. Requests only read the stored result, so BigQuery, which is billed to
+  the org, is never queried on a request.
 
   Totals and busiest periods come from the `stats` rollups, which every org keeps for the whole
   year. Messages are purged from Postgres after two months, so the rankings that need raw
   messages come from the org's BigQuery export and stay `nil` for orgs without BigQuery.
-
-  BigQuery queries are billed to the org, so the rankings are queried once per org and year,
-  once the year is final, and kept in `organization_data`. The first request runs the queries in
-  parallel; an advisory lock lets only one request query at a time, and the others report
-  `:bigquery_pending`. A failed run is recorded and not retried for an hour. The full result is
-  also cached, briefly when partial or empty.
   """
 
   import Ecto.Query
 
   alias Glific.{
     BigQuery,
-    Caches,
     Partners,
     Partners.OrganizationData,
     Repo,
@@ -34,10 +30,6 @@ defmodule Glific.Wrapped do
 
   alias GoogleApi.BigQuery.V2.Api.Jobs
 
-  @complete_ttl :timer.hours(24 * 7)
-  @partial_ttl :timer.hours(1)
-  @pending_ttl :timer.minutes(1)
-  @retry_after_seconds 60 * 60
   @query_timeout_ms 20_000
   @top_limit 5
 
@@ -51,43 +43,97 @@ defmodule Glific.Wrapped do
     busiest_hour: nil
   }
 
-  @doc """
-  Returns the year in review for an organization, computing and caching it on first call.
-  """
-  @spec get(non_neg_integer, non_neg_integer) :: map()
-  def get(organization_id, year) do
-    case Caches.get(organization_id, {:wrapped, year}, refresh_cache: false) do
-      {:ok, false} ->
-        wrapped = build(organization_id, year)
-        Caches.set(organization_id, {:wrapped, year}, wrapped, ttl: cache_ttl(wrapped))
-        wrapped
+  @plain_fields ~w(year complete messages inbound outbound hsm new_contacts flows_started
+    flows_completed messages_percentile busiest_month_messages busiest_day_messages busiest_hour
+    contacts_reached contacts_responded)a
 
-      {:ok, wrapped} ->
-        wrapped
-    end
+  @doc """
+  Returns the stored year in review for an organization, or `nil` if it hasn't been computed.
+  """
+  @spec get(non_neg_integer, non_neg_integer) :: map() | nil
+  def get(organization_id, year) do
+    OrganizationData
+    |> where([d], d.key == ^storage_key(year))
+    |> order_by([d], desc: d.id)
+    |> limit(1)
+    |> select([d], d.json)
+    |> Repo.one(organization_id: organization_id)
+    |> decode()
   end
 
-  @spec cache_ttl(map()) :: non_neg_integer
-  defp cache_ttl(%{source: :bigquery_pending}), do: @pending_ttl
-  defp cache_ttl(%{complete: true, messages: messages}) when messages > 0, do: @complete_ttl
-  defp cache_ttl(_partial), do: @partial_ttl
+  @doc """
+  Computes the year in review and stores it, replacing any earlier result.
+  """
+  @spec store(non_neg_integer, non_neg_integer) :: {:ok, map()} | {:error, Ecto.Changeset.t()}
+  def store(organization_id, year) do
+    wrapped = build(organization_id, year)
+
+    Repo.transaction(fn ->
+      OrganizationData
+      |> where([d], d.key == ^storage_key(year))
+      |> Repo.delete_all(organization_id: organization_id)
+
+      %{
+        key: storage_key(year),
+        organization_id: organization_id,
+        description: "Glific Wrapped #{year}",
+        json: wrapped
+      }
+      |> Partners.create_organization_data()
+      |> case do
+        {:ok, _stored} -> wrapped
+        {:error, changeset} -> Repo.rollback(changeset)
+      end
+    end)
+  end
 
   @doc """
-  Computes the year in review without reading or writing the cache.
+  Computes the year in review without storing it. Queries BigQuery when the org has it.
   """
   @spec build(non_neg_integer, non_neg_integer) :: map()
   def build(organization_id, year) do
     stats = stats_summary(organization_id, year)
-    final = final?(organization_id, year)
-    {source, rankings} = rankings(organization_id, year, stats.messages, final)
+    {source, rankings} = rankings(organization_id, year, stats.messages)
 
-    %{year: year, source: source, complete: final and source in [:stats, :bigquery]}
+    %{year: year, source: source, complete: source in [:stats, :bigquery]}
     |> Map.merge(stats)
     |> Map.merge(rankings, fn
       :busiest_hour, stats_hour, nil -> stats_hour
       _key, _stats_value, rankings_value -> rankings_value
     end)
   end
+
+  @spec storage_key(non_neg_integer) :: String.t()
+  defp storage_key(year), do: "wrapped_#{year}"
+
+  @spec decode(map() | nil) :: map() | nil
+  defp decode(nil), do: nil
+
+  defp decode(json) do
+    @plain_fields
+    |> Map.new(&{&1, json[Atom.to_string(&1)]})
+    |> Map.merge(%{
+      source: String.to_existing_atom(json["source"]),
+      busiest_month: to_date(json["busiest_month"]),
+      busiest_day: to_date(json["busiest_day"]),
+      top_flows: atomize_all(json["top_flows"], ~w(id name contacts messages)),
+      top_templates: atomize_all(json["top_templates"], ~w(label sends)),
+      top_contact: atomize(json["top_contact"], ~w(name phone messages)),
+      top_staff: atomize(json["top_staff"], ~w(name messages))
+    })
+  end
+
+  @spec to_date(String.t() | nil) :: Date.t() | nil
+  defp to_date(nil), do: nil
+  defp to_date(date), do: Date.from_iso8601!(date)
+
+  @spec atomize_all([map()] | nil, [String.t()]) :: [map()] | nil
+  defp atomize_all(nil, _fields), do: nil
+  defp atomize_all(rows, fields), do: Enum.map(rows, &atomize(&1, fields))
+
+  @spec atomize(map() | nil, [String.t()]) :: map() | nil
+  defp atomize(nil, _fields), do: nil
+  defp atomize(row, fields), do: Map.new(fields, &{String.to_existing_atom(&1), row[&1]})
 
   # Daily rows, not monthly ones: the current month only gets its monthly row once it ends.
   @spec stats_summary(non_neg_integer, non_neg_integer) :: map()
@@ -196,154 +242,24 @@ defmodule Glific.Wrapped do
     end
   end
 
-  @spec final?(non_neg_integer, non_neg_integer) :: boolean
-  defp final?(organization_id, year) do
-    {_first_day, last_day} = year_range(year)
+  @spec rankings(non_neg_integer, non_neg_integer, non_neg_integer) :: {atom(), map()}
+  defp rankings(_organization_id, _year, 0), do: {:stats, @empty_rankings}
 
-    organization_id
-    |> Partners.organization_timezone()
-    |> Timex.now()
-    |> DateTime.to_date()
-    |> Date.diff(last_day) > 1
-  end
+  defp rankings(organization_id, year, _messages) do
+    case BigQuery.fetch_bigquery_credentials(organization_id) do
+      {:ok, %{conn: _, project_id: _, dataset_id: _} = credentials} ->
+        case bigquery_rankings(credentials, organization_id, year) do
+          {:ok, rankings} -> {:bigquery, rankings}
+          {:error, _reason} -> {:bigquery_error, @empty_rankings}
+        end
 
-  @spec rankings(non_neg_integer, non_neg_integer, non_neg_integer, boolean) :: {atom(), map()}
-  defp rankings(_organization_id, _year, 0, _final), do: {:stats, @empty_rankings}
-  defp rankings(_organization_id, _year, _messages, false), do: {:stats, @empty_rankings}
+      {:ok, _not_active} ->
+        {:stats, @empty_rankings}
 
-  defp rankings(organization_id, year, _messages, true) do
-    cond do
-      rankings = stored_rankings(organization_id, year) -> {:bigquery, rankings}
-      not bigquery_active?(organization_id) -> {:stats, @empty_rankings}
-      recently_failed?(organization_id, year) -> {:bigquery_error, @empty_rankings}
-      true -> query_rankings(organization_id, year)
+      {:error, _reason} ->
+        {:bigquery_error, @empty_rankings}
     end
   end
-
-  @spec bigquery_active?(non_neg_integer) :: boolean
-  defp bigquery_active?(organization_id),
-    do: Partners.organization(organization_id).services["bigquery"] != nil
-
-  # The lock is held for the transaction, so a request that dies mid-query releases it.
-  @spec query_rankings(non_neg_integer, non_neg_integer) :: {atom(), map()}
-  defp query_rankings(organization_id, year) do
-    fn ->
-      case Repo.query!("SELECT pg_try_advisory_xact_lock($1, $2)", [organization_id, year]) do
-        %{rows: [[true]]} -> store_bigquery_rankings(organization_id, year)
-        _locked -> :locked
-      end
-    end
-    |> Repo.transaction(timeout: @query_timeout_ms * 2)
-    |> case do
-      {:ok, {:ok, rankings}} -> {:bigquery, rankings}
-      {:ok, :locked} -> {:bigquery_pending, @empty_rankings}
-      _failed -> {:bigquery_error, @empty_rankings}
-    end
-  end
-
-  @spec recently_failed?(non_neg_integer, non_neg_integer) :: boolean
-  defp recently_failed?(organization_id, year) do
-    retry_from = DateTime.add(DateTime.utc_now(), -@retry_after_seconds)
-
-    OrganizationData
-    |> where([d], d.key == ^failure_key(year) and d.updated_at > ^retry_from)
-    |> Repo.exists?(organization_id: organization_id)
-  end
-
-  @spec record_failure(non_neg_integer, non_neg_integer) :: :ok
-  defp record_failure(organization_id, year) do
-    clear_failure(organization_id, year)
-
-    {:ok, _failure} =
-      Partners.create_organization_data(%{
-        key: failure_key(year),
-        organization_id: organization_id,
-        description: "Last failed Glific Wrapped rankings query",
-        json: %{"status" => "failed"}
-      })
-
-    :ok
-  end
-
-  @spec clear_failure(non_neg_integer, non_neg_integer) :: :ok
-  defp clear_failure(organization_id, year) do
-    OrganizationData
-    |> where([d], d.key == ^failure_key(year))
-    |> Repo.delete_all(organization_id: organization_id)
-
-    :ok
-  end
-
-  @spec failure_key(non_neg_integer) :: String.t()
-  defp failure_key(year), do: "wrapped_rankings_failed_#{year}"
-
-  @spec rankings_key(non_neg_integer) :: String.t()
-  defp rankings_key(year), do: "wrapped_rankings_#{year}"
-
-  @spec stored_rankings(non_neg_integer, non_neg_integer) :: map() | nil
-  defp stored_rankings(organization_id, year) do
-    OrganizationData
-    |> where([d], d.key == ^rankings_key(year))
-    |> where([d], fragment("?->>'status' = 'done'", d.json))
-    |> order_by([d], asc: d.id)
-    |> limit(1)
-    |> select([d], d.json["rankings"])
-    |> Repo.one(organization_id: organization_id)
-    |> case do
-      nil -> nil
-      rankings -> decode_rankings(rankings)
-    end
-  end
-
-  # Checks the stored rankings again: another request may have stored them before this one
-  # took the lock.
-  @spec store_bigquery_rankings(non_neg_integer, non_neg_integer) ::
-          {:ok, map()} | {:error, any()}
-  defp store_bigquery_rankings(organization_id, year) do
-    with nil <- stored_rankings(organization_id, year),
-         {:ok, %{conn: _, project_id: _, dataset_id: _} = credentials} <-
-           BigQuery.fetch_bigquery_credentials(organization_id),
-         {:ok, rankings} <- bigquery_rankings(credentials, organization_id, year),
-         {:ok, _stored} <-
-           Partners.create_organization_data(%{
-             key: rankings_key(year),
-             organization_id: organization_id,
-             description: "Glific Wrapped rankings from BigQuery",
-             json: %{"status" => "done", "rankings" => rankings}
-           }) do
-      clear_failure(organization_id, year)
-      {:ok, rankings}
-    else
-      %{} = rankings ->
-        {:ok, rankings}
-
-      {:ok, not_active} ->
-        record_failure(organization_id, year)
-        {:error, not_active}
-
-      {:error, reason} ->
-        record_failure(organization_id, year)
-        {:error, reason}
-    end
-  end
-
-  @spec decode_rankings(map()) :: map()
-  defp decode_rankings(rankings) do
-    %{
-      contacts_reached: rankings["contacts_reached"],
-      contacts_responded: rankings["contacts_responded"],
-      top_flows:
-        Enum.map(rankings["top_flows"] || [], &atomize(&1, ~w(id name contacts messages))),
-      top_templates: Enum.map(rankings["top_templates"] || [], &atomize(&1, ~w(label sends))),
-      top_contact: atomize(rankings["top_contact"], ~w(name phone messages)),
-      top_staff: atomize(rankings["top_staff"], ~w(name messages)),
-      busiest_hour: rankings["busiest_hour"]
-    }
-  end
-
-  @spec atomize(map() | nil, [String.t()]) :: map() | nil
-  defp atomize(nil, _fields), do: nil
-  defp atomize(row, fields), do: Map.new(fields, &{String.to_existing_atom(&1), row[&1]})
 
   @spec bigquery_rankings(map(), non_neg_integer, non_neg_integer) ::
           {:ok, map()} | {:error, any()}
