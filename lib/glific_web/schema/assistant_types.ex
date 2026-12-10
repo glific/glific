@@ -88,6 +88,8 @@ defmodule GlificWeb.Schema.AssistantTypes do
     field :status, :string
     field :is_live, :boolean
     field :description, :string
+    field :deprecated_at, :datetime
+    field :deprecation_reason, :string
 
     field :vector_store, :vector_store do
       resolve(&Resolvers.Assistants.resolve_vector_store/3)
@@ -207,6 +209,8 @@ defmodule GlificWeb.Schema.AssistantTypes do
     field :status, :string
     field :assistant_name, :string
     field :failure_reason, :string
+    field :deprecated_at, :datetime
+    field :deprecation_reason, :string
     field :inserted_at, :datetime
     field :updated_at, :datetime
   end
