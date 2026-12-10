@@ -358,6 +358,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec apply_gupshup_settings(non_neg_integer()) :: :ok
   def apply_gupshup_settings(org_id) do
+    # If we remove cache in tests, it will be flaky since some tests need to be mocked
+    #  token fetch api due to parallel cache clearing
     if Application.get_env(:glific, :environment) != :test do
       Glific.Caches.remove(org_id, ["partner_app_token"])
     end
@@ -734,8 +736,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
           {:ok, token, @universal_token_lifetime - @universal_token_renew_before}
         end
 
-      error ->
-        {:error, error}
+      {:ok, %Tesla.Env{} = response} ->
+        {:error, response}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
