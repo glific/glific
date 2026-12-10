@@ -342,7 +342,7 @@ defmodule Glific.ThirdParty.Kaapi.AssistantCloneWorker do
       "File downloads for #{assistant_name} done. #{succeeded} downloaded, #{length(failed_files)} failed"
     )
 
-    if succeeded == 0 and length(files) > 0 do
+    if succeeded == 0 and files != [] do
       {:error,
        "#{length(failed_files)} file downloads failed for #{assistant_name}: #{Enum.join(failed_files, ", ")}"}
     else
