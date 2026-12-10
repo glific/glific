@@ -12,6 +12,7 @@ defmodule Glific.Wrapped do
   alias Glific.{
     BigQuery,
     Partners,
+    Partners.Organization,
     Partners.OrganizationData,
     Repo,
     RepoReplica,
@@ -183,7 +184,9 @@ defmodule Glific.Wrapped do
   defp messages_percentile(messages, first_day, last_day) do
     org_totals =
       Stat
+      |> join(:inner, [s], o in Organization, on: o.id == s.organization_id)
       |> where([s], s.period == "day" and s.date >= ^first_day and s.date <= ^last_day)
+      |> where([_s, o], o.is_active and not o.is_suspended)
       |> group_by([s], s.organization_id)
       |> having([s], sum(s.messages) > 0)
       |> select([s], sum(s.messages))

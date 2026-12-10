@@ -210,6 +210,11 @@ defmodule Glific.WrappedTest do
     })
 
     assert Wrapped.build(1, @year).messages_percentile == 33
+
+    {:ok, _quieter} = Partners.update_organization(quieter, %{is_active: false})
+    {:ok, _busier} = Partners.update_organization(busier, %{is_suspended: true})
+
+    assert Wrapped.build(1, @year).messages_percentile == 0
   end
 
   test "build/2 fills the rankings from BigQuery" do
