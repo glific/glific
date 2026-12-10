@@ -8,8 +8,11 @@ defmodule GlificWeb.Schema.Phase.OperationName do
 
   use Absinthe.Phase
 
-  alias Absinthe.{Blueprint, Phase, Pipeline}
-  alias Appsignal.{Span, Tracer}
+  alias Absinthe.Blueprint
+  alias Absinthe.Phase
+  alias Absinthe.Pipeline
+  alias Appsignal.Span
+  alias Appsignal.Tracer
 
   @doc """
   The `Absinthe.Plug` pipeline (HTTP `/api`) with this phase added.
