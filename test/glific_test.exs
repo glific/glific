@@ -37,14 +37,27 @@ defmodule GlificTest do
     end
 
     test "logs the reason category but not the snippet, which can hold contact input" do
+      for {template, category} <- [
+            {~s|<%= case "SECRETX" do "SECRET" <> _ -> 1 end %>|, "unsupported pattern"},
+            {~s|<%= cond do: ["SECRET"] %>|, "disallowed cond clause"}
+          ] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert Glific.execute_eex(template) == "Invalid Code"
+          end)
+
+        assert log =~ "Safe expression eval failed: #{category}"
+        refute log =~ "SECRET"
+      end
+    end
+
+    test "keeps call names, which only reference existing atoms" do
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          template = ~s|<%= case "SECRETX" do "SECRET" <> _ -> 1 end %>|
-          assert Glific.execute_eex(template) == "Invalid Code"
+          assert Glific.execute_eex(~s|<%= System.cmd("id", []) %>|) == "Invalid Code"
         end)
 
-      assert log =~ "Safe expression eval failed: unsupported pattern"
-      refute log =~ "SECRET"
+      assert log =~ "Safe expression eval failed: System.cmd/2"
     end
   end
 

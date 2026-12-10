@@ -15,6 +15,44 @@ defmodule Glific do
   @captcha_score_threshold 0.5
   @session_window_time 24
 
+  # Expression rejection reasons that embed the offending code snippet; only the
+  # category is logged because the snippet can contain substituted contact input.
+  @snippet_reason_categories [
+    "unsupported pattern",
+    "unsupported expression",
+    "disallowed expression",
+    "disallowed cond clause",
+    "disallowed case clause",
+    "disallowed with else clause",
+    "disallowed interpolation",
+    "bare atom"
+  ]
+
+  @fixed_expression_reasons [
+    "<> requires strings",
+    "bracket access on non-map",
+    "division by zero",
+    "expression exceeded resource limits",
+    "expression failed",
+    "expression output too large",
+    "expression timed out",
+    "expression too complex",
+    "field access on non-map",
+    "fn parameter did not match",
+    "hd requires a non-empty list",
+    "in requires a list",
+    "invalid expression syntax",
+    "malformed with",
+    "malformed with else",
+    "no case clause matched",
+    "no cond clause matched",
+    "no match of right hand side value in with",
+    "no with else clause matched",
+    "then requires a function",
+    "unsupported capture",
+    "unsupported fn arity"
+  ]
+
   require Logger
 
   alias Glific.{
@@ -275,14 +313,23 @@ defmodule Glific do
     end
   end
 
-  # Reasons carry the offending snippet after the first colon, and at runtime that
-  # snippet can contain substituted contact input; only the category is logged.
+  # Call reasons ("System.cmd/2", "+/2") name only atoms that already exist, since
+  # runtime parsing never creates atoms, so they cannot carry contact input. Any
+  # reason not recognised here is logged as a fixed fallback.
   @spec redact_reason(String.t()) :: String.t()
+  defp redact_reason(reason) when reason in @fixed_expression_reasons, do: reason
+
   defp redact_reason(reason) do
-    reason
-    |> String.split(":", parts: 2)
-    |> hd()
-    |> String.trim()
+    cond do
+      category = Enum.find(@snippet_reason_categories, &String.starts_with?(reason, &1)) ->
+        category
+
+      Regex.match?(~r{^\S+/\d+$}, reason) ->
+        reason
+
+      true ->
+        "rejected expression"
+    end
   end
 
   @spec record_expression_metrics(String.t(), integer()) :: :ok
