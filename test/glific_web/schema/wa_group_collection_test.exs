@@ -62,7 +62,7 @@ defmodule GlificWeb.Schema.WAGroupCollectionTest do
     assert {:ok, query_data} = result
 
     wa_groups_collection = get_in(query_data, [:data, "waGroups"])
-    assert length(wa_groups_collection) > 0
+    assert [_ | _] = wa_groups_collection
     assert length(wa_groups_collection) <= limit
 
     # get the wa group using group id
