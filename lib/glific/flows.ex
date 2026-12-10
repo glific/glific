@@ -852,7 +852,7 @@ defmodule Glific.Flows do
   end
 
   @doc """
-  Make a copy of a flow
+  Make a copy of a flow, on the channel given in `attrs` or else the original's.
   """
   @spec copy_flow(Flow.t(), map()) :: {:ok, Flow.t()} | {:error, String.t()}
   def copy_flow(flow, attrs) do
@@ -861,7 +861,9 @@ defmodule Glific.Flows do
       |> Map.merge(%{
         version_number: flow.version_number,
         flow_type: flow.flow_type,
-        channel: flow.channel,
+        # A copy onto another channel keeps every node; publishing it names what that channel
+        # cannot run, rather than the copy silently cutting the paths through those nodes.
+        channel: attrs[:channel] || flow.channel,
         organization_id: flow.organization_id,
         uuid: Ecto.UUID.generate()
       })

@@ -883,6 +883,60 @@ defmodule Glific.FLowsTest do
       assert copied_flow.channel == :web
     end
 
+    test "copy_flow/2 copies a whatsapp flow onto the web channel, leaving the original as it was" do
+      flow = flow_fixture()
+
+      assert {:ok, %Flow{} = copied_flow} =
+               Flows.copy_flow(flow, %{name: "web copy", keywords: [], channel: :web})
+
+      assert copied_flow.channel == :web
+      assert Repo.get!(Flow, flow.id).channel == :whatsapp
+    end
+
+    test "copy_flow/2 to the web channel keeps whatsapp-only nodes, which publishing then names",
+         %{organization_id: organization_id} = _attrs do
+      user = Repo.get_current_user()
+      SeedsDev.seed_test_flows()
+
+      {:ok, flow} =
+        Repo.fetch_by(Flow, %{name: "Language Workflow", organization_id: organization_id})
+
+      {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+      [first_node | rest] = revision.definition["nodes"]
+
+      template_send = %{
+        "uuid" => Ecto.UUID.generate(),
+        "type" => "send_msg",
+        "text" => "your appointment is confirmed",
+        "templating" => %{"uuid" => Ecto.UUID.generate(), "expression" => "@results.template"}
+      }
+
+      definition =
+        Map.put(revision.definition, "nodes", [
+          Map.put(first_node, "actions", first_node["actions"] ++ [template_send]) | rest
+        ])
+
+      {:ok, _revision} =
+        revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+      {:ok, web_copy} =
+        Flows.copy_flow(flow, %{name: "Language Workflow (web)", keywords: [], channel: :web})
+
+      on_exit(fn -> clear_flow_cache(web_copy) end)
+
+      {:ok, copied_revision} =
+        Repo.fetch_by(FlowRevision, %{flow_id: web_copy.id, revision_number: 0})
+
+      assert length(copied_revision.definition["nodes"]) == length(definition["nodes"])
+
+      assert {:errors, errors} = Flows.publish_flow(web_copy, user.id)
+
+      assert Enum.any?(errors, fn error ->
+               error.blocking and
+                 String.starts_with?(error.message, "Sending a WhatsApp template")
+             end)
+    end
+
     test "copy_flow/2 with valid data makes a copy of flow" do
       flow = flow_fixture()
 
