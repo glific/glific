@@ -156,7 +156,7 @@ defmodule GlificWeb.Schema do
 
     import_fields(:prompt_generator_queries)
 
-    import_fields(:wrapped_queries)
+    import_fields(:glific_wrapped_queries)
   end
 
   mutation do

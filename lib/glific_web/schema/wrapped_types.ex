@@ -55,7 +55,7 @@ defmodule GlificWeb.Schema.WrappedTypes do
     field :top_staff, :wrapped_person
   end
 
-  object :wrapped_queries do
+  object :glific_wrapped_queries do
     @desc "Get the organization's year in review"
     field :wrapped, :wrapped do
       arg(:year, :integer)

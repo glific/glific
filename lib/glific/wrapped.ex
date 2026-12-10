@@ -23,6 +23,7 @@ defmodule Glific.Wrapped do
   alias GoogleApi.BigQuery.V2.Api.Jobs
 
   @query_timeout_ms 20_000
+  @max_bytes_billed 10 * 1024 * 1024 * 1024
   @top_limit 5
 
   @empty_rankings %{
@@ -101,52 +102,48 @@ defmodule Glific.Wrapped do
       Stat
       |> where([s], s.period == "day" and s.date >= ^first_day and s.date <= ^last_day)
       |> where([s], s.organization_id == ^organization_id)
-      |> select([s], %{
-        date: s.date,
-        messages: s.messages,
-        inbound: s.inbound,
-        outbound: s.outbound,
-        hsm: s.hsm,
-        contacts: s.contacts,
-        flows_started: s.flows_started,
-        flows_completed: s.flows_completed
-      })
-      |> RepoReplica.all(organization_id: organization_id)
 
-    total = fn rows, key -> rows |> Enum.map(&(Map.get(&1, key) || 0)) |> Enum.sum() end
-    messages = total.(days, :messages)
-
-    busiest_month =
+    totals =
       days
-      |> Enum.group_by(&Date.beginning_of_month(&1.date))
-      |> Enum.map(fn {month, rows} -> %{date: month, messages: total.(rows, :messages)} end)
-      |> busiest()
+      |> select([s], %{
+        messages: coalesce(sum(s.messages), 0),
+        inbound: coalesce(sum(s.inbound), 0),
+        outbound: coalesce(sum(s.outbound), 0),
+        hsm: coalesce(sum(s.hsm), 0),
+        new_contacts: coalesce(sum(s.contacts), 0),
+        flows_started: coalesce(sum(s.flows_started), 0),
+        flows_completed: coalesce(sum(s.flows_completed), 0)
+      })
+      |> RepoReplica.one(organization_id: organization_id)
 
-    busiest_day = days |> Enum.map(&%{date: &1.date, messages: &1.messages || 0}) |> busiest()
+    {busiest_month, busiest_month_messages} =
+      days
+      |> group_by([s], fragment("date_trunc('month', ?)::date", s.date))
+      |> having([s], sum(s.messages) > 0)
+      |> order_by([s],
+        desc: sum(s.messages),
+        asc: fragment("date_trunc('month', ?)::date", s.date)
+      )
+      |> limit(1)
+      |> select([s], {fragment("date_trunc('month', ?)::date", s.date), sum(s.messages)})
+      |> RepoReplica.one(organization_id: organization_id) || {nil, nil}
 
-    %{
-      messages: messages,
-      inbound: total.(days, :inbound),
-      outbound: total.(days, :outbound),
-      hsm: total.(days, :hsm),
-      new_contacts: total.(days, :contacts),
-      flows_started: total.(days, :flows_started),
-      flows_completed: total.(days, :flows_completed),
-      busiest_month: busiest_month && busiest_month.date,
-      busiest_month_messages: busiest_month && busiest_month.messages,
-      busiest_day: busiest_day && busiest_day.date,
-      busiest_day_messages: busiest_day && busiest_day.messages,
+    {busiest_day, busiest_day_messages} =
+      days
+      |> where([s], s.messages > 0)
+      |> order_by([s], desc: s.messages, asc: s.date)
+      |> limit(1)
+      |> select([s], {s.date, s.messages})
+      |> RepoReplica.one(organization_id: organization_id) || {nil, nil}
+
+    Map.merge(totals, %{
+      busiest_month: busiest_month,
+      busiest_month_messages: busiest_month_messages,
+      busiest_day: busiest_day,
+      busiest_day_messages: busiest_day_messages,
       busiest_hour: busiest_hour(organization_id, first_day, last_day),
-      messages_percentile: messages_percentile(messages, first_day, last_day)
-    }
-  end
-
-  @spec busiest([map()]) :: map() | nil
-  defp busiest(periods) do
-    periods
-    |> Enum.filter(&(&1.messages > 0))
-    |> Enum.sort_by(&{-&1.messages, Date.to_gregorian_days(&1.date)})
-    |> List.first()
+      messages_percentile: messages_percentile(totals.messages, first_day, last_day)
+    })
   end
 
   # Hourly stats are in UTC; each is converted with its own date's offset to handle DST.
@@ -343,7 +340,12 @@ defmodule Glific.Wrapped do
   @spec query(map(), String.t()) :: {:ok, [map()]} | {:error, any()}
   defp query(%{conn: conn, project_id: project_id}, sql) do
     case Jobs.bigquery_jobs_query(conn, project_id,
-           body: %{query: sql, useLegacySql: false, timeoutMs: @query_timeout_ms}
+           body: %{
+             query: sql,
+             useLegacySql: false,
+             timeoutMs: @query_timeout_ms,
+             maximumBytesBilled: to_string(@max_bytes_billed)
+           }
          ) do
       {:ok, %{jobComplete: true} = response} -> {:ok, decode_rows(response)}
       {:ok, _incomplete} -> {:error, :timeout}
