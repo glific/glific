@@ -104,6 +104,8 @@ defmodule Glific.Assistants do
            status: version.status,
            is_live: version.id == assistant.active_config_version_id,
            description: version.description,
+           deprecated_at: version.deprecated_at,
+           deprecation_reason: version.deprecation_reason,
            vector_store_data: build_vector_store_data(version),
            inserted_at: version.inserted_at,
            updated_at: version.updated_at
@@ -121,7 +123,7 @@ defmodule Glific.Assistants do
   re-activated, with no new row created.
 
   Returns the updated assistant or an error if the version is not found, does not
-  belong to the assistant, or is not in `:ready` status.
+  belong to the assistant, is deprecated, or is not in `:ready` status.
 
   ## Examples
 
@@ -148,6 +150,9 @@ defmodule Glific.Assistants do
   end
 
   @spec validate_version_ready(AssistantConfigVersion.t()) :: :ok | {:error, String.t()}
+  defp validate_version_ready(%AssistantConfigVersion{deprecated_at: %DateTime{}}),
+    do: {:error, "A deprecated version cannot be set as live"}
+
   defp validate_version_ready(%AssistantConfigVersion{status: :ready}), do: :ok
 
   defp validate_version_ready(_version),
@@ -249,6 +254,31 @@ defmodule Glific.Assistants do
   end
 
   @doc """
+  Inserts an `:in_progress` new major version of the assistant from `kaapi_config`, linked to the
+  knowledge base version. The `:id` option inserts it under an id reserved beforehand.
+  """
+  @spec insert_config_copy(Assistant.t(), map(), KnowledgeBaseVersion.t() | nil, keyword()) ::
+          {:ok, AssistantConfigVersion.t()} | {:error, any()}
+  def insert_config_copy(assistant, kaapi_config, knowledge_base_version, opts \\ []) do
+    changeset =
+      assistant
+      |> build_config_version_changeset(kaapi_config, knowledge_base_version)
+      |> Ecto.Changeset.put_change(:bump_type, :major)
+
+    changeset =
+      if opts[:id], do: Ecto.Changeset.put_change(changeset, :id, opts[:id]), else: changeset
+
+    Multi.new()
+    |> Multi.insert(:config_version, changeset)
+    |> maybe_link_knowledge_base(knowledge_base_version, assistant.organization_id)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{config_version: config_version}} -> {:ok, config_version}
+      {:error, _failed, reason, _changes} -> {:error, reason}
+    end
+  end
+
+  @doc """
   Lists assistants from the unified API tables, transformed to legacy shape.
   """
 
@@ -325,7 +355,9 @@ defmodule Glific.Assistants do
     # migration, which lack a kaapi_job_id since they were synced directly
     # via the OpenAI API.
 
-    active_config_version = assistant.active_config_version
+    active_config_version =
+      assistant.active_config_version ||
+        %AssistantConfigVersion{status: nil, knowledge_base_versions: []}
 
     new_version_in_progress = assistant.config_versions != []
 
@@ -343,7 +375,7 @@ defmodule Glific.Assistants do
       output_guardrails: active_config_version.output_guardrails,
       model: active_config_version.model,
       instructions: active_config_version.prompt,
-      status: to_string(active_config_version.status),
+      status: active_config_version.status && to_string(active_config_version.status),
       new_version_in_progress: new_version_in_progress,
       live_version_label: AssistantConfigVersion.version_label(active_config_version),
       legacy: if(vector_store_data, do: vector_store_data.legacy, else: false),
@@ -802,12 +834,15 @@ defmodule Glific.Assistants do
     |> handle_update_transaction_result()
   end
 
+  @doc """
+  Registers a config version with Kaapi and marks it `:ready` with its Kaapi version number, or `:failed`.
+  """
   @spec create_kaapi_config_version(Assistant.t(), AssistantConfigVersion.t(), map()) ::
           {:ok, AssistantConfigVersion.t()} | {:error, any()}
-  defp create_kaapi_config_version(%{kaapi_uuid: nil}, _config_version, _kaapi_config),
+  def create_kaapi_config_version(%{kaapi_uuid: nil}, _config_version, _kaapi_config),
     do: {:error, "Assistant setup is still in progress"}
 
-  defp create_kaapi_config_version(assistant, config_version, kaapi_config) do
+  def create_kaapi_config_version(assistant, config_version, kaapi_config) do
     case Kaapi.create_config_version(
            assistant.kaapi_uuid,
            kaapi_config,

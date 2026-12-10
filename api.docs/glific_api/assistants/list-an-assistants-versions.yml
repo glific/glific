@@ -21,6 +21,8 @@ graphql:
           inputGuardrails
           outputGuardrails
           status
+          deprecatedAt
+          deprecationReason
           isLive
           vectorStore {
             id
@@ -54,6 +56,10 @@ docs: |
 
   ## Example response
 
+  `deprecatedAt` and `deprecationReason` are set when the version's model is being retired
+  (for example by a model migration) and are `null` otherwise. A deprecated version still
+  works in flows but cannot be set live again.
+
   `status` is `in_progress`, `ready` or `failed`. Only `ready` versions can be set live or
   chatted with.
 
@@ -73,6 +79,8 @@ docs: |
           "inputGuardrails": "[{\"type\":\"pii_remover\"}]",
           "outputGuardrails": "[]",
           "status": "ready",
+          "deprecatedAt": null,
+          "deprecationReason": null,
           "isLive": false,
           "vectorStore": {
             "id": "4",
@@ -97,6 +105,8 @@ docs: |
           "inputGuardrails": "[{\"type\":\"pii_remover\"}]",
           "outputGuardrails": "[]",
           "status": "ready",
+          "deprecatedAt": "2026-11-20T09:00:00Z",
+          "deprecationReason": "gpt-5-mini shutdown 2027-01-14",
           "isLive": true,
           "vectorStore": {
             "id": "4",
