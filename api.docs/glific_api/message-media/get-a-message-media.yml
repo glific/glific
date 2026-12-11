@@ -46,7 +46,7 @@ docs: |
 
   | Field             | Description                                                              |
   | ----------------- | ------------------------------------------------------------------------ |
-  | `url`             | Public URL the BSP fetches the file from.                                |
+  | `url`             | `gcsUrl` once uploaded, else the stored media URL.                       |
   | `sourceUrl`       | Where the file came from. For inbound media, the BSP's URL.              |
   | `thumbnail`       | Thumbnail URL, if any.                                                   |
   | `gcsUrl`          | Copy in the organization's Google Cloud Storage bucket, once uploaded.   |
