@@ -1,8 +1,8 @@
 defmodule Glific.Scripts.BackfillGupshupAppToken do
   @moduledoc """
   Fetches each active Gupshup organization's partner app token once and stores it in the
-  Gupshup credential secrets as `"app_token"`, which `PartnerAPI.get_partner_app_token/1`
-  reads instead of calling Gupshup.
+  Gupshup credential secrets as `"app_token"`, which `PartnerAPI.get_app_token/1`
+  falls back to when no universal token is available.
 
   ## Run from IEx (`gigalixir remote_console`)
 
