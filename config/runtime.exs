@@ -56,6 +56,12 @@ config :glific, Glific.RepoReplica,
   prepare: :named,
   parameters: [plan_cache_mode: "force_custom_plan"]
 
+# Releases migrate on boot; SKIP_MIGRATION_ON_BOOT=true is the escape hatch if a migration
+# leaves a deploy stuck. Dev and test run migrations through mix instead.
+config :glific,
+       :skip_migrations_on_boot,
+       config_env() != :prod or env!("SKIP_MIGRATION_ON_BOOT", :boolean, false)
+
 config :glific, :hackney_pool, max_connections: env!("HACKNEY_POOL_SIZE", :integer, 50)
 
 default_origins = [env!("REQUEST_ORIGIN", :string!), env!("REQUEST_ORIGIN_WILDCARD", :string!)]
