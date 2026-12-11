@@ -147,13 +147,13 @@ defmodule Glific.Flows.Webhook do
     |> WebhookLog.update_webhook_log(attrs)
   end
 
+  @blank_url_error "Webhook URL can't be blank"
+
   @spec method(Action.t(), FlowContext.t()) :: nil
   defp method(action, context) do
     case Request.create_body(context, action.body) do
       {:error, message} ->
-        action
-        |> Request.create_log(%{}, action.headers, context)
-        |> update_log(message)
+        record_enqueue_failure(action, context, %{}, action.headers, message)
 
       {map, body} ->
         do_oban(action, context, {map, body})
@@ -168,8 +168,34 @@ defmodule Glific.Flows.Webhook do
 
     headers = Request.add_signature(parsed_attrs.header, context.organization_id, body)
     action = Map.put(action, :url, parsed_attrs.url)
-    webhook_log = Request.create_log(action, map, parsed_attrs.header, context)
 
+    # FUNCTION nodes use `url` as the function name; GET/POST use it as the HTTP URL.
+    # A blank value is a flow-author misconfiguration. create_log/4 persists a sentinel URL
+    # so MessageWorker does not MatchError; the Oban job then fails and takes Failure.
+    case Request.create_log(action, map, parsed_attrs.header, context) do
+      {:ok, webhook_log} ->
+        if Request.blank_url?(parsed_attrs.url) do
+          update_log(webhook_log, @blank_url_error)
+        end
+
+        insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log)
+
+      {:error, changeset} ->
+        reason = "Failed to create webhook log: #{inspect(changeset.errors)}"
+        Glific.log_error(reason, false)
+        resume_after_enqueue_failure(context, action.result_name, reason)
+    end
+  end
+
+  @spec insert_webhook_job(
+          Action.t(),
+          FlowContext.t(),
+          String.t(),
+          map(),
+          map(),
+          WebhookLog.t()
+        ) :: any
+  defp insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log) do
     payload =
       %{
         method: String.downcase(action.method),
@@ -211,11 +237,52 @@ defmodule Glific.Flows.Webhook do
     end
   end
 
+  # Persists the failure on a webhook log when possible. Uses the sentinel URL from
+  # Request.create_log/4 so a blank action URL still produces an auditable row.
+  @spec record_enqueue_failure(Action.t(), FlowContext.t(), map(), map(), String.t()) :: :ok
+  defp record_enqueue_failure(action, context, body, headers, reason) do
+    case Request.create_log(action, body, headers, context) do
+      {:ok, webhook_log} ->
+        update_log(webhook_log, reason)
+        :ok
+
+      {:error, changeset} ->
+        Glific.log_error(
+          "#{reason}; also failed creating webhook log: #{inspect(changeset.errors)}",
+          false
+        )
+
+        :ok
+    end
+  end
+
+  # Last-resort resume when we cannot enqueue an Oban job (no webhook_log_id). Prefer the
+  # Oban path so wakeup runs after Action.execute returns {:wait}.
+  @spec resume_after_enqueue_failure(FlowContext.t(), String.t() | nil, String.t()) :: :ok
+  defp resume_after_enqueue_failure(context, result_name, reason) do
+    context_data = %{
+      "id" => context.id,
+      "delay" => context.delay,
+      "uuids_seen" => context.uuids_seen
+    }
+
+    handle({:error, :config, reason}, context_data, result_name)
+  end
+
   @spec do_action(String.t(), String.t(), map() | String.t(), list()) :: any
-  defp do_action("post", url, body, headers),
+  defp do_action(method, url, body, headers) do
+    if Request.blank_url?(url) do
+      {:error, @blank_url_error}
+    else
+      do_action_dispatch(method, url, body, headers)
+    end
+  end
+
+  @spec do_action_dispatch(String.t(), String.t(), map() | String.t(), list()) :: any
+  defp do_action_dispatch("post", url, body, headers),
     do: Tesla.post(url, body, headers: headers)
 
-  defp do_action("get", url, body, headers),
+  defp do_action_dispatch("get", url, body, headers),
     do:
       Tesla.get(url,
         headers: headers,
@@ -223,7 +290,7 @@ defmodule Glific.Flows.Webhook do
         opts: [adapter: [recv_timeout: 10_000]]
       )
 
-  defp do_action("function", function, fields, headers) do
+  defp do_action_dispatch("function", function, fields, headers) do
     {
       :ok,
       :function,
