@@ -21,15 +21,12 @@ defmodule GlificWeb.RateLimitPlug do
   that match nothing. Its bucket is the source address alone rather than address and path, so
   sweeping many URLs buys a caller nothing. Over the limit answers 429.
 
-  Two more modes guard password checks. `:login` is mounted on the password sign-in routes and
-  charges the organization and phone being tried, on top of the address budget the default mode
-  already charges. `:basic_auth` is called from `GlificWeb.Router.auth/2` before the shared
-  basic-auth password is compared.
+  `:login` is mounted on the password sign-in routes and charges the organization and phone being
+  tried, on top of the address budget the default mode already charges.
 
   Each limit's count is an environment variable read at boot — `RATE_LIMIT_API_UNROUTED`,
   `RATE_LIMIT_API_UNAUTHENTICATED`, `RATE_LIMIT_API_AUTHENTICATED_PER_SEC`,
-  `RATE_LIMIT_WEB_CHANNEL_API`, `RATE_LIMIT_API_LOGIN_PHONE` and
-  `RATE_LIMIT_BASIC_AUTH_IP` — while its window is fixed in `config/runtime.exs`.
+  `RATE_LIMIT_WEB_CHANNEL_API` and `RATE_LIMIT_API_LOGIN_PHONE` — while its window is fixed in `config/runtime.exs`.
   """
 
   alias GlificWeb.{Router, Tenants}
@@ -71,10 +68,6 @@ defmodule GlificWeb.RateLimitPlug do
       _ ->
         conn
     end
-  end
-
-  def call(conn, :basic_auth) do
-    rate_limit(conn, :rate_limit_basic_auth_ip, "BasicAuth: #{Tenants.remote_ip(conn)}")
   end
 
   def call(conn, _opts) do

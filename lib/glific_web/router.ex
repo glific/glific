@@ -35,8 +35,14 @@ defmodule GlificWeb.Router do
     plug(:put_secure_browser_headers)
   end
 
+  # The sign-in form and the basic-auth pages sit outside :api, so they take the same per-address
+  # budget here.
+  pipeline :unauthenticated_rate_limit do
+    plug(GlificWeb.RateLimitPlug)
+  end
+
   scope path: "/feature-flags" do
-    pipe_through([:mounted_apps, :basic_auth])
+    pipe_through([:mounted_apps, :unauthenticated_rate_limit, :auth])
     forward("/", FunWithFlags.UI.Router, namespace: "feature-flags")
   end
 
@@ -45,11 +51,6 @@ defmodule GlificWeb.Router do
     plug(GlificWeb.APIAuthPlug, otp_app: :glific)
     plug(GlificWeb.RateLimitPlug)
     # plug :debug_response
-  end
-
-  # The browser sign-in form sits outside :api, so it takes the same per-address budget here.
-  pipeline :unauthenticated_rate_limit do
-    plug(GlificWeb.RateLimitPlug)
   end
 
   pipeline :login_rate_limit do
@@ -136,7 +137,7 @@ defmodule GlificWeb.Router do
   import Phoenix.LiveDashboard.Router
 
   scope "/" do
-    pipe_through([:browser, :auth])
+    pipe_through([:browser, :unauthenticated_rate_limit, :auth])
     live_dashboard("/dashboard", metrics: GlificWeb.Telemetry, ecto_repos: [Glific.Repo])
   end
 
@@ -280,16 +281,6 @@ defmodule GlificWeb.Router do
   """
   @spec auth(any(), any()) :: any()
   def auth(conn, _opts) do
-    conn = GlificWeb.RateLimitPlug.call(conn, :basic_auth)
-
-    if conn.halted, do: conn, else: basic_auth(conn, [])
-  end
-
-  @doc """
-  Basic authentication with no rate limit, for the feature-flags UI.
-  """
-  @spec basic_auth(Plug.Conn.t(), any()) :: Plug.Conn.t()
-  def basic_auth(conn, _opts) do
     username = Application.fetch_env!(:glific, :auth_username)
     password = Application.fetch_env!(:glific, :auth_password)
     Plug.BasicAuth.basic_auth(conn, username: username, password: password)

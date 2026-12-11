@@ -295,27 +295,24 @@ defmodule GlificWeb.RateLimitPlugTest do
 
   describe "basic-auth pages" do
     setup do
-      put_limit(:rate_limit_basic_auth_ip, 3)
+      put_limit(:rate_limit_api_unauthenticated, 3)
     end
 
-    test "limits guesses at the shared password per address", %{organization_id: organization_id} do
-      statuses =
-        Enum.map(1..5, fn _ ->
-          basic_auth_request(organization_id, "198.51.100.45", "/dashboard").status
-        end)
+    test "limits guesses at the shared password per address on both pages", %{
+      organization_id: organization_id
+    } do
+      for {path, client_ip} <- [
+            {"/dashboard", "198.51.100.45"},
+            {"/feature-flags", "198.51.100.47"}
+          ] do
+        statuses =
+          Enum.map(1..5, fn _ -> basic_auth_request(organization_id, client_ip, path).status end)
 
-      assert Enum.take(statuses, 3) == [401, 401, 401]
-      assert Enum.drop(statuses, 3) == [429, 429]
+        assert Enum.take(statuses, 3) == [401, 401, 401]
+        assert Enum.drop(statuses, 3) == [429, 429]
+      end
+
       assert basic_auth_request(organization_id, "198.51.100.46", "/dashboard").status == 401
-    end
-
-    test "never limits the feature-flags page", %{organization_id: organization_id} do
-      statuses =
-        Enum.map(1..5, fn _ ->
-          basic_auth_request(organization_id, "198.51.100.47", "/feature-flags").status
-        end)
-
-      assert statuses == [401, 401, 401, 401, 401]
     end
   end
 
