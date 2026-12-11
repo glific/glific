@@ -1091,31 +1091,28 @@ defmodule Glific.Contacts do
     now = DateTime.utc_now()
     t = Glific.go_back_time(24 * 60 - 1, now, :minute)
 
-    # The expiry check is part of each UPDATE, re-evaluated on the locked row, so a contact whose
-    # reply lands between finding the expired sessions and closing them keeps its session.
-    expired =
-      Contact
-      |> where([c], c.organization_id == ^organization_id)
-      |> where([c], c.last_message_at <= ^t)
-      |> where([c], c.bsp_status in [:session, :session_and_hsm])
-      |> select([c], c.id)
-
     Repo.transaction(fn ->
-      {_count, none_ids} =
-        expired
-        |> where([c], is_nil(c.optin_time))
-        |> Repo.update_all([set: [bsp_status: :none, updated_at: now]],
-          skip_organization_id: true
+      # The expiry check is part of the UPDATE, re-evaluated on the locked row, so a contact whose
+      # reply lands between finding the expired sessions and closing them keeps its session.
+      {_count, ids} =
+        Contact
+        |> where([c], c.organization_id == ^organization_id)
+        |> where([c], c.last_message_at <= ^t)
+        |> where([c], c.bsp_status in [:session, :session_and_hsm])
+        |> select([c], c.id)
+        |> update([c],
+          set: [
+            bsp_status:
+              fragment(
+                "CASE WHEN ? IS NULL THEN 'none'::contact_provider_status_enum ELSE 'hsm'::contact_provider_status_enum END",
+                c.optin_time
+              ),
+            updated_at: ^now
+          ]
         )
+        |> Repo.update_all([], skip_organization_id: true)
 
-      {_count, hsm_ids} =
-        expired
-        |> where([c], not is_nil(c.optin_time))
-        |> Repo.update_all([set: [bsp_status: :hsm, updated_at: now]],
-          skip_organization_id: true
-        )
-
-      ContactIdentities.copy_bsp_status(none_ids ++ hsm_ids, now)
+      ContactIdentities.copy_bsp_status(ids, now)
     end)
 
     :ok
