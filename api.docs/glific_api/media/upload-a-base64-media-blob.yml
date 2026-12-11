@@ -25,10 +25,10 @@ docs: |
   option; the 20 MB request limit applies to the encoded string.
 
   Audio recordings are stored in a format WhatsApp accepts, whatever `extension` says, since
-  browsers record in their own container. WebM (Chrome, Edge) and Ogg (Firefox) are stored as
-  `.ogg` with Opus audio: Opus is copied as it is, any other codec is re-encoded to Opus, and Ogg
-  that already holds Opus is stored unchanged. MP4 (Safari) is stored as `.m4a`. Any other file
-  keeps the given extension.
+  browsers record in their own container. WebM (Chrome, Edge), Ogg (Firefox) and MP4 (Safari)
+  are all stored as `.ogg` with Opus audio: Opus is copied as it is, any other codec (such as
+  Safari's AAC) is re-encoded to Opus, and Ogg that already holds Opus is stored unchanged. Any
+  other file keeps the given extension.
 
   **Role:** staff
 

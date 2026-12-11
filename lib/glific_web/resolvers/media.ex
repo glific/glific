@@ -95,10 +95,9 @@ defmodule GlificWeb.Resolvers.Media do
   @spec store_blob(binary(), String.t(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   defp store_blob(blob, extension, uuid) do
-    case AudioFormat.container(blob) |> IO.inspect(label: "CONTAINER") do
+    case AudioFormat.container(blob) do
       :ogg -> store_ogg(blob, uuid)
-      :webm -> convert_to_ogg_opus(blob, uuid)
-      :mp4 -> write_local(blob, "m4a", uuid)
+      container when container in [:webm, :mp4] -> convert_to_ogg_opus(blob, uuid)
       :unknown -> write_local(blob, extension, uuid)
     end
   end
@@ -106,7 +105,7 @@ defmodule GlificWeb.Resolvers.Media do
   @spec store_ogg(binary(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   defp store_ogg(blob, uuid) do
-    if AudioFormat.opus?(blob) |> IO.inspect(label: "IS_OPUS"),
+    if AudioFormat.opus?(blob),
       do: write_local(blob, "ogg", uuid),
       else: convert_to_ogg_opus(blob, uuid)
   end
@@ -119,7 +118,8 @@ defmodule GlificWeb.Resolvers.Media do
   end
 
   # WhatsApp accepts Ogg only with Opus. Opus audio is copied into Ogg rather than re-encoded,
-  # so a browser recording loses nothing; any other codec is re-encoded to Opus.
+  # so a browser recording loses nothing; any other codec is re-encoded to Opus. Safari's AAC
+  # comes in a fragmented MP4, which Meta's media check rejects, so it is re-encoded too.
   @spec convert_to_ogg_opus(binary(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   defp convert_to_ogg_opus(blob, uuid) do

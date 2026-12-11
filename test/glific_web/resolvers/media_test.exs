@@ -177,6 +177,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
     @webm_vorbis <<0x1A, 0x45, 0xDF, 0xA3>> <> "tracks A_VORBIS audio"
     @ogg_opus "OggS" <> :binary.copy(<<0>>, 22) <> <<1, 19>> <> "OpusHead audio"
     @ogg_vorbis "OggS" <> :binary.copy(<<0>>, 22) <> <<1, 30>> <> <<1>> <> "vorbis audio"
+    @mp4_aac <<0, 0, 0, 32>> <> "ftypiso5 hlsf cmfc mp4a audio"
 
     defp upload_blob(blob, extension, user, organization_id) do
       Media.upload_blob(
@@ -211,7 +212,8 @@ defmodule GlificWeb.Resolvers.MediaTest do
     for {name, recording, expected_codec} <- [
           {"copies the Opus audio of a WebM recording into Ogg", @webm_opus, "copy"},
           {"re-encodes the non-Opus audio of a WebM recording to Opus", @webm_vorbis, "libopus"},
-          {"re-encodes the non-Opus audio of an Ogg recording to Opus", @ogg_vorbis, "libopus"}
+          {"re-encodes the non-Opus audio of an Ogg recording to Opus", @ogg_vorbis, "libopus"},
+          {"re-encodes the AAC audio of an MP4 recording to Opus", @mp4_aac, "libopus"}
         ] do
       @recording recording
       @expected_codec expected_codec
@@ -263,19 +265,6 @@ defmodule GlificWeb.Resolvers.MediaTest do
         assert {:ok, remote} = upload_blob(@ogg_opus, "mp3", user, organization_id)
         assert String.ends_with?(remote, ".ogg")
         assert_received {:uploaded, _local, @ogg_opus}
-      end
-    end
-
-    test "uploads an MP4 recording unchanged as .m4a", %{
-      user: user,
-      organization_id: organization_id
-    } do
-      mp4 = <<0, 0, 0, 28>> <> "ftypM4A aac"
-
-      with_mocks([recording_gcs(self())]) do
-        assert {:ok, remote} = upload_blob(mp4, "mp3", user, organization_id)
-        assert String.ends_with?(remote, ".m4a")
-        assert_received {:uploaded, _local, ^mp4}
       end
     end
 
