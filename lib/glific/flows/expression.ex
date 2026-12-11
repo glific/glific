@@ -349,11 +349,8 @@ defmodule Glific.Flows.Expression do
         {:cont, {:ok, [{:text, text} | acc]}}
 
       {:expr, src}, {:ok, acc} ->
-        with {:ok, ast} <- parse(src, false),
-             :ok <- check_size(ast),
-             :ok <- safe_shape(ast) do
-          {:cont, {:ok, [{:expr, ast} | acc]}}
-        else
+        case checked_ast(src, false) do
+          {:ok, ast} -> {:cont, {:ok, [{:expr, ast} | acc]}}
           {:error, _} = err -> {:halt, err}
         end
     end)
@@ -825,11 +822,23 @@ defmodule Glific.Flows.Expression do
   # instead of raising out of a function specced to return {:ok, _} | {:error, _}.
   @spec eval_expr(String.t(), binding()) :: {:ok, String.t()} | {:error, String.t()}
   defp eval_expr(src, bindings) do
-    with {:ok, ast} <- parse(src, true),
-         :ok <- check_size(ast),
-         :ok <- safe_shape(ast) do
+    with {:ok, ast} <- checked_ast(src, true) do
       isolated(fn -> to_output(eval_node(ast, bindings)) end)
     end
+  end
+
+  # These checks run outside `isolated/1`, so a malformed AST shape they did not
+  # anticipate must still fail closed instead of raising out of eval/compile.
+  @spec checked_ast(String.t(), boolean()) :: {:ok, Macro.t()} | {:error, String.t()}
+  defp checked_ast(src, atoms_only?) do
+    with {:ok, ast} <- parse(src, atoms_only?),
+         :ok <- check_size(ast),
+         :ok <- safe_shape(ast) do
+      {:ok, ast}
+    end
+  rescue
+    exception ->
+      {:error, "unsupported expression (#{Glific.SafeLog.safe_inspect(exception.__struct__)})"}
   end
 
   # Bounded: an interpreter prevents RCE, not runaway CPU/memory.
