@@ -66,7 +66,8 @@ defmodule GlificWeb.Resolvers.Media do
   end
 
   @doc """
-  Upload a blob encoded in base64 given its extension
+  Upload a blob encoded in base64, stored in a WhatsApp-supported format when its bytes are a
+  recognised audio container, otherwise under the given extension.
   """
   @spec upload_blob(Absinthe.Resolution.t(), map(), %{context: map()}) ::
           {:ok, any} | {:error, any}
@@ -76,17 +77,67 @@ defmodule GlificWeb.Resolvers.Media do
         %{context: %{current_user: user}}
       ) do
     uuid = Ecto.UUID.generate()
+    blob = Base.decode64!(media)
 
-    # first decode blob and store in temp file
+    with {:ok, local_file, stored_extension} <- store_blob(blob, extension, uuid) do
+      remote = remote_name(user, stored_extension, uuid)
+
+      local_file
+      |> GcsWorker.upload_media(remote, organization_id)
+      |> handle_response()
+    end
+  end
+
+  # The client's extension is not trusted: browsers record WebM (Chrome), Ogg (Firefox) or MP4
+  # (Safari) whatever type the recorder is asked for, and WhatsApp checks the bytes.
+  @spec store_blob(binary(), String.t(), Ecto.UUID.t()) ::
+          {:ok, String.t(), String.t()} | {:error, String.t()}
+  defp store_blob(blob, extension, uuid) do
+    case blob_format(blob) do
+      :webm -> rewrap_webm_as_ogg(blob, uuid)
+      :ogg -> write_local(blob, "ogg", uuid)
+      :mp4 -> write_local(blob, "m4a", uuid)
+      :unknown -> write_local(blob, extension, uuid)
+    end
+  end
+
+  @spec blob_format(binary()) :: :webm | :ogg | :mp4 | :unknown
+  defp blob_format(<<0x1A, 0x45, 0xDF, 0xA3, _rest::binary>>), do: :webm
+  defp blob_format(<<"OggS", _rest::binary>>), do: :ogg
+  defp blob_format(<<_box_size::binary-size(4), "ftyp", _rest::binary>>), do: :mp4
+  defp blob_format(_blob), do: :unknown
+
+  @spec write_local(binary(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
+  defp write_local(blob, extension, uuid) do
     local_file = local_name(extension, uuid)
+    File.write!(local_file, blob)
+    {:ok, local_file, extension}
+  end
 
-    File.write!(
-      local_file,
-      Base.decode64!(media)
-    )
+  # WhatsApp rejects WebM but accepts Opus in Ogg, and a browser's WebM recording is already
+  # Opus, so the stream is copied into an Ogg container rather than re-encoded.
+  @spec rewrap_webm_as_ogg(binary(), Ecto.UUID.t()) ::
+          {:ok, String.t(), String.t()} | {:error, String.t()}
+  defp rewrap_webm_as_ogg(blob, uuid) do
+    {:ok, webm_file, _extension} = write_local(blob, "webm", uuid)
+    ogg_file = local_name("ogg", uuid)
+    ffmpeg_args = ["-y", "-i", webm_file, "-vn", "-c:a", "copy", "-f", "ogg", ogg_file]
+    result = System.cmd("ffmpeg", ffmpeg_args, stderr_to_stdout: true)
+    File.rm(webm_file)
 
-    GcsWorker.upload_media(local_file, remote_name(user, extension, uuid), organization_id)
-    |> handle_response()
+    case result do
+      {_output, 0} ->
+        {:ok, ogg_file, "ogg"}
+
+      {output, exit_code} ->
+        File.rm(ogg_file)
+
+        Glific.log_error(
+          "Recording conversion to Ogg failed with exit code #{exit_code}: #{String.slice(output, -500, 500)}"
+        )
+
+        {:error, "Could not convert the recording to a supported audio format"}
+    end
   end
 
   @spec local_name(String.t(), Ecto.UUID.t()) :: String.t()
