@@ -25,9 +25,10 @@ docs: |
   option; the 20 MB request limit applies to the encoded string.
 
   Audio recordings are stored in a format WhatsApp accepts, whatever `extension` says, since
-  browsers record in their own container: WebM (Chrome, Edge) is re-wrapped into Ogg without
-  re-encoding and stored as `.ogg`, Ogg (Firefox) is stored as `.ogg`, and MP4 (Safari) as
-  `.m4a`. Any other file keeps the given extension.
+  browsers record in their own container. WebM (Chrome, Edge) and Ogg (Firefox) are stored as
+  `.ogg` with Opus audio: Opus is copied as it is, any other codec is re-encoded to Opus, and Ogg
+  that already holds Opus is stored unchanged. MP4 (Safari) is stored as `.m4a`. Any other file
+  keeps the given extension.
 
   **Role:** staff
 
@@ -53,7 +54,7 @@ docs: |
   Errors are top-level, and `uploadBlob` is `null`:
 
   - `media` is not valid base64: the request fails with an error.
-  - `Could not convert the recording to a supported audio format`: a WebM recording could not
-    be re-wrapped into Ogg.
+  - `Could not convert the recording to a supported audio format`: a recording could not be
+    converted to Ogg with Opus audio.
   - `Something went wrong ...`: the upload to Google Cloud Storage failed.
   - A user without the staff role gets `Unauthorized`.

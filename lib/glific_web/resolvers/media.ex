@@ -2,7 +2,9 @@ defmodule GlificWeb.Resolvers.Media do
   @moduledoc """
   Resolver to deal with file uploads, which we send directly to GCS
   """
-  alias Glific.{GCS.GcsWorker, Users.User}
+  alias Glific.AudioFormat
+  alias Glific.GCS.GcsWorker
+  alias Glific.Users.User
 
   @doc """
   Upload a file given its extension.
@@ -93,19 +95,21 @@ defmodule GlificWeb.Resolvers.Media do
   @spec store_blob(binary(), String.t(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   defp store_blob(blob, extension, uuid) do
-    case blob_format(blob) do
-      :webm -> rewrap_webm_as_ogg(blob, uuid)
-      :ogg -> write_local(blob, "ogg", uuid)
+    case AudioFormat.container(blob) |> IO.inspect(label: "CONTAINER") do
+      :ogg -> store_ogg(blob, uuid)
+      :webm -> convert_to_ogg_opus(blob, uuid)
       :mp4 -> write_local(blob, "m4a", uuid)
       :unknown -> write_local(blob, extension, uuid)
     end
   end
 
-  @spec blob_format(binary()) :: :webm | :ogg | :mp4 | :unknown
-  defp blob_format(<<0x1A, 0x45, 0xDF, 0xA3, _rest::binary>>), do: :webm
-  defp blob_format(<<"OggS", _rest::binary>>), do: :ogg
-  defp blob_format(<<_box_size::binary-size(4), "ftyp", _rest::binary>>), do: :mp4
-  defp blob_format(_blob), do: :unknown
+  @spec store_ogg(binary(), Ecto.UUID.t()) ::
+          {:ok, String.t(), String.t()} | {:error, String.t()}
+  defp store_ogg(blob, uuid) do
+    if AudioFormat.opus?(blob) |> IO.inspect(label: "IS_OPUS"),
+      do: write_local(blob, "ogg", uuid),
+      else: convert_to_ogg_opus(blob, uuid)
+  end
 
   @spec write_local(binary(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
   defp write_local(blob, extension, uuid) do
@@ -114,16 +118,18 @@ defmodule GlificWeb.Resolvers.Media do
     {:ok, local_file, extension}
   end
 
-  # WhatsApp rejects WebM but accepts Opus in Ogg, and a browser's WebM recording is already
-  # Opus, so the stream is copied into an Ogg container rather than re-encoded.
-  @spec rewrap_webm_as_ogg(binary(), Ecto.UUID.t()) ::
+  # WhatsApp accepts Ogg only with Opus. Opus audio is copied into Ogg rather than re-encoded,
+  # so a browser recording loses nothing; any other codec is re-encoded to Opus.
+  @spec convert_to_ogg_opus(binary(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
-  defp rewrap_webm_as_ogg(blob, uuid) do
-    {:ok, webm_file, _extension} = write_local(blob, "webm", uuid)
+  defp convert_to_ogg_opus(blob, uuid) do
+    {:ok, source_file, _extension} = write_local(blob, "recording", uuid)
     ogg_file = local_name("ogg", uuid)
-    ffmpeg_args = ["-y", "-i", webm_file, "-vn", "-c:a", "copy", "-f", "ogg", ogg_file]
+    audio_codec = if AudioFormat.opus?(blob), do: "copy", else: "libopus"
+    IO.puts("audio_codec #{audio_codec}")
+    ffmpeg_args = ["-y", "-i", source_file, "-vn", "-c:a", audio_codec, "-f", "ogg", ogg_file]
     result = System.cmd("ffmpeg", ffmpeg_args, stderr_to_stdout: true)
-    File.rm(webm_file)
+    File.rm(source_file)
 
     case result do
       {_output, 0} ->
@@ -133,7 +139,7 @@ defmodule GlificWeb.Resolvers.Media do
         File.rm(ogg_file)
 
         Glific.log_error(
-          "Recording conversion to Ogg failed with exit code #{exit_code}: #{String.slice(output, -500, 500)}"
+          "Recording conversion to Ogg Opus failed with exit code #{exit_code}: #{String.slice(output, -500, 500)}"
         )
 
         {:error, "Could not convert the recording to a supported audio format"}
