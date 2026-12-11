@@ -76,7 +76,7 @@ jobs:
           otp-version: ${{ env.OTP_VERSION }}
 
       - name: Cache node modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         id: yarn-cache
         with:
           path: |
@@ -101,7 +101,7 @@ jobs:
           sudo apt-get install -y mkcert
 
       - name: Cache Elixir deps and build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             deps
