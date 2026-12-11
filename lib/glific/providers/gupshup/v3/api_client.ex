@@ -27,8 +27,8 @@ defmodule Glific.Providers.Gupshup.V3.ApiClient do
 
   @spec headers(non_neg_integer()) :: {:ok, list()} | {:error, String.t()}
   defp headers(org_id) do
-    with {:ok, %{app_token: app_token}} <- PartnerAPI.get_app_token(org_id) do
-      {:ok, [authorization: app_token]}
+    with {:ok, authorization} <- PartnerAPI.app_authorization(org_id) do
+      {:ok, [authorization: authorization]}
     end
   end
 
