@@ -138,7 +138,10 @@ defmodule GlificWeb.Router do
   scope "/" do
     pipe_through([:api, :api_protected])
 
-    forward("/api", Absinthe.Plug, schema: GlificWeb.Schema)
+    forward("/api", Absinthe.Plug,
+      schema: GlificWeb.Schema,
+      pipeline: {GlificWeb.Schema.Phase.OperationName, :plug_pipeline}
+    )
   end
 
   pipeline :bsp_webhook do
