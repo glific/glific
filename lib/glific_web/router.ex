@@ -47,6 +47,11 @@ defmodule GlificWeb.Router do
     # plug :debug_response
   end
 
+  # The browser sign-in form sits outside :api, so it takes the same per-address budget here.
+  pipeline :unauthenticated_rate_limit do
+    plug(GlificWeb.RateLimitPlug)
+  end
+
   pipeline :login_rate_limit do
     plug(GlificWeb.RateLimitPlug, :login)
   end
@@ -293,12 +298,14 @@ defmodule GlificWeb.Router do
   ## Authentication routes
 
   scope "/", GlificWeb do
-    pipe_through([:phx_browser, :redirect_if_user_is_authenticated])
-    get("/users/log_in", UserSessionController, :new)
-  end
+    pipe_through([
+      :phx_browser,
+      :redirect_if_user_is_authenticated,
+      :unauthenticated_rate_limit,
+      :login_rate_limit
+    ])
 
-  scope "/", GlificWeb do
-    pipe_through([:phx_browser, :redirect_if_user_is_authenticated, :login_rate_limit])
+    get("/users/log_in", UserSessionController, :new)
     post("/users/log_in", UserSessionController, :create)
   end
 

@@ -62,6 +62,7 @@ docs: |
     `{ "error": { "status": 401, "message": "Invalid phone or password" } }`.
   - `403`: the organization is suspended or paused, with a message saying so and pointing to
     support@glific.org.
-  - `429`: too many login attempts, either from this IP address (more than 10 in a minute) or
-    for this phone number in this organization (more than 10 in 15 minutes). The body is plain
-    text, `Rate limit exceeded`, not JSON. Every attempt counts, including correct ones.
+  - `429`: too many requests, either from this IP address (more than 100 in a minute, shared
+    with every other endpoint called without a token) or login attempts for
+    this phone number in this organization (more than 60 in a minute). The body is plain text,
+    `Rate limit exceeded`, not JSON. Every attempt counts, including correct ones.

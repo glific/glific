@@ -183,7 +183,7 @@ defmodule GlificWeb.RateLimitPlugTest do
 
   describe "password sign-in" do
     setup do
-      put_limit(:rate_limit_api_login_ip, 3)
+      put_limit(:rate_limit_api_unauthenticated, 3)
       put_limit(:rate_limit_api_login_phone, 1_000)
     end
 
@@ -201,7 +201,7 @@ defmodule GlificWeb.RateLimitPlugTest do
     test "limits attempts on one phone however many addresses they come from", %{
       organization_id: organization_id
     } do
-      put_limit(:rate_limit_api_login_ip, 1_000)
+      put_limit(:rate_limit_api_unauthenticated, 1_000)
       put_limit(:rate_limit_api_login_phone, 3)
 
       statuses =
@@ -229,9 +229,7 @@ defmodule GlificWeb.RateLimitPlugTest do
       assert conn.status == 429
     end
 
-    test "limits the browser sign-in form but not the page that shows it", %{
-      organization_id: organization_id
-    } do
+    test "limits the browser sign-in form per address", %{organization_id: organization_id} do
       post_statuses =
         Enum.map(1..5, fn _ ->
           build_conn()
@@ -242,6 +240,13 @@ defmodule GlificWeb.RateLimitPlugTest do
         end)
 
       assert Enum.drop(post_statuses, 3) == [429, 429]
+    end
+
+    test "never charges the page that shows the sign-in form to the phone budget", %{
+      organization_id: organization_id
+    } do
+      put_limit(:rate_limit_api_unauthenticated, 1_000)
+      put_limit(:rate_limit_api_login_phone, 1)
 
       get_statuses =
         Enum.map(1..5, fn _ ->
@@ -255,7 +260,26 @@ defmodule GlificWeb.RateLimitPlugTest do
       refute 429 in get_statuses
     end
 
-    test "never charges token renewal to the sign-in budget", %{organization_id: organization_id} do
+    test "shares the address budget across the whole public block", %{
+      organization_id: organization_id
+    } do
+      statuses =
+        Enum.map(1..5, fn _ ->
+          build_conn()
+          |> Plug.Conn.assign(:organization_id, organization_id)
+          |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.48")
+          |> post("/api/v1/session/renew")
+          |> Map.fetch!(:status)
+        end)
+
+      assert Enum.drop(statuses, 3) == [429, 429]
+      assert api_login(organization_id, "198.51.100.48", "919000008").status == 429
+    end
+
+    test "never charges token renewal to the phone budget", %{organization_id: organization_id} do
+      put_limit(:rate_limit_api_unauthenticated, 1_000)
+      put_limit(:rate_limit_api_login_phone, 1)
+
       statuses =
         Enum.map(1..6, fn _ ->
           build_conn()

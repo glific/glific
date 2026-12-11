@@ -100,15 +100,14 @@ config :glific,
   # Per signed-in user, across the whole API. Replaces MAX_RATE_LIMIT_REQUEST.
   rate_limit_api_authenticated_per_sec:
     rate_limit.("RATE_LIMIT_API_AUTHENTICATED_PER_SEC", 1_000, 80),
-  # Per address, across every unauthenticated endpoint. 300 rather than the old 50, because that
-  # 50 was per address *and path*, and offices sit behind one egress.
-  rate_limit_api_unauthenticated: rate_limit.("RATE_LIMIT_API_UNAUTHENTICATED", 60_000, 300),
+  # Per address, across every unauthenticated endpoint, the browser sign-in form included. One
+  # budget for the address rather than per path, because offices sit behind one egress.
+  rate_limit_api_unauthenticated: rate_limit.("RATE_LIMIT_API_UNAUTHENTICATED", 60_000, 100),
   # Staff registration OTP, per phone.
   rate_limit_api_otp: rate_limit.("RATE_LIMIT_API_OTP", 30_000, 1),
-  # Password sign-in attempts per address, across both login endpoints.
-  rate_limit_api_login_ip: rate_limit.("RATE_LIMIT_API_LOGIN_IP", 60_000, 10),
-  # Attempts per organization and phone, so spreading guesses across addresses buys nothing.
-  rate_limit_api_login_phone: rate_limit.("RATE_LIMIT_API_LOGIN_PHONE", 900_000, 10),
+  # Sign-in attempts per organization and phone, so spreading guesses across addresses buys
+  # nothing.
+  rate_limit_api_login_phone: rate_limit.("RATE_LIMIT_API_LOGIN_PHONE", 60_000, 60),
   # Requests to LiveDashboard, behind basic auth, per address.
   rate_limit_basic_auth_ip: rate_limit.("RATE_LIMIT_BASIC_AUTH_IP", 60_000, 20),
   # The web channel is embedded on public sites, where a school, office or carrier NAT fronts many
