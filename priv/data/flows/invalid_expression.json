@@ -53,7 +53,7 @@
             "category_uuid": "40831cd7-f3d1-4f61-8cff-cb9640b2e0d1"
           }
         ],
-        "operand": "<%= \"Repo.get()\" %>",
+        "operand": "<%= Repo.get() %>",
         "categories": [
           {
             "name": "1",
@@ -119,7 +119,7 @@
       "router": {
         "type": "switch",
         "cases": [],
-        "operand": "<% = \"3 + a\" %>",
+        "operand": "<%= 3 + %>",
         "categories": [
           {
             "name": "All Responses",

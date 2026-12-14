@@ -2396,14 +2396,9 @@ source: https://glific.github.io/docs/docs/Product%20Features/Flows/Flow%20Actio
 
 📖 Source: https://glific.github.io/docs/docs/Product%20Features/Flows/Flow%20Actions/Split%20By/Custom%20Expression/
 
-Elixir syntax — not FLOIP or Liquid. Entry: `Glific.execute_eex/1`. There are **two evaluators**, selected per org by the `:safe_expressions` FunWithFlags flag:
+Elixir syntax — not FLOIP or Liquid. Entry: `Glific.execute_eex/1`, which runs every expression through `Glific.Flows.Expression.eval/1`: a fail-closed allowlist **interpreter**. It never calls `EEx.eval_string/1` or `Code.eval_quoted/2` — it walks and executes the parsed AST, and anything outside the allowlist is rejected.
 
-| Flag | Path | Behaviour |
-| --- | --- | --- |
-| on | `Glific.Flows.Expression.interpret/1` | Fail-closed allowlist **interpreter**. Never calls `EEx.eval_string/1` or `Code.eval_quoted/2` — it walks and executes the same AST. Anything outside the allowlist is rejected. |
-| off | `legacy_eval/1` | `suspicious_code/1` denylist, then `EEx.eval_string/1`. A denylist hit returns `"Suspicious Code. Please change your code. …"`. |
-
-Both paths return `"Invalid Code"` on `EEx.SyntaxError` or any other exception, and emit AppSignal telemetry tagged by `path` (safe / legacy / denylist) and `status` (ok / error / blocked / syntax).
+A rejected or failing expression returns `"Invalid Code"`. Each evaluation emits AppSignal telemetry (`flow_expression_eval_count`, `flow_expression_eval_latency`) tagged by `status` (ok / error).
 
 
 - Modules: `String`, `Decimal`, `Enum`, `List`, `Map`, `MapSet`, `Integer`, `Float`, `URI`, `Jason`, `Date`, `Time`, `DateTime`, `NaiveDateTime`, `Calendar.strftime/2`, `Timex` (incl. `Timex.Timezone.convert/2`), `Regex`, plus `Glific.send_template/2` and a handful of per-NGO `Glific.Clients.*` template helpers. Module resolution goes through `@mfa` only, keyed on the *literal* alias — `alias System, as: Timex` cannot smuggle a call through.
@@ -2411,7 +2406,7 @@ Both paths return `"Invalid Code"` on `EEx.SyntaxError` or any other exception, 
 - Control flow: `if`, `case`, `with`, and single-clause anonymous functions of arity 1–2. Function-capture shorthand (`&String.upcase/1`) is rejected — write `&String.upcase(&1)`.
 - Everything else — `System`, `File`, `:os`, `apply/3`, `alias`, `import`, computed module names, multi-clause `fn` — has no clause in `eval_node/2` and falls to the rejecting catch-all.
 
-`Glific.validate_flow_expression/2` runs the matching validator at publish/import time, so authors get the error before the flow goes live.
+`Glific.validate_flow_expression/1` runs the interpreter's validator at publish/import time, so authors get the error before the flow goes live.
 
 Variable pre-parse is regex-based (`message_vars_parser.ex`) — up to 4 levels of `.`-nested paths; undefined references return **the literal string** (e.g. `"@contact.fields.nonexistent"`), not nil. Flow does not crash. `@contact.language` and `@contact.in_groups` (aliased as `@contact.groups`) are special-cased.
 
@@ -2444,7 +2439,7 @@ source: https://glific.github.io/docs/docs/Product%20Features/Flows/Flow%20Actio
 Action type `"set_contact_field"`. Runs:
 
 1. `MessageVarParser.parse` on both name and value.
-2. Optional `Glific.execute_eex` on the final value (so `<%= @contact.fields.counter + 1 %>` works) — via the safe interpreter or legacy EEx depending on the org's `:safe_expressions` flag (§17.2).
+2. Optional `Glific.execute_eex` on the final value (so `<%= @contact.fields.counter + 1 %>` works) — via the safe interpreter (§17.2).
 
 **Only updates the current flowing contact** — no cross-contact writes.
 

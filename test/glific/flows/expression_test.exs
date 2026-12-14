@@ -154,6 +154,16 @@ defmodule Glific.Flows.ExpressionTest do
       assert {:error, _} = Expression.eval("<%= div(5, 0) %>")
     end
 
+    test "a malformed shape the checks do not anticipate fails closed instead of raising" do
+      template = "<%= cond do: 1 %>"
+
+      assert {:error, "unsupported expression (Protocol.UndefinedError)"} =
+               Expression.eval(template)
+
+      assert {:error, "unsupported expression (Protocol.UndefinedError)"} =
+               Expression.validate(template)
+    end
+
     test "rejects invalid syntax; an unbound variable is nil (empty)" do
       assert {:error, _} = Expression.eval("<%= 4 + %>")
       assert {:ok, ""} = Expression.eval("<%= @missing %>", %{})

@@ -647,11 +647,11 @@ defmodule Glific.Flows.Action do
 
   @doc """
   Validate every author-authored expression field on an action against the same
-  guard the runtime uses (`Glific.validate_flow_expression/2`). All of these
+  guard the runtime uses (`Glific.validate_flow_expression/1`). All of these
   fields reach `Glific.execute_eex/1` at runtime. Blank fields are ignored.
   """
-  @spec validate_expressions(Action.t(), list(), map()) :: list()
-  def validate_expressions(action, errors, flow) do
+  @spec validate_expressions(Action.t(), list()) :: list()
+  def validate_expressions(action, errors) do
     [
       {action.value, "Action value"},
       {action.enter_flow_expression, "Enter flow expression"},
@@ -660,7 +660,7 @@ defmodule Glific.Flows.Action do
     ]
     |> Enum.concat(run_result_expressions(action))
     |> Enum.reduce(errors, fn {expression, label}, errors ->
-      case Glific.validate_flow_expression(expression, flow.organization_id) do
+      case Glific.validate_flow_expression(expression) do
         :ok ->
           errors
 

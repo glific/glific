@@ -191,10 +191,7 @@ defmodule Glific.Flows.Node do
     # clauses above do not cover these.
     errors =
       node.actions
-      |> Enum.reduce(
-        errors,
-        &Action.validate_expressions(&1, &2, flow)
-      )
+      |> Enum.reduce(errors, &Action.validate_expressions/2)
 
     errors =
       node.exits
