@@ -52,4 +52,36 @@ defmodule Glific.AudioFormatTest do
       refute AudioFormat.opus?("A_OPUS OpusHead")
     end
   end
+
+  describe "video?/1" do
+    test "is true for WebM naming a video codec, and false for audio-only WebM" do
+      assert AudioFormat.video?(@ebml_magic <> "tracks V_VP8 A_OPUS")
+      assert AudioFormat.video?(@ebml_magic <> "tracks V_AV1")
+      refute AudioFormat.video?(@ebml_magic <> "tracks A_OPUS")
+    end
+
+    test "is true for MP4 with a video handler, wherever its index sits" do
+      video_handler = "hdlr" <> <<0::64>> <> "vide"
+
+      assert AudioFormat.video?(<<0, 0, 0, 28>> <> "ftypisom " <> video_handler)
+
+      assert AudioFormat.video?(
+               <<0, 0, 0, 28>> <> "ftypisom" <> :binary.copy(<<0>>, 8192) <> video_handler
+             )
+    end
+
+    test "is false for MP4 whose only handler is for sound, or that is cut short" do
+      refute AudioFormat.video?(<<0, 0, 0, 28>> <> "ftypiso5 hdlr" <> <<0::64>> <> "soun")
+      refute AudioFormat.video?(<<0, 0, 0, 28>> <> "ftypiso5 hdlr" <> <<0::32>>)
+    end
+
+    test "is true for Ogg carrying a Theora stream, and false for Ogg audio" do
+      assert AudioFormat.video?(@ogg_page_header <> <<1, 42>> <> <<0x80>> <> "theora")
+      refute AudioFormat.video?(@ogg_page_header <> <<1, 19>> <> "OpusHead")
+    end
+
+    test "is false for anything that is not WebM, Ogg or MP4" do
+      refute AudioFormat.video?("RIFF V_VP8 vide theora")
+    end
+  end
 end

@@ -27,8 +27,8 @@ docs: |
   Audio recordings are stored in a format WhatsApp accepts, whatever `extension` says, since
   browsers record in their own container. WebM (Chrome, Edge), Ogg (Firefox) and MP4 (Safari)
   are all stored as `.ogg` with Opus audio: Opus is copied as it is, any other codec (such as
-  Safari's AAC) is re-encoded to Opus, and Ogg that already holds Opus is stored unchanged. Any
-  other file keeps the given extension.
+  Safari's AAC) is re-encoded to Opus, and Ogg that already holds Opus is stored unchanged. A
+  file with a video track, and any other file, keeps its bytes and the given extension.
 
   **Role:** staff
 

@@ -174,10 +174,6 @@ defmodule GlificWeb.Resolvers.MediaTest do
 
   describe "upload_blob/3" do
     @webm_opus <<0x1A, 0x45, 0xDF, 0xA3>> <> "tracks A_OPUS audio"
-    @webm_vorbis <<0x1A, 0x45, 0xDF, 0xA3>> <> "tracks A_VORBIS audio"
-    @ogg_opus "OggS" <> :binary.copy(<<0>>, 22) <> <<1, 19>> <> "OpusHead audio"
-    @ogg_vorbis "OggS" <> :binary.copy(<<0>>, 22) <> <<1, 30>> <> <<1>> <> "vorbis audio"
-    @mp4_aac <<0, 0, 0, 32>> <> "ftypiso5 hlsf cmfc mp4a audio"
 
     defp upload_blob(blob, extension, user, organization_id) do
       Media.upload_blob(
@@ -195,84 +191,41 @@ defmodule GlificWeb.Resolvers.MediaTest do
        end}
     end
 
-    # CI has no ffmpeg; stand in for it by writing the Ogg it would produce.
-    defp converting_ffmpeg(test_pid) do
-      {System, [:passthrough],
-       cmd: fn "ffmpeg", args, _opts ->
-         send(test_pid, {:ffmpeg, args})
-         args |> List.last() |> File.write!("OggS converted")
-         {"", 0}
-       end}
-    end
-
-    defp audio_codec(args) do
-      args |> Enum.drop_while(&(&1 != "-c:a")) |> Enum.at(1)
-    end
-
-    for {name, recording, expected_codec} <- [
-          {"copies the Opus audio of a WebM recording into Ogg", @webm_opus, "copy"},
-          {"re-encodes the non-Opus audio of a WebM recording to Opus", @webm_vorbis, "libopus"},
-          {"re-encodes the non-Opus audio of an Ogg recording to Opus", @ogg_vorbis, "libopus"},
-          {"re-encodes the AAC audio of an MP4 recording to Opus", @mp4_aac, "libopus"}
-        ] do
-      @recording recording
-      @expected_codec expected_codec
-
-      test name, %{user: user, organization_id: organization_id} do
-        test_pid = self()
-
-        with_mocks([recording_gcs(test_pid), converting_ffmpeg(test_pid)]) do
-          assert {:ok, remote} = upload_blob(@recording, "mp3", user, organization_id)
-          assert String.ends_with?(remote, ".ogg")
-
-          assert_received {:ffmpeg, args}
-          assert audio_codec(args) == @expected_codec
-
-          flag_pairs = Enum.chunk_every(args, 2, 1)
-          assert ["-map_metadata", "-1"] in flag_pairs
-          assert ["-ar", "48000"] in flag_pairs == (@expected_codec == "libopus")
-          refute args |> Enum.at(2) |> File.exists?()
-
-          assert_received {:uploaded, ogg_file, "OggS converted"}
-          assert String.ends_with?(ogg_file, ".ogg")
-        end
-      end
-    end
-
-    test "returns an error and uploads nothing when the conversion fails", %{
+    test "uploads a converted recording under its new extension", %{
       user: user,
       organization_id: organization_id
     } do
       test_pid = self()
 
-      # No GCS mock: a failed conversion must never reach the upload.
-      with_mock System, [:passthrough],
-        cmd: fn "ffmpeg", args, _opts ->
-          send(test_pid, {:ffmpeg, args})
-          {"Invalid data found when processing input", 1}
-        end do
-        assert {:error, "Could not convert the recording to a supported audio format"} =
-                 upload_blob(@webm_opus, "mp3", user, organization_id)
-
-        assert_received {:ffmpeg, args}
-        refute args |> Enum.at(2) |> File.exists?()
-        refute args |> List.last() |> File.exists?()
+      # CI has no ffmpeg; stand in for it by writing the Ogg it would produce.
+      with_mocks([
+        recording_gcs(test_pid),
+        {System, [:passthrough],
+         cmd: fn "ffmpeg", args, _opts ->
+           args |> List.last() |> File.write!("OggS converted")
+           {"", 0}
+         end}
+      ]) do
+        assert {:ok, remote} = upload_blob(@webm_opus, "mp3", user, organization_id)
+        assert String.starts_with?(remote, "outbound/")
+        assert String.ends_with?(remote, ".ogg")
+        assert_received {:uploaded, _local, "OggS converted"}
       end
     end
 
-    test "uploads an Ogg Opus recording unchanged, without ffmpeg", %{
+    test "returns the conversion error and uploads nothing", %{
       user: user,
       organization_id: organization_id
     } do
-      # No System mock: reaching ffmpeg at all would fail this test on a machine without it.
-      with_mocks([recording_gcs(self())]) do
-        assert {:ok, remote} = upload_blob(@ogg_opus, "mp3", user, organization_id)
-        assert String.ends_with?(remote, ".ogg")
-        assert_received {:uploaded, _local, @ogg_opus}
+      # No GCS mock: a failed conversion must never reach the upload.
+      with_mock System, [:passthrough],
+        cmd: fn "ffmpeg", _args, _opts -> {"Invalid data found when processing input", 1} end do
+        assert {:error, "Could not convert the recording to a supported audio format"} =
+                 upload_blob(@webm_opus, "mp3", user, organization_id)
       end
     end
 
-    test "keeps the given extension for any other file", %{
+    test "keeps the given extension for anything that is not a recording", %{
       user: user,
       organization_id: organization_id
     } do

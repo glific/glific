@@ -2,7 +2,7 @@ defmodule GlificWeb.Resolvers.Media do
   @moduledoc """
   Resolver to deal with file uploads, which we send directly to GCS
   """
-  alias Glific.AudioFormat
+  alias Glific.AudioConversion
   alias Glific.GCS.GcsWorker
   alias Glific.Users.User
 
@@ -68,8 +68,8 @@ defmodule GlificWeb.Resolvers.Media do
   end
 
   @doc """
-  Upload a blob encoded in base64, stored in a WhatsApp-supported format when its bytes are a
-  recognised audio container, otherwise under the given extension.
+  Upload a blob encoded in base64. A recorded audio blob is stored in a format WhatsApp accepts
+  (see `Glific.AudioConversion`); anything else keeps the given extension.
   """
   @spec upload_blob(Absinthe.Resolution.t(), map(), %{context: map()}) ::
           {:ok, any} | {:error, any}
@@ -81,7 +81,8 @@ defmodule GlificWeb.Resolvers.Media do
     uuid = Ecto.UUID.generate()
     blob = Base.decode64!(media)
 
-    with {:ok, local_file, stored_extension} <- store_blob(blob, extension, uuid) do
+    with {:ok, local_file, stored_extension} <-
+           AudioConversion.write_local_file(blob, extension, uuid) do
       remote = remote_name(user, stored_extension, uuid)
 
       local_file
@@ -89,75 +90,6 @@ defmodule GlificWeb.Resolvers.Media do
       |> handle_response()
     end
   end
-
-  # The client's extension is not trusted: browsers record WebM (Chrome), Ogg (Firefox) or MP4
-  # (Safari) whatever type the recorder is asked for, and WhatsApp checks the bytes.
-  @spec store_blob(binary(), String.t(), Ecto.UUID.t()) ::
-          {:ok, String.t(), String.t()} | {:error, String.t()}
-  defp store_blob(blob, extension, uuid) do
-    case AudioFormat.container(blob) do
-      :ogg -> store_ogg(blob, uuid)
-      container when container in [:webm, :mp4] -> convert_to_ogg_opus(blob, uuid)
-      :unknown -> write_local(blob, extension, uuid)
-    end
-  end
-
-  @spec store_ogg(binary(), Ecto.UUID.t()) ::
-          {:ok, String.t(), String.t()} | {:error, String.t()}
-  defp store_ogg(blob, uuid) do
-    if AudioFormat.opus?(blob),
-      do: write_local(blob, "ogg", uuid),
-      else: convert_to_ogg_opus(blob, uuid)
-  end
-
-  @spec write_local(binary(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
-  defp write_local(blob, extension, uuid) do
-    local_file = local_name(extension, uuid)
-    File.write!(local_file, blob)
-    {:ok, local_file, extension}
-  end
-
-  # WhatsApp accepts Ogg only with Opus. Opus audio is copied into Ogg rather than re-encoded,
-  # so a browser recording loses nothing; any other codec is re-encoded to Opus. Safari's AAC
-  # comes in a fragmented MP4, which Meta's media check rejects, so it is re-encoded too. Source
-  # metadata is dropped: Safari's MP4 brands and handler name would otherwise fill the Ogg tags.
-  @spec convert_to_ogg_opus(binary(), Ecto.UUID.t()) ::
-          {:ok, String.t(), String.t()} | {:error, String.t()}
-  defp convert_to_ogg_opus(blob, uuid) do
-    {:ok, source_file, _extension} = write_local(blob, "recording", uuid)
-    ogg_file = local_name("ogg", uuid)
-
-    ffmpeg_args =
-      ["-y", "-i", source_file, "-vn", "-map_metadata", "-1"] ++
-        audio_args(AudioFormat.opus?(blob)) ++ ["-f", "ogg", ogg_file]
-
-    result = System.cmd("ffmpeg", ffmpeg_args, stderr_to_stdout: true)
-    File.rm(source_file)
-
-    case result do
-      {_output, 0} ->
-        {:ok, ogg_file, "ogg"}
-
-      {output, exit_code} ->
-        File.rm(ogg_file)
-
-        Glific.log_error(
-          "Recording conversion to Ogg Opus failed with exit code #{exit_code}: #{String.slice(output, -500, 500)}"
-        )
-
-        {:error, "Could not convert the recording to a supported audio format"}
-    end
-  end
-
-  # Re-encoding resamples to 48 kHz: a 24 kHz source would otherwise come out as narrower-band
-  # Opus than any recording Meta has accepted.
-  @spec audio_args(boolean()) :: [String.t()]
-  defp audio_args(true), do: ["-c:a", "copy"]
-  defp audio_args(false), do: ["-c:a", "libopus", "-ar", "48000"]
-
-  @spec local_name(String.t(), Ecto.UUID.t()) :: String.t()
-  defp local_name(extension, uuid),
-    do: "#{System.tmp_dir!()}/#{uuid}.#{extension}"
 
   @spec remote_name(User.t(), String.t(), Ecto.UUID.t() | nil) :: String.t()
   defp remote_name(user, extension, uuid \\ Ecto.UUID.generate()),

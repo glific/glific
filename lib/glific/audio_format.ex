@@ -6,8 +6,10 @@ defmodule Glific.AudioFormat do
   it carries Opus.
   """
 
-  # A WebM's track header, and with it the codec ID, comes before any audio cluster.
-  @webm_header_window 4096
+  # The track headers of WebM and Ogg, and with them the codec IDs, come before any media data.
+  @header_window 4096
+
+  @webm_video_codec_ids ["V_VP8", "V_VP9", "V_AV1", "V_MPEG4", "V_MPEGH"]
 
   @doc """
   The container of `audio`: WebM, Ogg, MP4, or `:unknown` for anything else.
@@ -17,6 +19,20 @@ defmodule Glific.AudioFormat do
   def container(<<"OggS", _rest::binary>>), do: :ogg
   def container(<<_box_size::binary-size(4), "ftyp", _rest::binary>>), do: :mp4
   def container(_audio), do: :unknown
+
+  @doc """
+  Whether `media` has a video track: a WebM video codec ID, an MP4 video handler, or an Ogg
+  Theora stream.
+  """
+  @spec video?(binary()) :: boolean()
+  def video?(media) do
+    case container(media) do
+      :webm -> media |> header() |> :binary.match(@webm_video_codec_ids) != :nomatch
+      :ogg -> media |> header() |> :binary.match(<<0x80, "theora">>) != :nomatch
+      :mp4 -> mp4_video_handler?(media)
+      :unknown -> false
+    end
+  end
 
   @doc """
   Whether `audio` is an Ogg or WebM file whose audio is Opus.
@@ -42,8 +58,19 @@ defmodule Glific.AudioFormat do
   defp opus_in_ogg?(_audio), do: false
 
   @spec opus_in_webm?(binary()) :: boolean()
-  defp opus_in_webm?(audio) do
-    header = binary_part(audio, 0, min(byte_size(audio), @webm_header_window))
-    :binary.match(header, "A_OPUS") != :nomatch
+  defp opus_in_webm?(audio), do: audio |> header() |> :binary.match("A_OPUS") != :nomatch
+
+  # A track's "hdlr" box names its handler type 8 bytes after the box type; the index that holds
+  # it may sit at the end of the file, so the whole file is searched.
+  @spec mp4_video_handler?(binary()) :: boolean()
+  defp mp4_video_handler?(media) do
+    media
+    |> :binary.matches("hdlr")
+    |> Enum.any?(fn {position, _length} ->
+      byte_size(media) >= position + 16 and binary_part(media, position + 12, 4) == "vide"
+    end)
   end
+
+  @spec header(binary()) :: binary()
+  defp header(media), do: binary_part(media, 0, min(byte_size(media), @header_window))
 end
