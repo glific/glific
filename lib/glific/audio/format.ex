@@ -6,7 +6,8 @@ defmodule Glific.Audio.Format do
   it carries Opus.
   """
 
-  # The track headers of WebM and Ogg, and with them the codec IDs, come before any media data.
+  # Ogg puts every stream's first page before any media data, so its codec headers sit near the
+  # start. A WebM's track list usually does too, but may follow padding.
   @header_window 4096
 
   @webm_video_codec_ids ["V_VP8", "V_VP9", "V_AV1", "V_MPEG4", "V_MPEGH"]
@@ -27,7 +28,8 @@ defmodule Glific.Audio.Format do
   @spec video?(binary()) :: boolean()
   def video?(media) do
     case container(media) do
-      :webm -> media |> header() |> :binary.match(@webm_video_codec_ids) != :nomatch
+      # The whole file, since a missed video track would be stripped by the conversion.
+      :webm -> :binary.match(media, @webm_video_codec_ids) != :nomatch
       :ogg -> media |> header() |> :binary.match(<<0x80, "theora">>) != :nomatch
       :mp4 -> mp4_video_handler?(media)
       :unknown -> false

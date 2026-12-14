@@ -60,6 +60,10 @@ defmodule Glific.Audio.FormatTest do
       refute Format.video?(@ebml_magic <> "tracks A_OPUS")
     end
 
+    test "finds a WebM video codec in a track list that follows padding" do
+      assert Format.video?(@ebml_magic <> :binary.copy(<<0>>, 8192) <> "tracks V_VP9 A_OPUS")
+    end
+
     test "is true for MP4 with a video handler, wherever its index sits" do
       video_handler = "hdlr" <> <<0::64>> <> "vide"
 
