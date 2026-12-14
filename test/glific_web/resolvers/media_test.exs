@@ -227,6 +227,10 @@ defmodule GlificWeb.Resolvers.MediaTest do
 
           assert_received {:ffmpeg, args}
           assert audio_codec(args) == @expected_codec
+
+          flag_pairs = Enum.chunk_every(args, 2, 1)
+          assert ["-map_metadata", "-1"] in flag_pairs
+          assert ["-ar", "48000"] in flag_pairs == (@expected_codec == "libopus")
           refute args |> Enum.at(2) |> File.exists?()
 
           assert_received {:uploaded, ogg_file, "OggS converted"}

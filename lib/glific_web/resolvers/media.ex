@@ -119,15 +119,18 @@ defmodule GlificWeb.Resolvers.Media do
 
   # WhatsApp accepts Ogg only with Opus. Opus audio is copied into Ogg rather than re-encoded,
   # so a browser recording loses nothing; any other codec is re-encoded to Opus. Safari's AAC
-  # comes in a fragmented MP4, which Meta's media check rejects, so it is re-encoded too.
+  # comes in a fragmented MP4, which Meta's media check rejects, so it is re-encoded too. Source
+  # metadata is dropped: Safari's MP4 brands and handler name would otherwise fill the Ogg tags.
   @spec convert_to_ogg_opus(binary(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   defp convert_to_ogg_opus(blob, uuid) do
     {:ok, source_file, _extension} = write_local(blob, "recording", uuid)
     ogg_file = local_name("ogg", uuid)
-    audio_codec = if AudioFormat.opus?(blob), do: "copy", else: "libopus"
-    IO.puts("audio_codec #{audio_codec}")
-    ffmpeg_args = ["-y", "-i", source_file, "-vn", "-c:a", audio_codec, "-f", "ogg", ogg_file]
+
+    ffmpeg_args =
+      ["-y", "-i", source_file, "-vn", "-map_metadata", "-1"] ++
+        audio_args(AudioFormat.opus?(blob)) ++ ["-f", "ogg", ogg_file]
+
     result = System.cmd("ffmpeg", ffmpeg_args, stderr_to_stdout: true)
     File.rm(source_file)
 
@@ -145,6 +148,12 @@ defmodule GlificWeb.Resolvers.Media do
         {:error, "Could not convert the recording to a supported audio format"}
     end
   end
+
+  # Re-encoding resamples to 48 kHz: a 24 kHz source would otherwise come out as narrower-band
+  # Opus than any recording Meta has accepted.
+  @spec audio_args(boolean()) :: [String.t()]
+  defp audio_args(true), do: ["-c:a", "copy"]
+  defp audio_args(false), do: ["-c:a", "libopus", "-ar", "48000"]
 
   @spec local_name(String.t(), Ecto.UUID.t()) :: String.t()
   defp local_name(extension, uuid),
