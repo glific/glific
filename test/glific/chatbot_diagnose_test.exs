@@ -131,7 +131,7 @@ defmodule Glific.ChatbotDiagnoseTest do
 
       result = ChatbotDiagnose.run(tables, nil, organization_id)
 
-      assert length(result["contacts"]) >= 1
+      assert [_ | _] = result["contacts"]
 
       Enum.each(result["contacts"], fn c ->
         assert c.phone == contact.phone
