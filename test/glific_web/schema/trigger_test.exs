@@ -31,7 +31,7 @@ defmodule GlificWeb.Schema.TriggerTest do
     result = auth_query_gql_by(:list, user, variables: %{})
     assert {:ok, query_data} = result
     triggers = get_in(query_data, [:data, "triggers"])
-    assert [_ | _] = triggers
+    assert length(triggers) > 0
     [trigger | _] = triggers
     assert String.to_integer(trigger["flow"]["id"]) == tr.flow_id
     assert trigger["group_type"] == "WABA"
@@ -46,7 +46,7 @@ defmodule GlificWeb.Schema.TriggerTest do
     assert {:ok, query_data} = result
 
     triggers = get_in(query_data, [:data, "triggers"])
-    assert [_ | _] = triggers
+    assert length(triggers) > 0
 
     result =
       auth_query_gql_by(:list, user, variables: %{"filter" => %{"flow" => trigger.flow.name}})
@@ -54,7 +54,7 @@ defmodule GlificWeb.Schema.TriggerTest do
     assert {:ok, query_data} = result
 
     triggers = get_in(query_data, [:data, "triggers"])
-    assert [_ | _] = triggers
+    assert length(triggers) > 0
   end
 
   test "triggers field returns list of triggers in desc order", %{manager: user} = attrs do
@@ -66,7 +66,7 @@ defmodule GlificWeb.Schema.TriggerTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "DESC"}})
     assert {:ok, query_data} = result
     triggers = get_in(query_data, [:data, "triggers"])
-    assert [_ | _] = triggers
+    assert length(triggers) > 0
     [trigger | _] = triggers
     assert String.to_integer(trigger["flow"]["id"]) == tr_2.flow_id
   end
@@ -101,7 +101,7 @@ defmodule GlificWeb.Schema.TriggerTest do
     result = auth_query_gql_by(:list, user, variables: %{"flow" => %{"name" => "help"}})
     assert {:ok, query_data} = result
     triggers = get_in(query_data, [:data, "triggers"])
-    assert [_ | _] = triggers
+    assert length(triggers) > 0
     [trigger | _] = triggers
     assert String.to_integer(trigger["flow"]["id"]) == tr_2.flow_id
   end

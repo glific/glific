@@ -25,7 +25,7 @@ defmodule GlificWeb.Schema.GroupTest do
     assert {:ok, query_data} = result
 
     groups = get_in(query_data, [:data, "groups"])
-    assert [_ | _] = groups
+    assert length(groups) > 0
 
     [group | _] = groups
     assert get_in(group, ["label"]) == "Default Group"
@@ -39,7 +39,7 @@ defmodule GlificWeb.Schema.GroupTest do
     assert {:ok, query_data} = result
 
     groups = get_in(query_data, [:data, "groups"])
-    assert [_ | _] = groups
+    assert length(groups) > 0
 
     [group | _] = groups
     assert get_in(group, ["label"]) == "STARTED_AB"
@@ -59,7 +59,7 @@ defmodule GlificWeb.Schema.GroupTest do
     assert {:ok, query_data} = result
 
     groups = get_in(query_data, [:data, "groups"])
-    assert [_ | _] = groups
+    assert length(groups) > 0
 
     [group | _] = groups
     assert get_in(group, ["label"]) == "STARTED_AB"
@@ -72,7 +72,7 @@ defmodule GlificWeb.Schema.GroupTest do
     assert {:ok, query_data} = result
 
     groups = get_in(query_data, [:data, "groups"])
-    assert [_ | _] = groups
+    assert length(groups) > 0
 
     [group | _] = groups
     assert get_in(group, ["label"]) == "Restricted Group"

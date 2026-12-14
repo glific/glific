@@ -13,7 +13,7 @@ defmodule GlificWeb.Schema.NotificationTest do
     result = auth_query_gql_by(:list, user, variables: %{})
     assert {:ok, query_data} = result
     notifications = get_in(query_data, [:data, "notifications"])
-    assert [_ | _] = notifications
+    assert length(notifications) > 0
     [notification | _] = notifications
     assert notification["category"] == notify.category
     assert notification["is_read"] == false
@@ -32,7 +32,7 @@ defmodule GlificWeb.Schema.NotificationTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "DESC"}})
     assert {:ok, query_data} = result
     notifications = get_in(query_data, [:data, "notifications"])
-    assert [_ | _] = notifications
+    assert length(notifications) > 0
     [notification | _] = notifications
     assert notification["category"] == notify_2.category
   end
@@ -51,7 +51,7 @@ defmodule GlificWeb.Schema.NotificationTest do
 
     assert {:ok, query_data} = result
     notifications = get_in(query_data, [:data, "notifications"])
-    assert [_ | _] = notifications
+    assert length(notifications) > 0
     [notification | _] = notifications
     assert get_in(notification, ["category"]) == notify_1.category
 
@@ -60,19 +60,19 @@ defmodule GlificWeb.Schema.NotificationTest do
 
     assert {:ok, query_data} = result
     notifications = get_in(query_data, [:data, "notifications"])
-    assert [_ | _] = notifications
+    assert length(notifications) > 0
     [notification | _] = notifications
     assert get_in(notification, ["message"]) == notify_1.message
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"is_read" => false}})
     assert {:ok, query_data} = result
     notifications = get_in(query_data, [:data, "notifications"])
-    assert [_ | _] = notifications
+    assert length(notifications) > 0
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"severity" => "Warning"}})
     assert {:ok, query_data} = result
     notifications = get_in(query_data, [:data, "notifications"])
-    assert [_ | _] = notifications
+    assert length(notifications) > 0
   end
 
   test "notifications field obeys limit and offset", %{manager: user} = attrs do

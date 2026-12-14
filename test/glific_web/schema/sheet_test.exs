@@ -75,7 +75,7 @@ defmodule GlificWeb.Schema.SheetTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "ASC"}})
     assert {:ok, query_data} = result
     sheets = get_in(query_data, [:data, "sheets"])
-    assert [_ | _] = sheets
+    assert length(sheets) > 0
     [sheet | _] = sheets
     assert get_in(sheet, ["label"]) == "sample sheet"
   end

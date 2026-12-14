@@ -32,7 +32,7 @@ defmodule GlificWeb.Schema.TagTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "ASC"}})
     assert {:ok, query_data} = result
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
     [tag | _] = tags
     assert get_in(tag, ["label"]) == "Child"
 
@@ -45,7 +45,7 @@ defmodule GlificWeb.Schema.TagTest do
     assert {:ok, query_data} = result
 
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
 
     [tag | _] = tags
     assert get_in(tag, ["label"]) == "यह परीक्षण के लिए है"
@@ -56,7 +56,7 @@ defmodule GlificWeb.Schema.TagTest do
     assert {:ok, query_data} = result
 
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
 
     [tag | _] = tags
     assert get_in(tag, ["label"]) == "Messages"
@@ -68,24 +68,24 @@ defmodule GlificWeb.Schema.TagTest do
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"parent" => "messages"}})
     assert {:ok, query_data} = result
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"parentId" => parent_id}})
     assert {:ok, query_data} = result
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
 
     result =
       auth_query_gql_by(:list, user, variables: %{"filter" => %{"languageId" => language_id}})
 
     assert {:ok, query_data} = result
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"language" => "Hindi"}})
     assert {:ok, query_data} = result
     tags = get_in(query_data, [:data, "tags"])
-    assert [_ | _] = tags
+    assert length(tags) > 0
   end
 
   test "tags field obeys limit and offset", %{staff: user} do

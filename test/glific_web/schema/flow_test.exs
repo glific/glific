@@ -79,7 +79,7 @@ defmodule GlificWeb.Schema.FlowTest do
     assert {:ok, query_data} = result
 
     flows = get_in(query_data, [:data, "flows"])
-    assert [_ | _] = flows
+    assert length(flows) > 0
 
     res =
       flows |> get_in([Access.all(), "name"]) |> Enum.find(fn name -> name == "Help Workflow" end)
@@ -253,7 +253,7 @@ defmodule GlificWeb.Schema.FlowTest do
       get_in(query_data, [:data, "exportFlow", "export_data"])
       |> Jason.decode!()
 
-    assert [_ | _] = data["flows"]
+    assert length(data["flows"]) > 0
 
     assert Enum.any?(data["flows"], fn flow -> flow["definition"]["name"] == name end)
   end
@@ -277,7 +277,7 @@ defmodule GlificWeb.Schema.FlowTest do
     Flows.list_flows(%{id: flow.id})
     |> Enum.each(fn flow -> Flows.delete_flow(flow) end)
 
-    assert [_ | _] = data["flows"]
+    assert length(data["flows"]) > 0
     import_flow = data |> Jason.encode!()
     result = auth_query_gql_by(:import_flow, user, variables: %{"flow" => import_flow})
     assert {:ok, query_data} = result
@@ -304,7 +304,7 @@ defmodule GlificWeb.Schema.FlowTest do
       get_in(query_data, [:data, "exportFlow", "export_data"])
       |> Jason.decode!()
 
-    assert [_ | _] = data["flows"]
+    assert length(data["flows"]) > 0
 
     # Deleting all existing flows as importing New Contact Flow creates sub flows as well
     Flows.list_flows(%{id: flow.id})
@@ -350,7 +350,7 @@ defmodule GlificWeb.Schema.FlowTest do
       get_in(query_data, [:data, "exportFlow", "export_data"])
       |> Jason.decode!()
 
-    assert [_ | _] = data["flows"]
+    assert length(data["flows"]) > 0
     import_flow = data |> Jason.encode!()
     result = auth_query_gql_by(:import_flow, user, variables: %{"flow" => import_flow})
     assert {:ok, query_data} = result

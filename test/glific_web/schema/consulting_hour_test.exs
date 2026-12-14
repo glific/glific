@@ -124,7 +124,7 @@ defmodule GlificWeb.Schema.ConsultingHourTest do
 
     assert {:ok, query_data} = result
     consulting_hours = get_in(query_data, [:data, "consultingHours"])
-    assert [_ | _] = consulting_hours
+    assert length(consulting_hours) > 0
     [consulting_hour | _] = consulting_hours
     assert get_in(consulting_hour, ["staff"]) == "Jon Cavin"
 
@@ -132,7 +132,7 @@ defmodule GlificWeb.Schema.ConsultingHourTest do
 
     assert {:ok, query_data} = result
     consulting_hours = get_in(query_data, [:data, "consultingHours"])
-    assert [_ | _] = consulting_hours
+    assert length(consulting_hours) > 0
     [consulting_hour | _] = consulting_hours
     assert get_in(consulting_hour, ["staff"]) == "Ken Cavin"
 
@@ -140,7 +140,7 @@ defmodule GlificWeb.Schema.ConsultingHourTest do
 
     assert {:ok, query_data} = result
     consulting_hours = get_in(query_data, [:data, "consultingHours"])
-    assert [_ | _] = consulting_hours
+    assert length(consulting_hours) > 0
     [consulting_hour | _] = consulting_hours
     assert get_in(consulting_hour, ["participants"]) == "John Doe"
 

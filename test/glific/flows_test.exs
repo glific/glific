@@ -274,7 +274,7 @@ defmodule Glific.FLowsTest do
       assert flow.name == @valid_attrs.name
       assert flow.flow_type == @valid_attrs.flow_type
       assert is_list(flow.revisions)
-      assert [_ | _] = flow.revisions
+      assert length(flow.revisions) > 0
     end
 
     test "update_flow/2 with valid data updates the flow" do
