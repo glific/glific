@@ -1999,27 +1999,48 @@ defmodule Glific.MessagesTest do
 
     @valid_audio_media_url "https://www.buildquickbots.com/whatsapp/media/sample/audio/sample02"
 
-    test "validate media/2 check for ogg audio", _attrs do
+    @ogg_page_header "OggS" <> :binary.copy(<<0>>, 22)
+    @ogg_opus_audio @ogg_page_header <> <<1, 19>> <> "OpusHead audio"
+    @ogg_vorbis_audio @ogg_page_header <> <<1, 30, 1>> <> "vorbis audio"
+
+    defp mock_audio_url(content_type, body) do
       Tesla.Mock.mock(fn
         %{method: :get} ->
           %Tesla.Env{
-            headers: [
-              {"content-type", "audio/ogg"},
-              {"content-length", "3209581"}
-            ],
+            headers: [{"content-type", content_type}, {"content-length", "3209581"}],
+            body: body,
             method: :get,
             status: 200
           }
       end)
+    end
 
-      assert %{
-               is_valid: false,
-               message: "Media content-type is not valid"
-             } ==
-               Messages.validate_media(
-                 @valid_audio_media_url <> ".ogg",
-                 "audio"
-               )
+    test "validate media/2 accepts Ogg audio carrying Opus", _attrs do
+      mock_audio_url("audio/ogg", @ogg_opus_audio)
+
+      assert %{is_valid: true, message: "success"} ==
+               Messages.validate_media(@valid_audio_media_url <> "_opus.ogg", "audio")
+    end
+
+    test "validate media/2 rejects Ogg audio carrying another codec", _attrs do
+      # The codecs parameter is the server's claim, not the file's: the bytes decide.
+      for content_type <- ["audio/ogg", "audio/ogg; codecs=opus"] do
+        mock_audio_url(content_type, @ogg_vorbis_audio)
+
+        assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                 Messages.validate_media(@valid_audio_media_url <> "_vorbis.ogg", "audio")
+      end
+    end
+
+    test "validate media/2 rejects Ogg audio whose bytes are not Ogg", _attrs do
+      webm_opus = <<0x1A, 0x45, 0xDF, 0xA3>> <> "tracks A_OPUS"
+
+      for body <- [webm_opus, "", nil] do
+        mock_audio_url("audio/ogg", body)
+
+        assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                 Messages.validate_media(@valid_audio_media_url <> "_not_ogg.ogg", "audio")
+      end
     end
 
     test "validate media/2 check for mp3 audio", _attrs do
@@ -2157,8 +2178,9 @@ defmodule Glific.MessagesTest do
       refute Messages.valid_media_content_type?("image", nil)
     end
 
-    test "excludes audio/ogg, matching do_validate_media's existing exclusion" do
+    test "refuses Ogg audio, since a content type alone cannot show the Opus codec" do
       refute Messages.valid_media_content_type?("audio", "audio/ogg")
+      refute Messages.valid_media_content_type?("audio", "audio/ogg; codecs=opus")
     end
 
     test "does not crash on a malformed audio content type" do
