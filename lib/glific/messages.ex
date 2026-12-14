@@ -8,7 +8,7 @@ defmodule Glific.Messages do
   require Logger
 
   alias Glific.{
-    AudioFormat,
+    Audio.Format,
     Caches,
     Communications,
     Contacts,
@@ -1455,7 +1455,7 @@ defmodule Glific.Messages do
 
   @spec ogg_opus?(any()) :: boolean()
   defp ogg_opus?(body) when is_binary(body),
-    do: AudioFormat.container(body) == :ogg and AudioFormat.opus?(body)
+    do: Format.container(body) == :ogg and Format.opus?(body)
 
   defp ogg_opus?(_body), do: false
 

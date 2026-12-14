@@ -2,7 +2,7 @@ defmodule GlificWeb.Resolvers.Media do
   @moduledoc """
   Resolver to deal with file uploads, which we send directly to GCS
   """
-  alias Glific.AudioConversion
+  alias Glific.Audio.Conversion
   alias Glific.GCS.GcsWorker
   alias Glific.Users.User
 
@@ -69,7 +69,7 @@ defmodule GlificWeb.Resolvers.Media do
 
   @doc """
   Upload a blob encoded in base64. A recorded audio blob is stored in a format WhatsApp accepts
-  (see `Glific.AudioConversion`); anything else keeps the given extension.
+  (see `Glific.Audio.Conversion`); anything else keeps the given extension.
   """
   @spec upload_blob(Absinthe.Resolution.t(), map(), %{context: map()}) ::
           {:ok, any} | {:error, any}
@@ -82,7 +82,7 @@ defmodule GlificWeb.Resolvers.Media do
     blob = Base.decode64!(media)
 
     with {:ok, local_file, stored_extension} <-
-           AudioConversion.write_local_file(blob, extension, uuid) do
+           Conversion.write_local_file(blob, extension, uuid) do
       remote = remote_name(user, stored_extension, uuid)
 
       local_file

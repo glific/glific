@@ -1,4 +1,4 @@
-defmodule Glific.AudioConversion do
+defmodule Glific.Audio.Conversion do
   @moduledoc """
   Writes an uploaded blob to a local file, converting recorded audio to a format WhatsApp accepts.
 
@@ -7,7 +7,7 @@ defmodule Glific.AudioConversion do
   as Ogg with Opus audio. Anything else, video included, keeps its bytes and the given extension.
   """
 
-  alias Glific.AudioFormat
+  alias Glific.Audio.Format
 
   @conversion_error "Could not convert the recording to a supported audio format"
 
@@ -26,10 +26,10 @@ defmodule Glific.AudioConversion do
 
   @spec audio_recording?(binary()) :: boolean()
   defp audio_recording?(blob),
-    do: AudioFormat.container(blob) != :unknown and !AudioFormat.video?(blob)
+    do: Format.container(blob) != :unknown and !Format.video?(blob)
 
   @spec ogg_opus?(binary()) :: boolean()
-  defp ogg_opus?(blob), do: AudioFormat.container(blob) == :ogg and AudioFormat.opus?(blob)
+  defp ogg_opus?(blob), do: Format.container(blob) == :ogg and Format.opus?(blob)
 
   @spec write_local(binary(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
   defp write_local(blob, extension, uuid) do
@@ -50,7 +50,7 @@ defmodule Glific.AudioConversion do
 
     ffmpeg_args =
       ["-y", "-i", source_file, "-vn", "-map_metadata", "-1"] ++
-        audio_args(AudioFormat.opus?(blob)) ++ ["-f", "ogg", ogg_file]
+        audio_args(Format.opus?(blob)) ++ ["-f", "ogg", ogg_file]
 
     case run_ffmpeg(ffmpeg_args, source_file) do
       {_output, 0} ->

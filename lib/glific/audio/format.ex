@@ -1,4 +1,4 @@
-defmodule Glific.AudioFormat do
+defmodule Glific.Audio.Format do
   @moduledoc """
   Identifies an audio file's container and whether its audio is Opus, from its leading bytes.
 

@@ -1,9 +1,9 @@
-defmodule Glific.AudioConversionTest do
+defmodule Glific.Audio.ConversionTest do
   use Glific.DataCase
 
   import Mock
 
-  alias Glific.AudioConversion
+  alias Glific.Audio.Conversion
 
   @ebml_magic <<0x1A, 0x45, 0xDF, 0xA3>>
   @ogg_page_header "OggS" <> :binary.copy(<<0>>, 22)
@@ -32,7 +32,7 @@ defmodule Glific.AudioConversionTest do
 
   defp write(blob, extension \\ "mp3") do
     uuid = Ecto.UUID.generate()
-    result = AudioConversion.write_local_file(blob, extension, uuid)
+    result = Conversion.write_local_file(blob, extension, uuid)
 
     with {:ok, local_file, _extension} <- result do
       on_exit(fn -> File.rm(local_file) end)
