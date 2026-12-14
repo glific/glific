@@ -343,7 +343,7 @@ defmodule GlificWeb.Schema.ContactGroupTest do
 
     assert {:ok, query_data} = result
     assert length(get_in(query_data, [:data, "contactGroups"])) <= limit
-    assert [_ | _] = get_in(query_data, [:data, "contactGroups"])
+    assert length(get_in(query_data, [:data, "contactGroups"])) > 0
 
     ## List with group id filters
     result =
@@ -464,7 +464,7 @@ defmodule GlificWeb.Schema.ContactGroupTest do
     str = get_in(query_data, [:data, "groupInfo"])
     assert is_binary(str)
     json = Jason.decode!(str)
-    refute Enum.empty?(json)
+    assert(Enum.count(json) > 0)
     assert(Map.has_key?(json, "total"))
   end
 end

@@ -5,7 +5,8 @@ defmodule GlificWeb.Resolvers.Users do
   """
   use Gettext, backend: GlificWeb.Gettext
 
-  alias Glific.{Groups, OTP, Repo, Users, Users.User}
+  alias Glific.Repo
+  alias Glific.{Groups, OTP, Users, Users.User}
   alias GlificWeb.Schema.Middleware.Authorize
 
   @doc false

@@ -151,7 +151,7 @@ defmodule GlificWeb.Schema.ContactsFieldTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "ASC"}})
     assert {:ok, query_data} = result
     contacts_fields = get_in(query_data, [:data, "contactsFields"])
-    assert [_ | _] = contacts_fields
+    assert length(contacts_fields) > 0
     names = Enum.map(contacts_fields, &get_in(&1, ["name"]))
 
     # list_contacts_fields/1 orders by inserted_at, and the default fields are seeded
@@ -162,7 +162,7 @@ defmodule GlificWeb.Schema.ContactsFieldTest do
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"name" => "Name"}})
     assert {:ok, query_data} = result
     contacts_fields = get_in(query_data, [:data, "contactsFields"])
-    assert [_ | _] = contacts_fields
+    assert length(contacts_fields) > 0
     [contacts_field | _] = contacts_fields
     assert get_in(contacts_field, ["name"]) == "Name"
 

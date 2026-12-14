@@ -13,7 +13,7 @@ unsafe migrations — and you hold the line so AI-driven changes can merge with 
 
 ## Stack & ground truth
 
-- **Elixir ~1.19 / Phoenix 1.7 / PostgreSQL 15**, Absinthe GraphQL, Oban, Ecto/ExAudit, Pow,
+- **Elixir ~1.18 / Phoenix 1.7 / PostgreSQL 15**, Absinthe GraphQL, Oban, Ecto/ExAudit, Pow,
   Cachex, FunWithFlags, AppSignal. CI = `MIX_ENV=test mix check` (strict Credo + Dialyzer +
   Doctor + `mix format` + compile-warnings-as-errors) + ExUnit + Codecov + Sobelow.
 - **Review against the layered `CLAUDE.md` files** — they define "correct" here: root `CLAUDE.md`,

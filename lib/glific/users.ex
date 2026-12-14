@@ -136,13 +136,13 @@ defmodule Glific.Users do
 
   @spec validate_add_role_ids?(map()) :: boolean()
   defp validate_add_role_ids?(%{add_role_ids: add_role_ids} = _attrs),
-    do: is_list(add_role_ids) and add_role_ids != []
+    do: length(add_role_ids) != 0
 
   defp validate_add_role_ids?(_attrs), do: false
 
   @spec validate_delete_role_ids?(map()) :: boolean()
   defp validate_delete_role_ids?(%{delete_role_ids: delete_role_ids} = _attrs),
-    do: is_list(delete_role_ids) and delete_role_ids != []
+    do: length(delete_role_ids) != 0
 
   defp validate_delete_role_ids?(_attrs), do: false
 

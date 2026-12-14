@@ -27,7 +27,7 @@ defmodule Glific.ConversationsGroupTest do
           message_opts: %{limit: 10, offset: 0}
         })
 
-      assert [_ | _] = conversations
+      assert length(conversations) >= 1
 
       # if group_ids are passed, it should list conversation with those groups only
       [group | _] = Groups.list_groups(%{filter: attrs})
@@ -103,8 +103,8 @@ defmodule Glific.ConversationsGroupTest do
         |> Enum.at(0)
         |> Map.get(:wa_messages)
 
-      assert [_ | _] = wa_conversations
-      assert [_ | _] = wa_messages
+      assert length(wa_conversations) >= 1
+      assert length(wa_messages) >= 1
     end
   end
 end

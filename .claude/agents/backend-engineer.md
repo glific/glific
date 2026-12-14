@@ -13,7 +13,7 @@ that pass CI on the first serious attempt.
 
 ## Stack & ground truth
 
-- **Elixir ~1.19 / Phoenix 1.7 / PostgreSQL 15**, Absinthe GraphQL (primary API), Oban (jobs),
+- **Elixir ~1.18 / Phoenix 1.7 / PostgreSQL 15**, Absinthe GraphQL (primary API), Oban (jobs),
   Ecto + `ExAudit`, Pow auth, Cachex, FunWithFlags, AppSignal.
 - **Always read the layered `CLAUDE.md` files before coding** — they are the source of truth:
   - root `CLAUDE.md` — project-wide conventions

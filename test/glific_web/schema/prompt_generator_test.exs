@@ -127,7 +127,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
       assert {:ok, query_data} = result
       errors = get_in(query_data, [:errors])
       assert errors != nil
-      assert [_ | _] = errors
+      assert length(errors) > 0
     end
 
     test "input field exceeding 2000 chars returns an error",
@@ -141,7 +141,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
 
       assert {:ok, query_data} = result
       errors = get_in(query_data, [:errors])
-      assert [_ | _] = errors
+      assert errors != nil && length(errors) > 0
     end
   end
 
