@@ -42,6 +42,7 @@ defmodule Glific.Fixtures do
     Groups.WAGroups,
     Groups.WAGroupsCollection,
     Groups.WaGroupsCollections,
+    LlmCalls.LlmCall,
     Mails.MailLog,
     MessageConversations,
     Messages,
@@ -1548,6 +1549,42 @@ defmodule Glific.Fixtures do
       |> Repo.insert()
 
     config_version
+  end
+
+  @doc "An LLM call that got a successful callback; pass `inserted_at` to backdate it."
+  @spec llm_call_fixture(map()) :: LlmCall.t()
+  def llm_call_fixture(attrs) do
+    organization_id = Map.get(attrs, :organization_id, 1)
+
+    valid_attrs = %{
+      organization_id: organization_id,
+      contact_id:
+        Map.get_lazy(attrs, :contact_id, fn ->
+          contact_fixture(%{organization_id: organization_id}).id
+        end),
+      flow_id:
+        Map.get_lazy(attrs, :flow_id, fn ->
+          flow_fixture(%{
+            organization_id: organization_id,
+            name: "LLM Call Flow #{System.unique_integer([:positive])}",
+            keywords: []
+          }).id
+        end),
+      success: true,
+      conversation_id: "conv_#{Ecto.UUID.generate()}",
+      input_from_user: "What is Glific?",
+      output_to_user: "Glific is a communication platform.",
+      latency: 1_000
+    }
+
+    changeset = LlmCall.changeset(%LlmCall{}, Map.merge(valid_attrs, attrs))
+
+    changeset =
+      if attrs[:inserted_at],
+        do: Ecto.Changeset.force_change(changeset, :inserted_at, attrs[:inserted_at]),
+        else: changeset
+
+    Repo.insert!(changeset)
   end
 
   @doc false

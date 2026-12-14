@@ -1,0 +1,76 @@
+info:
+  name: Get LLM call stats
+  type: graphql
+  seq: 3
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      query llmCallStats($assistantId: ID!, $filter: LlmCallFilter) {
+        llmCallStats(assistantId: $assistantId, filter: $filter) {
+          incomingCount
+          outgoingCount
+          inputGuardrailTriggeredCount
+          outputGuardrailTriggeredCount
+          uniqueContactsCount
+          latencyP90
+        }
+      }
+    variables: |-
+      {
+        "assistantId": "1",
+        "filter": {
+          "dateRange": {
+            "from": "2026-12-01T00:00:00Z",
+            "to": "2026-12-14T00:00:00Z"
+          }
+        }
+      }
+  auth: inherit
+
+docs: |
+  Returns the monitor's stat cards for an assistant, over the calls that got a callback from
+  Kaapi (calls with no response are left out). Percentages are left to the client.
+
+  **Role:** manager
+
+  ## Arguments
+
+  | Argument      | Type            | Required | Description                         |
+  | ------------- | --------------- | -------- | ----------------------------------- |
+  | `assistantId` | `ID`            | Yes      | The assistant whose calls to count. |
+  | `filter`      | `LlmCallFilter` | No       | Narrows the calls counted. All given fields must match. |
+
+  ### `LlmCallFilter`
+
+  | Field                | Type             | Description                                              |
+  | -------------------- | ---------------- | -------------------------------------------------------- |
+  | `dateRange`          | `DateRangeInput` | `from` / `to` on when the call was sent. `column` is ignored. |
+  | `term`               | `String`         | Contact name contains this text, or phone is this number. |
+  | `guardrailTriggered` | `Boolean`        | `true`: only calls whose input or output guardrail triggered. |
+  | `hasError`           | `Boolean`        | `true`: only calls that failed.                          |
+
+  ## Example response
+
+  `latencyP90` is in milliseconds and is `null` when no call matched.
+
+  ```json
+  {
+    "data": {
+      "llmCallStats": {
+        "incomingCount": 120,
+        "outgoingCount": 116,
+        "inputGuardrailTriggeredCount": 9,
+        "outputGuardrailTriggeredCount": 2,
+        "uniqueContactsCount": 41,
+        "latencyP90": 4200
+      }
+    }
+  }
+  ```
+
+  ## Errors
+
+  A user without the manager role gets a top-level `Unauthorized` error.

@@ -1,0 +1,107 @@
+info:
+  name: List LLM calls
+  type: graphql
+  seq: 1
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      query llmCalls($assistantId: ID!, $filter: LlmCallFilter, $opts: Opts) {
+        llmCalls(assistantId: $assistantId, filter: $filter, opts: $opts) {
+          id
+          status
+          error
+          conversationId
+          inputFromUser
+          outputToUser
+          inputGuardrail
+          outputGuardrail
+          inputGuardrailTriggered
+          outputGuardrailTriggered
+          latency
+          insertedAt
+          contact {
+            id
+            name
+          }
+          assistantConfigVersion {
+            id
+            versionLabel
+          }
+        }
+      }
+    variables: |-
+      {
+        "assistantId": "1",
+        "filter": {
+          "guardrailTriggered": true
+        },
+        "opts": {
+          "limit": 25,
+          "offset": 0
+        }
+      }
+  auth: inherit
+
+docs: |
+  Lists an assistant's LLM calls from flows, newest first ("By message" view). Calls still
+  waiting for Kaapi's callback within the node's default wait time are left out.
+
+  **Role:** manager
+
+  ## Arguments
+
+  | Argument      | Type            | Required | Description                         |
+  | ------------- | --------------- | -------- | ----------------------------------- |
+  | `assistantId` | `ID`            | Yes      | The assistant whose calls to list.  |
+  | `filter`      | `LlmCallFilter` | No       | Narrows the list. All given fields must match. |
+  | `opts`        | `Opts`          | No       | Pagination. `order` and `orderWith` are ignored. |
+
+  ### `LlmCallFilter`
+
+  | Field                | Type             | Description                                              |
+  | -------------------- | ---------------- | -------------------------------------------------------- |
+  | `dateRange`          | `DateRangeInput` | `from` / `to` on when the call was sent. `column` is ignored. |
+  | `term`               | `String`         | Contact name contains this text, or phone is this number. |
+  | `guardrailTriggered` | `Boolean`        | `true`: only calls whose input or output guardrail triggered. |
+  | `hasError`           | `Boolean`        | `true`: only calls that failed or got no response.       |
+
+  ### `Opts`
+
+  | Field    | Type  | Default | Description                      |
+  | -------- | ----- | ------- | -------------------------------- |
+  | `limit`  | `Int` | `25`    | Calls to return; values above 25 are capped at 25. |
+  | `offset` | `Int` | `0`     | Number of calls to skip.         |
+
+  ## Example response
+
+  ```json
+  {
+    "data": {
+      "llmCalls": [
+        {
+          "id": "42",
+          "status": "SUCCESS",
+          "error": null,
+          "conversationId": "conv_6acdc4f7e8b487d2",
+          "inputFromUser": "call me at 9876543210",
+          "outputToUser": "Call me at <PHONE_NUMBER>",
+          "inputGuardrail": [{ "name": "PIIRemover", "outcome": "FAIL", "error": "PII detected in the text." }],
+          "outputGuardrail": null,
+          "inputGuardrailTriggered": true,
+          "outputGuardrailTriggered": false,
+          "latency": 2350,
+          "insertedAt": "2026-12-14T10:15:00.123456Z",
+          "contact": { "id": "7", "name": "Asha Rao" },
+          "assistantConfigVersion": { "id": "3", "versionLabel": "v1.2" }
+        }
+      ]
+    }
+  }
+  ```
+
+  ## Errors
+
+  A user without the manager role gets a top-level `Unauthorized` error.

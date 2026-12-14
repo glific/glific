@@ -85,4 +85,7 @@ defmodule GlificWeb.Schema.EnumTypes do
 
   @desc "The AI Evaluation Status enum"
   enum(:ai_evaluation_status_enum, values: Glific.Enums.ai_evaluation_status_const())
+
+  @desc "The status of an LLM call in the conversation monitor"
+  enum(:llm_call_status_enum, values: Glific.Enums.llm_call_status_const())
 end

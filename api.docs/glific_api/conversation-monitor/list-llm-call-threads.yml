@@ -1,0 +1,127 @@
+info:
+  name: List LLM call threads
+  type: graphql
+  seq: 2
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      query llmCallThreads($assistantId: ID!, $filter: LlmCallFilter, $opts: Opts) {
+        llmCallThreads(assistantId: $assistantId, filter: $filter, opts: $opts) {
+          conversationId
+          lastMessageAt
+          messagesCount
+          guardrailTriggeredCount
+          latencyAvg
+          contact {
+            id
+            name
+          }
+          assistantConfigVersion {
+            id
+            versionLabel
+          }
+          messages {
+            id
+            status
+            inputFromUser
+            outputToUser
+            inputGuardrailTriggered
+            outputGuardrailTriggered
+            latency
+            insertedAt
+          }
+        }
+      }
+    variables: |-
+      {
+        "assistantId": "1",
+        "filter": {
+          "term": "asha"
+        },
+        "opts": {
+          "limit": 25,
+          "offset": 0
+        }
+      }
+  auth: inherit
+
+docs: |
+  Lists an assistant's LLM calls grouped by Kaapi conversation, most recently active thread
+  first ("By thread" view). Each thread carries its latest 25 matching calls, oldest first;
+  `messagesCount` has the full count. A call with no
+  conversation id (one that failed before Kaapi started a conversation) is a thread of its own.
+
+  **Role:** manager
+
+  ## Arguments
+
+  | Argument      | Type            | Required | Description                         |
+  | ------------- | --------------- | -------- | ----------------------------------- |
+  | `assistantId` | `ID`            | Yes      | The assistant whose threads to list. |
+  | `filter`      | `LlmCallFilter` | No       | Narrows the calls counted and listed in each thread. |
+  | `opts`        | `Opts`          | No       | Pagination over threads. `order` and `orderWith` are ignored. |
+
+  ### `LlmCallFilter`
+
+  | Field                | Type             | Description                                              |
+  | -------------------- | ---------------- | -------------------------------------------------------- |
+  | `dateRange`          | `DateRangeInput` | `from` / `to` on when the call was sent. `column` is ignored. |
+  | `term`               | `String`         | Contact name contains this text, or phone is this number. |
+  | `guardrailTriggered` | `Boolean`        | `true`: only calls whose input or output guardrail triggered. |
+  | `hasError`           | `Boolean`        | `true`: only calls that failed or got no response.       |
+
+  ### `Opts`
+
+  | Field    | Type  | Default | Description                        |
+  | -------- | ----- | ------- | ---------------------------------- |
+  | `limit`  | `Int` | `25`    | Threads to return; values above 25 are capped at 25. |
+  | `offset` | `Int` | `0`     | Number of threads to skip.         |
+
+  ## Example response
+
+  ```json
+  {
+    "data": {
+      "llmCallThreads": [
+        {
+          "conversationId": "conv_6acdc4f7e8b487d2",
+          "lastMessageAt": "2026-12-14T10:15:00.123456Z",
+          "messagesCount": 2,
+          "guardrailTriggeredCount": 1,
+          "latencyAvg": 2100,
+          "contact": { "id": "7", "name": "Asha Rao" },
+          "assistantConfigVersion": { "id": "3", "versionLabel": "v1.2" },
+          "messages": [
+            {
+              "id": "41",
+              "status": "SUCCESS",
+              "inputFromUser": "What is Glific?",
+              "outputToUser": "Glific is a two-way communication platform.",
+              "inputGuardrailTriggered": false,
+              "outputGuardrailTriggered": false,
+              "latency": 1850,
+              "insertedAt": "2026-12-14T10:14:10.654321Z"
+            },
+            {
+              "id": "42",
+              "status": "SUCCESS",
+              "inputFromUser": "call me at 9876543210",
+              "outputToUser": "Call me at <PHONE_NUMBER>",
+              "inputGuardrailTriggered": true,
+              "outputGuardrailTriggered": false,
+              "latency": 2350,
+              "insertedAt": "2026-12-14T10:15:00.123456Z"
+            }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+  ## Errors
+
+  A user without the manager role gets a top-level `Unauthorized` error.
