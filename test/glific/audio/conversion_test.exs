@@ -6,7 +6,7 @@ defmodule Glific.Audio.ConversionTest do
   alias Glific.Audio.Conversion
 
   @ebml_magic <<0x1A, 0x45, 0xDF, 0xA3>>
-  @ogg_page_header "OggS" <> :binary.copy(<<0>>, 22)
+  @ogg_page_header "OggS" <> <<0, 0x02>> <> :binary.copy(<<0>>, 20)
 
   @webm_opus @ebml_magic <> "tracks A_OPUS audio"
   @webm_vorbis @ebml_magic <> "tracks A_VORBIS audio"

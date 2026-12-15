@@ -1999,7 +1999,7 @@ defmodule Glific.MessagesTest do
 
     @valid_audio_media_url "https://www.buildquickbots.com/whatsapp/media/sample/audio/sample02"
 
-    @ogg_page_header "OggS" <> :binary.copy(<<0>>, 22)
+    @ogg_page_header "OggS" <> <<0, 0x02>> <> :binary.copy(<<0>>, 20)
     @ogg_opus_audio @ogg_page_header <> <<1, 19>> <> "OpusHead audio"
     @ogg_vorbis_audio @ogg_page_header <> <<1, 30, 1>> <> "vorbis audio"
 

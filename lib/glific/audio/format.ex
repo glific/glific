@@ -48,13 +48,17 @@ defmodule Glific.Audio.Format do
     end
   end
 
-  # The first packet of an Ogg Opus stream is its "OpusHead" identification header. It follows
-  # the 27-byte page header and the page's segment table, whose length is byte 26.
+  # The stream's first page (beginning-of-stream flag set, not continuing a packet) must open
+  # with the "OpusHead" identification header, a packet of at least 19 bytes. It follows the
+  # 27-byte page header and the segment table, whose length is byte 26 and whose first entry is
+  # that packet's first lacing value.
   @spec opus_in_ogg?(binary()) :: boolean()
   defp opus_in_ogg?(
-         <<"OggS", _page_header::binary-size(22), segment_count,
-           _segment_table::binary-size(segment_count), "OpusHead", _rest::binary>>
-       ),
+         <<"OggS", _version, _unused_flags::5, _end_of_stream::1, 1::1, 0::1,
+           _page_header::binary-size(20), segment_count, first_lacing,
+           _segment_table::binary-size(segment_count - 1), "OpusHead", _rest::binary>>
+       )
+       when first_lacing >= 19,
        do: true
 
   defp opus_in_ogg?(_audio), do: false

@@ -4,7 +4,7 @@ defmodule Glific.Audio.FormatTest do
   alias Glific.Audio.Format
 
   @ebml_magic <<0x1A, 0x45, 0xDF, 0xA3>>
-  @ogg_page_header "OggS" <> :binary.copy(<<0>>, 22)
+  @ogg_page_header "OggS" <> <<0, 0x02>> <> :binary.copy(<<0>>, 20)
 
   describe "container/1" do
     test "recognises WebM, Ogg and MP4 from their leading bytes" do
@@ -33,6 +33,22 @@ defmodule Glific.Audio.FormatTest do
       refute Format.opus?(@ogg_page_header <> <<1, 30, 1>> <> "vorbis rest")
       refute Format.opus?(@ogg_page_header <> <<1>>)
       refute Format.opus?("OggS")
+    end
+
+    test "is false when the page has no segments before OpusHead" do
+      refute Format.opus?(@ogg_page_header <> <<0>> <> "OpusHead rest")
+    end
+
+    test "is false when the first packet is shorter than an Opus header" do
+      refute Format.opus?(@ogg_page_header <> <<1, 18>> <> "OpusHead rest")
+    end
+
+    test "is false when the page is not the first page of the stream" do
+      not_first_page = "OggS" <> <<0, 0>> <> :binary.copy(<<0>>, 20)
+      continued_page = "OggS" <> <<0, 0x03>> <> :binary.copy(<<0>>, 20)
+
+      refute Format.opus?(not_first_page <> <<1, 19>> <> "OpusHead rest")
+      refute Format.opus?(continued_page <> <<1, 19>> <> "OpusHead rest")
     end
 
     test "is true for WebM whose track header names the Opus codec" do
