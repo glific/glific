@@ -262,10 +262,9 @@ defmodule Glific.LlmCalls do
 
   @spec filter_with(Ecto.Query.t(), map()) :: Ecto.Query.t()
   defp filter_with(query, filter) do
-    Enum.reduce(filter, query, fn
-      {:date_range, dates}, query ->
-        Repo.filter_with(query, %{date_range: Map.delete(dates, :column)})
+    query = Repo.filter_with(query, filter)
 
+    Enum.reduce(filter, query, fn
       {:term, term}, query when term not in [nil, ""] ->
         contact_ids =
           from(c in Contact,

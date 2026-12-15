@@ -539,7 +539,11 @@ defmodule Glific.LlmCallsTest do
     test "filters by guardrail, date range and contact search",
          %{organization_id: organization_id, assistant: assistant, contact: contact, call: call} do
       other_contact =
-        Fixtures.contact_fixture(%{organization_id: organization_id, phone: "919988776655"})
+        Fixtures.contact_fixture(%{
+          organization_id: organization_id,
+          name: "Meera Rao",
+          phone: "919988776655"
+        })
 
       guarded = call.(%{output_guardrail_triggered: true})
       old = call.(%{inserted_at: DateTime.add(DateTime.utc_now(), -10, :day)})
@@ -557,6 +561,7 @@ defmodule Glific.LlmCallsTest do
       from = DateTime.add(DateTime.utc_now(), -1, :day)
       refute old.id in list.(%{date_range: %{from: from}})
       assert old.id in list.(%{})
+      assert old.id in list.(%{date_range: nil})
 
       assert list.(%{term: "asha"}) == Enum.sort([guarded.id, old.id])
       assert list.(%{term: "Asha"}) == list.(%{term: contact.phone})

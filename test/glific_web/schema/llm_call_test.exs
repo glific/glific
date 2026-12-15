@@ -99,6 +99,14 @@ defmodule GlificWeb.Schema.LlmCallTest do
       )
 
     assert [_call] = get_in(query_data, [:data, "llmCalls"])
+
+    {:ok, query_data} =
+      auth_query_gql_by(:list, user,
+        variables: %{"assistantId" => assistant.id, "filter" => %{"dateRange" => nil}}
+      )
+
+    assert query_data[:errors] == nil
+    assert length(get_in(query_data, [:data, "llmCalls"])) == 2
   end
 
   test "staff cannot read the monitor", %{staff: user, assistant: assistant} do

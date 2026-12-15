@@ -63,7 +63,7 @@ docs: |
 
   | Field                | Type             | Description                                              |
   | -------------------- | ---------------- | -------------------------------------------------------- |
-  | `dateRange`          | `DateRangeInput` | `from` / `to` on when the call was sent. `column` is ignored. |
+  | `dateRange`          | `DateRangeInput` | `from` / `to` on `column` (default `inserted_at`, when the call was sent). |
   | `term`               | `String`         | Contact name contains this text, or phone is this number. |
   | `guardrailTriggered` | `Boolean`        | `true`: only calls whose input or output guardrail triggered. |
   | `hasError`           | `Boolean`        | `true`: only calls that failed or got no response.       |
