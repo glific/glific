@@ -2,9 +2,7 @@ defmodule GlificWeb.Resolvers.Media do
   @moduledoc """
   Resolver to deal with file uploads, which we send directly to GCS
   """
-  alias Glific.Audio.Conversion
-  alias Glific.GCS.GcsWorker
-  alias Glific.Users.User
+  alias Glific.{GCS.GcsWorker, Users.User}
 
   @doc """
   Upload a file given its extension.
@@ -68,8 +66,7 @@ defmodule GlificWeb.Resolvers.Media do
   end
 
   @doc """
-  Upload a blob encoded in base64. A recorded audio blob is stored in a format WhatsApp accepts
-  (see `Glific.Audio.Conversion`); anything else keeps the given extension.
+  Upload a blob encoded in base64 given its extension
   """
   @spec upload_blob(Absinthe.Resolution.t(), map(), %{context: map()}) ::
           {:ok, any} | {:error, any}
@@ -79,17 +76,22 @@ defmodule GlificWeb.Resolvers.Media do
         %{context: %{current_user: user}}
       ) do
     uuid = Ecto.UUID.generate()
-    blob = Base.decode64!(media)
 
-    with {:ok, local_file, stored_extension} <-
-           Conversion.write_local_file(blob, extension, uuid) do
-      remote = remote_name(user, stored_extension, uuid)
+    # first decode blob and store in temp file
+    local_file = local_name(extension, uuid)
 
-      local_file
-      |> GcsWorker.upload_media(remote, organization_id)
-      |> handle_response()
-    end
+    File.write!(
+      local_file,
+      Base.decode64!(media)
+    )
+
+    GcsWorker.upload_media(local_file, remote_name(user, extension, uuid), organization_id)
+    |> handle_response()
   end
+
+  @spec local_name(String.t(), Ecto.UUID.t()) :: String.t()
+  defp local_name(extension, uuid),
+    do: "#{System.tmp_dir!()}/#{uuid}.#{extension}"
 
   @spec remote_name(User.t(), String.t(), Ecto.UUID.t() | nil) :: String.t()
   defp remote_name(user, extension, uuid \\ Ecto.UUID.generate()),
