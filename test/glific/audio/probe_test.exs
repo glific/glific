@@ -66,6 +66,12 @@ defmodule Glific.Audio.ProbeTest do
       end
     end
 
+    test "reports a temp file it cannot write rather than raising" do
+      with_mock System, [:passthrough], tmp_dir!: fn -> "/nonexistent-probe-dir" end do
+        assert {:error, :not_written} = Probe.binary("media")
+      end
+    end
+
     test "removes the temp file it probes" do
       probe_with(@ogg_opus_output, 0)
 

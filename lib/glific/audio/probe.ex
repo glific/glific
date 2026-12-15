@@ -33,13 +33,14 @@ defmodule Glific.Audio.Probe do
   @doc """
   Probes `media` by writing it to a temp file, which is removed afterwards.
   """
-  @spec binary(binary()) :: {:ok, t()} | {:error, :unrecognised | :not_started}
+  @spec binary(binary()) :: {:ok, t()} | {:error, :unrecognised | :not_started | :not_written}
   def binary(media) do
     path = Path.join(System.tmp_dir!(), "#{Ecto.UUID.generate()}.probe")
-    File.write!(path, media)
 
     try do
-      file(path)
+      path
+      |> File.write(media)
+      |> probe_written(path)
     after
       File.rm(path)
     end
@@ -65,6 +66,15 @@ defmodule Glific.Audio.Probe do
   """
   @spec ogg_opus?(t()) :: boolean()
   def ogg_opus?(probe), do: probe.container == :ogg and !video?(probe) and opus?(probe)
+
+  @spec probe_written(:ok | {:error, File.posix()}, String.t()) ::
+          {:ok, t()} | {:error, :unrecognised | :not_started | :not_written}
+  defp probe_written(:ok, path), do: file(path)
+
+  defp probe_written({:error, reason}, _path) do
+    Glific.log_error("Could not write media to probe: #{:file.format_error(reason)}")
+    {:error, :not_written}
+  end
 
   # System.cmd/3 raises, rather than returning a status, when ffprobe cannot be started.
   @spec run_ffprobe(String.t()) :: {String.t(), non_neg_integer() | :not_started}

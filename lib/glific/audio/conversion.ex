@@ -10,6 +10,7 @@ defmodule Glific.Audio.Conversion do
   alias Glific.Audio.Probe
 
   @conversion_error "Could not convert the recording to a supported audio format"
+  @store_error "Could not store the uploaded file"
 
   @doc """
   Writes `blob` to a temp file named after `uuid`, returning its path and stored extension.
@@ -44,11 +45,20 @@ defmodule Glific.Audio.Conversion do
       Enum.any?(probe.streams, &(&1.type == "audio"))
   end
 
-  @spec keep(String.t(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
+  @spec keep(String.t(), String.t(), Ecto.UUID.t()) ::
+          {:ok, String.t(), String.t()} | {:error, String.t()}
   defp keep(source_file, extension, uuid) do
     local_file = local_name(extension, uuid)
-    File.rename!(source_file, local_file)
-    {:ok, local_file, extension}
+
+    case File.rename(source_file, local_file) do
+      :ok ->
+        {:ok, local_file, extension}
+
+      {:error, reason} ->
+        File.rm(source_file)
+        Glific.log_error("#{@store_error}: #{:file.format_error(reason)}")
+        {:error, @store_error}
+    end
   end
 
   # WhatsApp accepts Ogg only with Opus. Opus audio is copied into Ogg rather than re-encoded,

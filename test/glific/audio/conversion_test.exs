@@ -96,6 +96,17 @@ defmodule Glific.Audio.ConversionTest do
     end
   end
 
+  test "returns an error and removes the upload when the file cannot be stored" do
+    uuid = Ecto.UUID.generate()
+
+    with_mocks([FakeMediaTools.system_mock(self())]) do
+      assert {:error, "Could not store the uploaded file"} =
+               Conversion.write_local_file(@mp3, "missing/mp3", uuid)
+    end
+
+    refute File.exists?("#{System.tmp_dir!()}/#{uuid}.recording")
+  end
+
   for {name, ffmpeg} <- [
         {"returns an error and leaves no temp files when the conversion fails", :fails},
         {"returns an error and leaves no temp files when ffmpeg cannot be started", :missing}
