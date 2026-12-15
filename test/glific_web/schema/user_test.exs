@@ -41,7 +41,7 @@ defmodule GlificWeb.Schema.UserTest do
     assert {:ok, query_data} = result
 
     users = get_in(query_data, [:data, "users"])
-    assert length(users) > 0
+    assert [_ | _] = users
 
     res = users |> get_in([Access.all(), "name"]) |> Enum.find(fn name -> name == "NGO Staff" end)
 
@@ -56,7 +56,7 @@ defmodule GlificWeb.Schema.UserTest do
     assert {:ok, query_data} = result
 
     users = get_in(query_data, [:data, "users"])
-    assert length(users) > 0
+    assert [_ | _] = users
 
     [user | _] = users
 
