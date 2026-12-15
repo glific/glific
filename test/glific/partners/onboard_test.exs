@@ -432,7 +432,7 @@ defmodule Glific.OnboardTest do
         select: %{version: schema.version}
 
     # making sure that migrations are still there for newglific
-    assert length(Repo.all(query, skip_organization_id: true)) > 0
+    assert [_ | _] = Repo.all(query, skip_organization_id: true)
   end
 
   test "onboard setup v2, invalid params" do

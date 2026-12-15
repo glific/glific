@@ -60,7 +60,7 @@ defmodule GlificWeb.Schema.SessionTemplateTest do
     assert {:ok, query_data} = result
 
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     res =
       session_templates
@@ -173,7 +173,7 @@ defmodule GlificWeb.Schema.SessionTemplateTest do
     assert {:ok, query_data} = result
 
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     [session_template | _] = session_templates
     assert get_in(session_template, ["label"]) == "AAA"
@@ -197,7 +197,7 @@ defmodule GlificWeb.Schema.SessionTemplateTest do
 
     assert {:ok, query_data} = result
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     # get language_id for next test
     parent_id = String.to_integer(get_in(session_template, ["id"]))
@@ -210,29 +210,29 @@ defmodule GlificWeb.Schema.SessionTemplateTest do
 
     assert {:ok, query_data} = result
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"parentId" => parent_id}})
     assert {:ok, query_data} = result
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     result =
       auth_query_gql_by(:list, user, variables: %{"filter" => %{"languageId" => language_id}})
 
     assert {:ok, query_data} = result
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"language" => "English"}})
     assert {:ok, query_data} = result
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) > 0
+    assert [_ | _] = session_templates
 
     result = auth_query_gql_by(:list, user, variables: %{"filter" => %{"isHsm" => true}})
     assert {:ok, query_data} = result
     session_templates = get_in(query_data, [:data, "sessionTemplates"])
-    assert length(session_templates) >= 1
+    assert [_ | _] = session_templates
 
     Fixtures.session_template_fixture(%{label: "term_filter"})
     Fixtures.session_template_fixture(%{label: "label2", body: "term_filter"})
