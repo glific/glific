@@ -180,4 +180,164 @@ defmodule GlificWeb.RateLimitPlugTest do
 
     assert Enum.uniq(statuses) == [200]
   end
+
+  describe "password sign-in" do
+    setup do
+      put_limit(:rate_limit_api_unauthenticated, 3)
+      put_limit(:rate_limit_api_login_phone, 1_000)
+    end
+
+    test "limits API sign-in attempts per address", %{organization_id: organization_id} do
+      statuses =
+        Enum.map(1..5, fn n ->
+          api_login(organization_id, "198.51.100.40", "91900000#{n}").status
+        end)
+
+      assert Enum.take(statuses, 3) |> Enum.all?(&(&1 != 429))
+      assert Enum.drop(statuses, 3) == [429, 429]
+      assert api_login(organization_id, "198.51.100.41", "919000009").status != 429
+    end
+
+    test "limits attempts on one phone however many addresses they come from", %{
+      organization_id: organization_id
+    } do
+      put_limit(:rate_limit_api_unauthenticated, 1_000)
+      put_limit(:rate_limit_api_login_phone, 3)
+
+      statuses =
+        Enum.map(1..5, fn n ->
+          api_login(organization_id, "198.51.100.#{50 + n}", "+91 98765 43210").status
+        end)
+
+      assert Enum.drop(statuses, 3) == [429, 429]
+      assert api_login(organization_id, "198.51.100.59", "919876500000").status != 429
+    end
+
+    test "counts a correct password like any other attempt", %{organization_id: organization_id} do
+      user = Glific.Fixtures.user_fixture(%{organization_id: organization_id})
+
+      Enum.each(1..3, fn _ -> api_login(organization_id, "198.51.100.42", user.phone) end)
+
+      conn =
+        build_conn()
+        |> Plug.Conn.assign(:organization_id, organization_id)
+        |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.42")
+        |> post("/api/v1/session", %{
+          "user" => %{"phone" => user.phone, "password" => "Secret1234!"}
+        })
+
+      assert conn.status == 429
+    end
+
+    test "limits the browser sign-in form per address", %{organization_id: organization_id} do
+      post_statuses =
+        Enum.map(1..5, fn _ ->
+          build_conn()
+          |> Plug.Conn.assign(:organization_id, organization_id)
+          |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.43")
+          |> post("/users/log_in", %{"user" => %{"phone" => "919111111111", "password" => "x"}})
+          |> Map.fetch!(:status)
+        end)
+
+      assert Enum.drop(post_statuses, 3) == [429, 429]
+    end
+
+    test "never charges the page that shows the sign-in form to the phone budget", %{
+      organization_id: organization_id
+    } do
+      put_limit(:rate_limit_api_unauthenticated, 1_000)
+      put_limit(:rate_limit_api_login_phone, 1)
+
+      get_statuses =
+        Enum.map(1..5, fn _ ->
+          build_conn()
+          |> Plug.Conn.assign(:organization_id, organization_id)
+          |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.43")
+          |> get("/users/log_in")
+          |> Map.fetch!(:status)
+        end)
+
+      refute 429 in get_statuses
+    end
+
+    test "shares the address budget across the whole public block", %{
+      organization_id: organization_id
+    } do
+      statuses =
+        Enum.map(1..5, fn _ ->
+          build_conn()
+          |> Plug.Conn.assign(:organization_id, organization_id)
+          |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.48")
+          |> post("/api/v1/session/renew")
+          |> Map.fetch!(:status)
+        end)
+
+      assert Enum.drop(statuses, 3) == [429, 429]
+      assert api_login(organization_id, "198.51.100.48", "919000008").status == 429
+    end
+
+    test "never charges token renewal to the phone budget", %{organization_id: organization_id} do
+      put_limit(:rate_limit_api_unauthenticated, 1_000)
+      put_limit(:rate_limit_api_login_phone, 1)
+
+      statuses =
+        Enum.map(1..6, fn _ ->
+          build_conn()
+          |> Plug.Conn.assign(:organization_id, organization_id)
+          |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.44")
+          |> post("/api/v1/session/renew")
+          |> Map.fetch!(:status)
+        end)
+
+      refute 429 in statuses
+    end
+  end
+
+  describe "basic-auth pages" do
+    setup do
+      put_limit(:rate_limit_api_unauthenticated, 3)
+    end
+
+    test "limits guesses at the shared password per address on both pages", %{
+      organization_id: organization_id
+    } do
+      for {path, client_ip} <- [
+            {"/dashboard", "198.51.100.45"},
+            {"/feature-flags", "198.51.100.47"}
+          ] do
+        statuses =
+          Enum.map(1..5, fn _ -> basic_auth_request(organization_id, client_ip, path).status end)
+
+        assert Enum.take(statuses, 3) == [401, 401, 401]
+        assert Enum.drop(statuses, 3) == [429, 429]
+      end
+
+      assert basic_auth_request(organization_id, "198.51.100.46", "/dashboard").status == 401
+    end
+  end
+
+  defp put_limit(name, count) do
+    previous = Application.get_env(:glific, name)
+    Application.put_env(:glific, name, scale_ms: 60_000, count: count)
+    on_exit(fn -> Application.put_env(:glific, name, previous) end)
+    :ok
+  end
+
+  defp api_login(organization_id, client_ip, phone) do
+    build_conn()
+    |> Plug.Conn.assign(:organization_id, organization_id)
+    |> Plug.Conn.put_req_header("x-forwarded-for", client_ip)
+    |> post("/api/v1/session", %{"user" => %{"phone" => phone, "password" => "wrong-password"}})
+  end
+
+  defp basic_auth_request(organization_id, client_ip, path) do
+    build_conn()
+    |> Plug.Conn.assign(:organization_id, organization_id)
+    |> Plug.Conn.put_req_header("x-forwarded-for", client_ip)
+    |> Plug.Conn.put_req_header(
+      "authorization",
+      Plug.BasicAuth.encode_basic_auth("not-the-user", "not-the-password")
+    )
+    |> get(path)
+  end
 end
