@@ -8,7 +8,7 @@ defmodule Glific.Messages do
   require Logger
 
   alias Glific.{
-    Audio.Format,
+    Audio.Probe,
     Caches,
     Communications,
     Contacts,
@@ -1445,7 +1445,8 @@ defmodule Glific.Messages do
   defp do_validate_headers(_, _, _), do: false
 
   # WhatsApp accepts Ogg only with the Opus codec, and drops other Ogg audio (such as Vorbis)
-  # without an error, so the file's own bytes are checked, not just its content type.
+  # without an error, so the file itself is probed, not just its content type. If it cannot be
+  # probed it is rejected, as every Ogg file was before probing.
   @spec ogg_audio_without_opus?(String.t(), String.t(), any()) :: boolean()
   defp ogg_audio_without_opus?("audio", content_type, body) do
     ogg_content_type?(content_type) and !ogg_opus?(body)
@@ -1454,8 +1455,12 @@ defmodule Glific.Messages do
   defp ogg_audio_without_opus?(_type, _content_type, _body), do: false
 
   @spec ogg_opus?(any()) :: boolean()
-  defp ogg_opus?(body) when is_binary(body),
-    do: Format.container(body) == :ogg and Format.opus?(body)
+  defp ogg_opus?(body) when is_binary(body) do
+    case Probe.binary(body) do
+      {:ok, probe} -> Probe.ogg_opus?(probe)
+      {:error, _reason} -> false
+    end
+  end
 
   defp ogg_opus?(_body), do: false
 

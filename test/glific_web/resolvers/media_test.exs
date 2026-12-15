@@ -5,6 +5,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
 
   import Mock
 
+  alias Glific.FakeMediaTools
   alias Glific.GCS.GcsWorker
   alias GlificWeb.Resolvers.Media
 
@@ -173,7 +174,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
   end
 
   describe "upload_blob/3" do
-    @webm_opus <<0x1A, 0x45, 0xDF, 0xA3>> <> "tracks A_OPUS audio"
+    @webm_opus FakeMediaTools.media("matroska,webm", ["audio:opus"])
 
     defp upload_blob(blob, extension, user, organization_id) do
       Media.upload_blob(
@@ -197,15 +198,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
     } do
       test_pid = self()
 
-      # CI has no ffmpeg; stand in for it by writing the Ogg it would produce.
-      with_mocks([
-        recording_gcs(test_pid),
-        {System, [:passthrough],
-         cmd: fn "ffmpeg", args, _opts ->
-           args |> List.last() |> File.write!("OggS converted")
-           {"", 0}
-         end}
-      ]) do
+      with_mocks([recording_gcs(test_pid), FakeMediaTools.system_mock(test_pid)]) do
         assert {:ok, remote} = upload_blob(@webm_opus, "mp3", user, organization_id)
         assert String.starts_with?(remote, "outbound/")
         assert String.ends_with?(remote, ".ogg")
@@ -218,8 +211,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
       organization_id: organization_id
     } do
       # No GCS mock: a failed conversion must never reach the upload.
-      with_mock System, [:passthrough],
-        cmd: fn "ffmpeg", _args, _opts -> {"Invalid data found when processing input", 1} end do
+      with_mocks([FakeMediaTools.system_mock(self(), :fails)]) do
         assert {:error, "Could not convert the recording to a supported audio format"} =
                  upload_blob(@webm_opus, "mp3", user, organization_id)
       end
@@ -229,7 +221,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
       user: user,
       organization_id: organization_id
     } do
-      with_mocks([recording_gcs(self())]) do
+      with_mocks([recording_gcs(self()), FakeMediaTools.system_mock(self())]) do
         assert {:ok, remote} = upload_blob("RIFF webp", "webp", user, organization_id)
         assert String.ends_with?(remote, ".webp")
         assert_received {:uploaded, _local, "RIFF webp"}

@@ -7,7 +7,7 @@ defmodule Glific.Audio.Conversion do
   as Ogg with Opus audio. Anything else, video included, keeps its bytes and the given extension.
   """
 
-  alias Glific.Audio.Format
+  alias Glific.Audio.Probe
 
   @conversion_error "Could not convert the recording to a supported audio format"
 
@@ -17,24 +17,37 @@ defmodule Glific.Audio.Conversion do
   @spec write_local_file(binary(), String.t(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   def write_local_file(blob, extension, uuid) do
+    source_file = local_name("recording", uuid)
+    File.write!(source_file, blob)
+
+    source_file
+    |> Probe.file()
+    |> store(source_file, extension, uuid)
+  end
+
+  @spec store({:ok, Probe.t()} | {:error, atom()}, String.t(), String.t(), Ecto.UUID.t()) ::
+          {:ok, String.t(), String.t()} | {:error, String.t()}
+  defp store({:ok, probe}, source_file, extension, uuid) do
     cond do
-      !audio_recording?(blob) -> write_local(blob, extension, uuid)
-      ogg_opus?(blob) -> write_local(blob, "ogg", uuid)
-      true -> convert_to_ogg_opus(blob, uuid)
+      !audio_recording?(probe) -> keep(source_file, extension, uuid)
+      Probe.ogg_opus?(probe) -> keep(source_file, "ogg", uuid)
+      true -> convert_to_ogg_opus(source_file, Probe.opus?(probe), uuid)
     end
   end
 
-  @spec audio_recording?(binary()) :: boolean()
-  defp audio_recording?(blob),
-    do: Format.container(blob) != :unknown and !Format.video?(blob)
+  defp store({:error, _reason}, source_file, extension, uuid),
+    do: keep(source_file, extension, uuid)
 
-  @spec ogg_opus?(binary()) :: boolean()
-  defp ogg_opus?(blob), do: Format.container(blob) == :ogg and Format.opus?(blob)
+  @spec audio_recording?(Probe.t()) :: boolean()
+  defp audio_recording?(probe) do
+    probe.container in [:webm, :ogg, :mp4] and !Probe.video?(probe) and
+      Enum.any?(probe.streams, &(&1.type == "audio"))
+  end
 
-  @spec write_local(binary(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
-  defp write_local(blob, extension, uuid) do
+  @spec keep(String.t(), String.t(), Ecto.UUID.t()) :: {:ok, String.t(), String.t()}
+  defp keep(source_file, extension, uuid) do
     local_file = local_name(extension, uuid)
-    File.write!(local_file, blob)
+    File.rename!(source_file, local_file)
     {:ok, local_file, extension}
   end
 
@@ -42,15 +55,14 @@ defmodule Glific.Audio.Conversion do
   # so a browser recording loses nothing; any other codec is re-encoded to Opus. Safari's AAC
   # comes in a fragmented MP4, which Meta's media check rejects, so it is re-encoded too. Source
   # metadata is dropped: Safari's MP4 brands and handler name would otherwise fill the Ogg tags.
-  @spec convert_to_ogg_opus(binary(), Ecto.UUID.t()) ::
+  @spec convert_to_ogg_opus(String.t(), boolean(), Ecto.UUID.t()) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
-  defp convert_to_ogg_opus(blob, uuid) do
-    {:ok, source_file, _extension} = write_local(blob, "recording", uuid)
+  defp convert_to_ogg_opus(source_file, opus?, uuid) do
     ogg_file = local_name("ogg", uuid)
 
     ffmpeg_args =
       ["-y", "-i", source_file, "-vn", "-map_metadata", "-1"] ++
-        audio_args(Format.opus?(blob)) ++ ["-f", "ogg", ogg_file]
+        audio_args(opus?) ++ ["-f", "ogg", ogg_file]
 
     case run_ffmpeg(ffmpeg_args, source_file) do
       {_output, 0} ->
