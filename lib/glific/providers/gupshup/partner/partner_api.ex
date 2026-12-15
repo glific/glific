@@ -596,9 +596,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   # A day-long token limits exposure if it leaks, and one orphaned by a failed revoke frees its
-  # slot in Gupshup's cap of 3 within a day.
-  @universal_token_lifetime :timer.hours(24)
-  @universal_token_renew_before :timer.hours(6)
+  # slot in Gupshup's cap of 3 within a day. Gupshup rejects an expiry under 24h by its own clock,
+  # so an hour of margin covers request latency and clock skew.
+  @universal_token_lifetime :timer.hours(25)
+  @universal_token_renew_before :timer.hours(7)
   # Gupshup allows 3 universal token mints a minute, so a failed mint is retried after a pause
   # instead of on every request.
   @universal_token_retry_after :timer.minutes(15)

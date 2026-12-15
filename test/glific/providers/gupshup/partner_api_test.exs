@@ -243,7 +243,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           assert params["name"] =~ "glific-"
 
           assert_in_delta String.to_integer(params["expiry"]),
-                          System.system_time(:millisecond) + :timer.hours(24),
+                          System.system_time(:millisecond) + :timer.hours(25),
                           :timer.minutes(1)
 
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "ut"})}
@@ -272,7 +272,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
                PartnerAPI.get_app_token(organization_id)
 
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
-      assert_in_delta ttl, :timer.hours(14), :timer.minutes(1)
+      assert_in_delta ttl, :timer.hours(13), :timer.minutes(1)
     end
 
     test "reuses a cached universal token", %{organization_id: organization_id} do
