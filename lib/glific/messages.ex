@@ -8,7 +8,6 @@ defmodule Glific.Messages do
   require Logger
 
   alias Glific.{
-    Audio.Probe,
     Caches,
     Communications,
     Contacts,
@@ -1354,21 +1353,15 @@ defmodule Glific.Messages do
   @doc """
   Whether `content_type` is one accepted for media `type`, using the same content-type
   families `do_validate_headers/3` checks for a fetched media URL — so a file accepted here
-  (e.g. the web channel's upload endpoint) cannot later fail that validation. Ogg audio is
-  refused: a fetched URL is accepted only when its bytes show Opus, which a content type alone
-  cannot.
+  (e.g. the web channel's upload endpoint) cannot later fail that validation.
   """
   @spec valid_media_content_type?(String.t(), String.t() | nil) :: boolean()
   def valid_media_content_type?("audio", content_type) when is_binary(content_type) do
     # do_validate_headers/3's audio clause destructures on "/" and MatchErrors on a malformed
     # content-type; a client-supplied upload can send anything, so guard the shape first.
     case String.split(content_type, "/") do
-      [_mime_type, _ext] ->
-        !ogg_content_type?(content_type) and
-          do_validate_headers(%{"content-type" => content_type}, "audio", "")
-
-      _ ->
-        false
+      [_mime_type, _ext] -> do_validate_headers(%{"content-type" => content_type}, "audio", "")
+      _ -> false
     end
   end
 
@@ -1385,26 +1378,23 @@ defmodule Glific.Messages do
     url = url |> URI.decode() |> URI.encode()
 
     case Tesla.get(url, opts: [adapter: [recv_timeout: 10_000]]) do
-      {:ok, %Tesla.Env{status: status, headers: headers, body: body}} when status in 200..299 ->
+      {:ok, %Tesla.Env{status: status, headers: headers}} when status in 200..299 ->
         headers
         |> Enum.reduce(%{}, fn header, acc -> Map.put(acc, elem(header, 0), elem(header, 1)) end)
         |> Map.put_new("content-type", "")
         |> Map.put_new("content-length", 0)
-        |> do_validate_media(type, url, @size_limit[type], body)
+        |> do_validate_media(type, url, @size_limit[type])
 
       _ ->
         %{is_valid: false, message: "This media URL is invalid"}
     end
   end
 
-  @spec do_validate_media(map(), String.t(), String.t(), integer(), any()) :: map()
-  defp do_validate_media(headers, type, url, size_limit, body) do
+  @spec do_validate_media(map(), String.t(), String.t(), integer()) :: map()
+  defp do_validate_media(headers, type, url, size_limit) do
     cond do
       !do_validate_headers(headers, type, url) ->
         %{is_valid: false, message: "Media content-type is not valid"}
-
-      ogg_audio_without_opus?(type, headers["content-type"], body) ->
-        %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"}
 
       !do_validate_size(size_limit, headers["content-length"]) ->
         %{
@@ -1433,9 +1423,10 @@ defmodule Glific.Messages do
     do:
       String.contains?(url, [".webp"]) && String.contains?(headers["content-type"], ["image", ""])
 
+  # accept audio file excluding ogg
   defp do_validate_headers(headers, type, _url) when type == "audio" do
-    [mime_type, _ext] = String.split(headers["content-type"], "/")
-    mime_type == "audio"
+    [mime_type, ext] = String.split(headers["content-type"], "/")
+    mime_type == "audio" && ext != "ogg"
   end
 
   defp do_validate_headers(headers, type, _url) when type in ["image", "video"] do
@@ -1443,29 +1434,6 @@ defmodule Glific.Messages do
   end
 
   defp do_validate_headers(_, _, _), do: false
-
-  # WhatsApp accepts Ogg only with the Opus codec, and drops other Ogg audio (such as Vorbis)
-  # without an error, so the file itself is probed, not just its content type. If it cannot be
-  # probed it is rejected, as every Ogg file was before probing.
-  @spec ogg_audio_without_opus?(String.t(), String.t(), any()) :: boolean()
-  defp ogg_audio_without_opus?("audio", content_type, body) do
-    ogg_content_type?(content_type) and !ogg_opus?(body)
-  end
-
-  defp ogg_audio_without_opus?(_type, _content_type, _body), do: false
-
-  @spec ogg_opus?(any()) :: boolean()
-  defp ogg_opus?(body) when is_binary(body) do
-    case Probe.binary(body) do
-      {:ok, probe} -> Probe.ogg_opus?(probe)
-      {:error, _reason} -> false
-    end
-  end
-
-  defp ogg_opus?(_body), do: false
-
-  @spec ogg_content_type?(String.t() | nil) :: boolean()
-  defp ogg_content_type?(content_type), do: base_content_type(content_type) == "audio/ogg"
 
   @spec base_content_type(String.t() | nil) :: String.t()
   defp base_content_type(nil), do: ""
