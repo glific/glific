@@ -80,17 +80,7 @@ defmodule Glific.Clients.MukkaMaar do
                  body: %{query: sql, useLegacySql: false, timeoutMs: 120_000}
                ),
              true <- total_rows != "0" do
-          data =
-            response.rows
-            |> Enum.map(fn row ->
-              row.f
-              |> Enum.with_index()
-              |> Enum.reduce(%{}, fn {cell, i}, acc ->
-                acc |> Map.put_new("#{Enum.at(response.schema.fields, i).name}", cell.v)
-              end)
-            end)
-
-          %{is_valid: true, data: data}
+          %{is_valid: true, data: rows_to_maps(response)}
         else
           _ ->
             %{is_valid: false, message: "No data found for phone: #{phone}"}
@@ -168,5 +158,16 @@ defmodule Glific.Clients.MukkaMaar do
       true ->
         "none"
     end
+  end
+
+  @spec rows_to_maps(map()) :: [map()]
+  defp rows_to_maps(response) do
+    Enum.map(response.rows, fn row ->
+      row.f
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn {cell, i}, acc ->
+        Map.put_new(acc, "#{Enum.at(response.schema.fields, i).name}", cell.v)
+      end)
+    end)
   end
 end

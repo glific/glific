@@ -9,6 +9,7 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
   alias Glific.Assistants
   alias Glific.Assistants.Assistant
   alias Glific.Assistants.AssistantConfigVersion
+  alias Glific.Assistants.KnowledgeBaseVersion
   alias Glific.Fixtures
   alias Glific.Partners
   alias Glific.Partners.Saas
@@ -89,6 +90,15 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
 
   defp versions_of(assistant),
     do: Repo.all(from(v in AssistantConfigVersion, where: v.assistant_id == ^assistant.id))
+
+  defp knowledge_base_version_ids(config_version_id) do
+    Repo.all(
+      from(l in "assistant_config_version_knowledge_base_versions",
+        where: l.assistant_config_version_id == ^config_version_id,
+        select: l.knowledge_base_version_id
+      )
+    )
+  end
 
   defp run!(organization_id, extra \\ []) do
     M.run(
@@ -291,16 +301,6 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       no_uuid = assistant(organization_id, %{kaapi_uuid: nil})
       Repo.update_all(from(a in Assistant, where: a.id == ^no_uuid.id), set: [kaapi_uuid: nil])
       pending = assistant(organization_id, %{knowledge_base_status: :in_progress})
-      legacy = assistant(organization_id, %{knowledge_base_status: :completed})
-
-      Repo.update_all(
-        from(k in "knowledge_base_versions",
-          join: l in "assistant_config_version_knowledge_base_versions",
-          on: l.knowledge_base_version_id == k.id,
-          where: l.assistant_config_version_id == ^legacy.active_config_version_id
-        ),
-        set: [kaapi_job_id: nil]
-      )
 
       assert {:ok, report} = run!(organization_id)
 
@@ -309,11 +309,30 @@ defmodule Glific.Scripts.MigrateAssistantModelTest do
       assert reasons == %{
                no_live.id => :no_live_version,
                no_uuid.id => :kaapi_uuid_missing,
-               pending.id => :knowledge_base_not_ready,
-               legacy.id => :legacy_knowledge_base
+               pending.id => :knowledge_base_not_ready
              }
 
       assert appended_sheet_rows() == []
+    end
+
+    test "migrates an assistant on a legacy knowledge base, reusing its vector store", %{
+      organization_id: organization_id
+    } do
+      legacy = assistant(organization_id, %{knowledge_base_status: :completed})
+      [kb_id] = knowledge_base_version_ids(legacy.active_config_version_id)
+
+      Repo.update_all(from(k in "knowledge_base_versions", where: k.id == ^kb_id),
+        set: [kaapi_job_id: nil]
+      )
+
+      %{llm_service_id: vector_store_id} = Repo.get!(KnowledgeBaseVersion, kb_id)
+
+      assert {:ok, [%{status: :succeeded, to_model: "gpt-6-luna"}]} = run!(organization_id)
+
+      assert_received {:kaapi_body, %{"config_blob" => blob}}
+      assert inspect(blob) =~ vector_store_id
+
+      assert knowledge_base_version_ids(reload(legacy).active_config_version_id) == [kb_id]
     end
 
     test "a Kaapi error fails the copy and stops later assistants", %{
