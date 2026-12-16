@@ -64,9 +64,8 @@ defmodule Glific.LlmCalls do
 
   @doc """
   Complete the LLM call row inserted at send from the raw Kaapi callback `result` and its parsed
-  `response`. A callback without an `llm_call_id` (sent before rows were inserted at send) is
-  inserted instead; a duplicate callback for an already completed row is ignored, and one that
-  matches no row is logged.
+  `response`. A callback without an `llm_call_id` is ignored, as is a duplicate callback for an
+  already completed row; one that matches no row is logged.
   """
   @spec update_llm_call_from_callback(non_neg_integer(), map(), map()) ::
           {:ok, LlmCall.t() | nil} | {:error, Ecto.Changeset.t()}
@@ -89,21 +88,7 @@ defmodule Glific.LlmCalls do
     end
   end
 
-  def update_llm_call_from_callback(organization_id, result, response),
-    do: create_llm_call_from_callback(organization_id, result, response)
-
-  @spec create_llm_call_from_callback(non_neg_integer(), map(), map()) ::
-          {:ok, LlmCall.t()} | {:error, Ecto.Changeset.t()}
-  defp create_llm_call_from_callback(organization_id, result, response) do
-    result
-    |> callback_attrs(%LlmCall{})
-    |> Map.merge(%{
-      organization_id: organization_id,
-      flow_id: response["flow_id"],
-      contact_id: response["contact_id"]
-    })
-    |> create_llm_call()
-  end
+  def update_llm_call_from_callback(_organization_id, _result, _response), do: {:ok, nil}
 
   @spec callback_attrs(map(), LlmCall.t()) :: map()
   defp callback_attrs(result, llm_call) do
@@ -138,8 +123,7 @@ defmodule Glific.LlmCalls do
 
   defp triggered?(_validators), do: false
 
-  @spec latency(DateTime.t() | nil) :: non_neg_integer() | nil
-  defp latency(nil), do: nil
+  @spec latency(DateTime.t()) :: non_neg_integer()
   defp latency(sent_at), do: DateTime.diff(DateTime.utc_now(), sent_at, :millisecond)
 
   @doc """
@@ -251,11 +235,11 @@ defmodule Glific.LlmCalls do
     do: DateTime.add(DateTime.utc_now(), -FilesearchGpt.wait_time_default(), :second)
 
   @spec filtered_query(map()) :: Ecto.Query.t()
-  defp filtered_query(%{assistant_id: assistant_id} = args) do
+  defp filtered_query(%{organization_id: organization_id, assistant_id: assistant_id} = args) do
     cutoff = no_response_cutoff()
 
     LlmCall
-    |> where([l], l.assistant_id == ^assistant_id)
+    |> where([l], l.organization_id == ^organization_id and l.assistant_id == ^assistant_id)
     |> where([l], not is_nil(l.success) or l.inserted_at <= ^cutoff)
     |> filter_with(Map.get(args, :filter) || %{})
   end

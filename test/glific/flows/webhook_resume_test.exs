@@ -14,7 +14,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     Flows.Webhook,
     Flows.WebhookLog,
     Flows.Webhooks.Kaapi,
-    LlmCalls.LlmCall,
     Repo
   }
 
@@ -36,7 +35,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     refute context.is_await_result
     assert context.results["answer"]["message"] == "first answer"
     assert Repo.get!(WebhookLog, webhook_log.id).response_json["message"] == "first answer"
-    assert Repo.aggregate(LlmCall, :count) == 1
   end
 
   test "a duplicate callback for an answered call is dropped", %{
@@ -56,7 +54,6 @@ defmodule Glific.Flows.WebhookResumeTest do
 
     assert Repo.get!(WebhookLog, webhook_log.id).response_json == answered_log.response_json
     assert Repo.get!(FlowContext, context_id).results["answer"]["message"] == "first answer"
-    assert Repo.aggregate(LlmCall, :count) == 1
   end
 
   test "a dropped callback is counted in AppSignal and a resumed one is not", %{
@@ -107,7 +104,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     assert context.node_uuid == wait_for_result_node_uuid()
     assert context.results["answer"]["message"] == "first answer"
     assert Repo.get!(WebhookLog, webhook_log.id).response_json == answered_log.response_json
-    assert Repo.aggregate(LlmCall, :count) == 1
   end
 
   test "a callback for an earlier call does not resume the flow parked on a newer call", %{
@@ -147,7 +143,6 @@ defmodule Glific.Flows.WebhookResumeTest do
     refute Map.has_key?(context.results, "answer")
     assert Repo.get!(WebhookLog, earlier_log.id).response_json == answered_log.response_json
     assert Repo.get!(WebhookLog, current_log.id).updated_at == current_log.updated_at
-    assert Repo.aggregate(LlmCall, :count) == 1
   end
 
   test "a signed callback validates without a webhook log id", %{
@@ -218,7 +213,6 @@ defmodule Glific.Flows.WebhookResumeTest do
 
     assert Repo.get!(FlowContext, webhook_log.flow_context_id).is_await_result
     assert Repo.get!(WebhookLog, webhook_log.id).response_json == webhook_log.response_json
-    assert Repo.aggregate(LlmCall, :count) == 0
   end
 
   defp callback(contact, flow, webhook_log, message \\ "first answer") do

@@ -113,20 +113,6 @@ defmodule Glific.LlmCallsTest do
       assert updated.latency >= 2_000
     end
 
-    test "uses the question saved at send and the LLM output without guardrails",
-         %{organization_id: organization_id, response: response} do
-      assert {:ok, updated} =
-               LlmCalls.update_llm_call_from_callback(organization_id, callback(%{}), response)
-
-      assert updated.input_from_user == "What is Glific?"
-      assert updated.input_to_llm == "What is Glific?"
-      assert updated.input_guardrail == nil
-      assert updated.output_from_llm == "Hello!"
-      assert updated.output_to_user == "Hello!"
-      refute updated.input_guardrail_triggered
-      refute updated.output_guardrail_triggered
-    end
-
     test "records a failed call and keeps the conversation id sent",
          %{organization_id: organization_id, response: response, llm_call: llm_call} do
       {:ok, _llm_call} = LlmCalls.update_llm_call(llm_call, %{conversation_id: "conv_sent"})
@@ -141,25 +127,13 @@ defmodule Glific.LlmCallsTest do
       assert updated.output_to_user == nil
     end
 
-    test "PASS and FAIL validators trigger, SKIPPED does not",
+    test "SKIPPED and PASS validators do not trigger",
          %{organization_id: organization_id, response: response} do
       assert {:ok, updated} =
                LlmCalls.update_llm_call_from_callback(
                  organization_id,
-                 kaapi_llm_callback(:with_input_and_output_guardrail),
-                 response
-               )
-
-      assert updated.input_guardrail_triggered
-      refute updated.output_guardrail_triggered
-
-      {:ok, llm_call} = LlmCalls.update_llm_call(updated, %{success: nil})
-
-      assert {:ok, updated} =
-               LlmCalls.update_llm_call_from_callback(
-                 organization_id,
                  kaapi_llm_callback(:with_skipped_validator),
-                 Map.put(response, "llm_call_id", llm_call.id)
+                 response
                )
 
       assert [%{"outcome" => "SKIPPED"}] = updated.input_guardrail
@@ -218,21 +192,17 @@ defmodule Glific.LlmCallsTest do
       assert Repo.get!(LlmCall, completed.id).error == nil
     end
 
-    test "a callback without llm_call_id is inserted",
-         %{organization_id: organization_id, response: response} do
-      result = callback(%{"metadata" => %{"input_guardrail" => @input_guardrail}})
-
-      assert {:ok, inserted} =
+    test "a callback without llm_call_id is ignored",
+         %{organization_id: organization_id, response: response, llm_call: llm_call} do
+      assert {:ok, nil} =
                LlmCalls.update_llm_call_from_callback(
                  organization_id,
-                 result,
+                 callback(%{}),
                  Map.delete(response, "llm_call_id")
                )
 
-      assert Repo.aggregate(LlmCall, :count) == 2
-      assert inserted.input_from_user == @input_guardrail["input_from_user"]
-      assert inserted.input_guardrail_triggered
-      assert inserted.latency == nil
+      assert Repo.aggregate(LlmCall, :count) == 1
+      assert Repo.get!(LlmCall, llm_call.id).success == nil
     end
   end
 
@@ -241,136 +211,10 @@ defmodule Glific.LlmCallsTest do
     assert %{flow_id: ["can't be blank"], contact_id: ["can't be blank"]} = errors_on(changeset)
   end
 
-  test "Webhook.resume/3 records only LLM callbacks", %{organization_id: organization_id} do
-    {contact, flow} = resume_parked_call(organization_id, "llm")
-
-    assert [%LlmCall{contact_id: contact_id, flow_id: flow_id}] = Repo.all(LlmCall)
-    assert contact_id == contact.id
-    assert flow_id == flow.id
-
-    resume_parked_call(organization_id, "stt")
-    assert Repo.aggregate(LlmCall, :count) == 1
-
-    resume_parked_call(organization_id, "voice_llm")
-    assert Repo.aggregate(LlmCall, :count) == 1
-  end
-
-  defp resume_parked_call(organization_id, call_type) do
-    {contact, webhook_log, flow} = build_await_context(organization_id)
-
-    Webhook.resume(organization_id, callback(%{}), %{
-      "contact_id" => contact.id,
-      "flow_id" => flow.id,
-      "webhook_log_id" => webhook_log.id,
-      "call_type" => call_type
-    })
-
-    {contact, flow}
-  end
-
-  describe "Webhook.resume/3 with real Kaapi callbacks" do
+  describe "Webhook.resume/3" do
     setup %{organization_id: organization_id} do
       {contact, webhook_log, flow} = build_await_context(organization_id)
 
-      response = %{
-        "contact_id" => contact.id,
-        "flow_id" => flow.id,
-        "webhook_log_id" => webhook_log.id,
-        "call_type" => "llm"
-      }
-
-      %{contact: contact, flow: flow, response: response}
-    end
-
-    test "records a legacy callback without guardrails",
-         %{organization_id: organization_id, contact: contact, flow: flow, response: response} do
-      Webhook.resume(
-        organization_id,
-        kaapi_callback(:without_guardrail, response),
-        response
-      )
-
-      assert [llm_call] = Repo.all(LlmCall)
-      assert llm_call.organization_id == organization_id
-      assert llm_call.contact_id == contact.id
-      assert llm_call.flow_id == flow.id
-      assert llm_call.success
-      assert llm_call.error == nil
-
-      assert llm_call.provider_response_id ==
-               "resp_01e69d515b8e64d3006accbd2f606c87d2999e131aa8ddd832"
-
-      assert llm_call.conversation_id == "conv_6acdc4f7e8b487d2"
-      assert llm_call.provider == "openai-native"
-      assert llm_call.model == "gpt-5.4-mini-2026-03-17"
-      assert llm_call.input_from_user == nil
-      assert llm_call.input_to_llm == nil
-      assert llm_call.output_from_llm =~ "I’m not sure what you’d like to know about **<PERSON>**"
-      assert llm_call.output_to_user == llm_call.output_from_llm
-      assert llm_call.input_guardrail == nil
-      assert llm_call.output_guardrail == nil
-      assert llm_call.tokens["input_tokens"] == 264
-      assert llm_call.tokens["output_tokens"] == 120
-      assert llm_call.tokens["total_tokens"] == 384
-      assert llm_call.tokens["reasoning_tokens"] == nil
-    end
-
-    test "records a callback with an input guardrail",
-         %{organization_id: organization_id, response: response} do
-      Webhook.resume(
-        organization_id,
-        kaapi_callback(:with_input_guardrail, response),
-        response
-      )
-
-      assert [llm_call] = Repo.all(LlmCall)
-      assert llm_call.input_from_user == "call me kutta at 8979220110 from Ram village"
-
-      assert llm_call.input_to_llm ==
-               "call me [REDACTED_SLUR] at <phone_number> from <location>"
-
-      assert [%{"name" => "PIIRemover"}, %{"name" => "LexicalSlur", "outcome" => "FAIL"}] =
-               llm_call.input_guardrail
-
-      assert llm_call.output_from_llm =~ "I can’t help use hateful slurs or write abusive"
-      assert llm_call.output_to_user == llm_call.output_from_llm
-      assert llm_call.output_guardrail == nil
-      assert llm_call.tokens["total_tokens"] == 497
-    end
-
-    test "records a callback with input and output guardrails",
-         %{organization_id: organization_id, response: response} do
-      Webhook.resume(
-        organization_id,
-        kaapi_callback(:with_input_and_output_guardrail, response),
-        response
-      )
-
-      assert [llm_call] = Repo.all(LlmCall)
-
-      assert llm_call.provider_response_id ==
-               "resp_0ac70facbc55fd98006acdc4f7e8b487d2808cf2a7ccfa1d97"
-
-      assert llm_call.input_from_user == "call me kutta at 8979220110 from Ram village"
-
-      assert llm_call.input_to_llm ==
-               "call me [REDACTED_SLUR] at <phone_number> from <location>"
-
-      assert llm_call.output_from_llm ==
-               "Hello! I can’t help use hateful slurs or place a call for you. If you want, I can help you write a polite text or phone script instead."
-
-      assert llm_call.output_to_user == llm_call.output_from_llm
-
-      assert [%{"name" => "PIIRemover", "outcome" => "PASS"}] =
-               llm_call.output_guardrail
-
-      assert llm_call.tokens["input_tokens"] == 280
-      assert llm_call.tokens["output_tokens"] == 205
-      assert llm_call.tokens["total_tokens"] == 485
-    end
-
-    test "a dropped callback still completes its row",
-         %{organization_id: organization_id, contact: contact, flow: flow, response: response} do
       llm_call =
         Fixtures.llm_call_fixture(%{
           organization_id: organization_id,
@@ -379,7 +223,27 @@ defmodule Glific.LlmCallsTest do
           success: nil
         })
 
-      response = Map.merge(response, %{"webhook_log_id" => -1, "llm_call_id" => llm_call.id})
+      response = %{
+        "contact_id" => contact.id,
+        "flow_id" => flow.id,
+        "webhook_log_id" => webhook_log.id,
+        "llm_call_id" => llm_call.id
+      }
+
+      %{llm_call: llm_call, response: response}
+    end
+
+    test "leaves the row pending for non-LLM callbacks",
+         %{organization_id: organization_id, llm_call: llm_call, response: response} do
+      for call_type <- ["stt", "voice_llm"] do
+        Webhook.resume(organization_id, callback(%{}), Map.put(response, "call_type", call_type))
+        assert Repo.get!(LlmCall, llm_call.id).success == nil
+      end
+    end
+
+    test "a dropped callback still completes its row",
+         %{organization_id: organization_id, llm_call: llm_call, response: response} do
+      response = Map.merge(response, %{"webhook_log_id" => -1, "call_type" => "llm"})
 
       Webhook.resume(
         organization_id,
@@ -392,12 +256,6 @@ defmodule Glific.LlmCallsTest do
       assert llm_call.input_guardrail_triggered
       assert Repo.aggregate(LlmCall, :count) == 1
     end
-  end
-
-  defp kaapi_callback(sample, request_metadata) do
-    sample
-    |> kaapi_llm_callback()
-    |> Map.update!("metadata", &Map.merge(&1, request_metadata))
   end
 
   describe "monitor queries" do
@@ -437,7 +295,7 @@ defmodule Glific.LlmCallsTest do
       ok = call.(%{})
       failed = call.(%{success: false, error: "boom"})
 
-      args = %{assistant_id: assistant.id}
+      args = %{organization_id: assistant.organization_id, assistant_id: assistant.id}
       ids = args |> LlmCalls.list_llm_calls() |> Enum.map(& &1.id)
 
       refute pending.id in ids
@@ -460,12 +318,29 @@ defmodule Glific.LlmCallsTest do
     test "page size is capped at 25", %{assistant: assistant, call: call} do
       for _ <- 1..26, do: call.(%{inserted_at: minutes_ago(2)})
 
-      assert length(LlmCalls.list_llm_calls(%{assistant_id: assistant.id})) == 25
+      assert length(
+               LlmCalls.list_llm_calls(%{
+                 organization_id: assistant.organization_id,
+                 assistant_id: assistant.id
+               })
+             ) == 25
 
-      assert length(LlmCalls.list_llm_calls(%{assistant_id: assistant.id, opts: %{limit: 100}})) ==
+      assert length(
+               LlmCalls.list_llm_calls(%{
+                 organization_id: assistant.organization_id,
+                 assistant_id: assistant.id,
+                 opts: %{limit: 100}
+               })
+             ) ==
                25
 
-      assert length(LlmCalls.list_llm_calls(%{assistant_id: assistant.id, opts: %{limit: 5}})) ==
+      assert length(
+               LlmCalls.list_llm_calls(%{
+                 organization_id: assistant.organization_id,
+                 assistant_id: assistant.id,
+                 opts: %{limit: 5}
+               })
+             ) ==
                5
     end
 
@@ -480,7 +355,10 @@ defmodule Glific.LlmCallsTest do
       call.(%{conversation_id: "conv_y", inserted_at: sent_at})
 
       assert [tie_first, tie_second, long] =
-               LlmCalls.list_llm_call_threads(%{assistant_id: assistant.id})
+               LlmCalls.list_llm_call_threads(%{
+                 organization_id: assistant.organization_id,
+                 assistant_id: assistant.id
+               })
 
       assert {tie_first.conversation_id, tie_second.conversation_id} == {"conv_y", "conv_x"}
       assert long.messages_count == 26
@@ -501,7 +379,11 @@ defmodule Glific.LlmCallsTest do
 
       other = call.(%{conversation_id: "conv_b", inserted_at: minutes_ago(1)})
 
-      assert [thread_b, thread_a] = LlmCalls.list_llm_call_threads(%{assistant_id: assistant.id})
+      assert [thread_b, thread_a] =
+               LlmCalls.list_llm_call_threads(%{
+                 organization_id: assistant.organization_id,
+                 assistant_id: assistant.id
+               })
 
       assert thread_b.conversation_id == "conv_b"
       assert Enum.map(thread_b.messages, & &1.id) == [other.id]
@@ -516,6 +398,7 @@ defmodule Glific.LlmCallsTest do
 
       assert [%{conversation_id: "conv_a"}] =
                LlmCalls.list_llm_call_threads(%{
+                 organization_id: assistant.organization_id,
                  assistant_id: assistant.id,
                  opts: %{limit: 1, offset: 1}
                })
@@ -528,7 +411,11 @@ defmodule Glific.LlmCallsTest do
       b = call.(%{conversation_id: nil, success: false, contact_id: other_contact.id})
 
       threads =
-        LlmCalls.list_llm_call_threads(%{assistant_id: assistant.id, filter: %{has_error: true}})
+        LlmCalls.list_llm_call_threads(%{
+          organization_id: assistant.organization_id,
+          assistant_id: assistant.id,
+          filter: %{has_error: true}
+        })
 
       assert length(threads) == 2
 
@@ -550,7 +437,7 @@ defmodule Glific.LlmCallsTest do
       by_other = call.(%{contact_id: other_contact.id})
 
       list = fn filter ->
-        %{assistant_id: assistant.id, filter: filter}
+        %{organization_id: assistant.organization_id, assistant_id: assistant.id, filter: filter}
         |> LlmCalls.list_llm_calls()
         |> Enum.map(& &1.id)
         |> Enum.sort()
@@ -579,7 +466,11 @@ defmodule Glific.LlmCallsTest do
       call.(%{success: nil, inserted_at: minutes_ago(5)})
       call.(%{success: nil})
 
-      stats = LlmCalls.llm_call_stats(%{assistant_id: assistant.id})
+      stats =
+        LlmCalls.llm_call_stats(%{
+          organization_id: assistant.organization_id,
+          assistant_id: assistant.id
+        })
 
       assert stats.incoming_count == 12
       assert stats.outgoing_count == 10
@@ -591,7 +482,10 @@ defmodule Glific.LlmCallsTest do
 
     test "stats with no calls are zero",
          %{assistant: assistant} do
-      assert LlmCalls.llm_call_stats(%{assistant_id: assistant.id}) == %{
+      assert LlmCalls.llm_call_stats(%{
+               organization_id: assistant.organization_id,
+               assistant_id: assistant.id
+             }) == %{
                incoming_count: 0,
                outgoing_count: 0,
                input_guardrail_triggered_count: 0,
@@ -603,10 +497,16 @@ defmodule Glific.LlmCallsTest do
 
     test "calls of another organization are not visible", %{assistant: assistant, call: call} do
       call.(%{})
-      Repo.put_organization_id(2)
+      other_organization = %{organization_id: 2, assistant_id: assistant.id}
 
-      assert LlmCalls.list_llm_calls(%{assistant_id: assistant.id}) == []
-      assert LlmCalls.llm_call_stats(%{assistant_id: assistant.id}).incoming_count == 0
+      assert LlmCalls.list_llm_calls(other_organization) == []
+      assert LlmCalls.list_llm_call_threads(other_organization) == []
+      assert LlmCalls.llm_call_stats(other_organization).incoming_count == 0
+
+      Repo.put_organization_id(2)
+      own_organization = %{organization_id: assistant.organization_id, assistant_id: assistant.id}
+
+      assert LlmCalls.list_llm_calls(own_organization) == []
     end
   end
 

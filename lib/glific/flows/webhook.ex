@@ -550,7 +550,7 @@ defmodule Glific.Flows.Webhook do
           "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
         )
 
-        if response["llm_call_id"], do: maybe_record_llm_call(organization_id, result, response)
+        maybe_record_llm_call(organization_id, result, response)
 
       context ->
         resume_flow(organization_id, result, response, contact, context)
