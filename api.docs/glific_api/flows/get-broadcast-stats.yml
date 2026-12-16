@@ -35,22 +35,18 @@ docs: |
 
   | Field            | Description                                                                        |
   | ---------------- | ---------------------------------------------------------------------------------- |
-  | `success`        | Always `0` (see below).                                                            |
-  | `failed`         | Always `0` (see below).                                                            |
-  | `pending`        | Always `0` (see below).                                                            |
+  | `success`        | Contacts the flow or message was started for.                                      |
+  | `failed`         | Contacts that were attempted but the flow or message could not be started.         |
+  | `pending`        | Contacts not yet attempted.                                                        |
   | `msg_categories` | Counts of the broadcast's messages: `sent` by Glific status, and `delivered`, `read`, `enqueued` and `error` by the WhatsApp provider's status. |
 
   ```json
   {
     "data": {
-      "broadcastStats": "{\"success\":0,\"pending\":0,\"msg_categories\":{\"sent\":120,\"read\":64,\"error\":3,\"enqueued\":0,\"delivered\":41},\"failed\":0}"
+      "broadcastStats": "{\"success\":120,\"pending\":0,\"msg_categories\":{\"sent\":120,\"read\":64,\"error\":3,\"enqueued\":0,\"delivered\":41},\"failed\":3}"
     }
   }
   ```
-
-  The code computes per-contact `success`, `failed` and `pending` counts but stores them with
-  `Map.put_new` on keys that already hold `0`, so the zeros are never replaced. Rely on
-  `msg_categories`.
 
   ## Errors
 

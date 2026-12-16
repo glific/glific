@@ -666,7 +666,7 @@ defmodule Glific.Flows.Broadcast do
       |> where([fbc], fbc.status == "processed")
       |> Repo.aggregate(:count)
 
-    Map.put_new(map, :success, count)
+    Map.put(map, :success, count)
   end
 
   @spec count_failed_deliveries(map(), non_neg_integer()) :: map()
@@ -678,7 +678,7 @@ defmodule Glific.Flows.Broadcast do
       |> where([fbc], fbc.status == "pending")
       |> Repo.aggregate(:count)
 
-    Map.put_new(map, :failed, count)
+    Map.put(map, :failed, count)
   end
 
   @spec count_pending_deliveries(map(), non_neg_integer()) :: map()
@@ -689,7 +689,7 @@ defmodule Glific.Flows.Broadcast do
       |> where([fbc], is_nil(fbc.processed_at))
       |> Repo.aggregate(:count)
 
-    Map.put_new(map, :failed, count)
+    Map.put(map, :pending, count)
   end
 
   @spec count_deliveries_by_category(map(), non_neg_integer()) :: map()
