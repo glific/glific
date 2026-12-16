@@ -36,7 +36,7 @@ docs: |
   | Field            | Description                                                                        |
   | ---------------- | ---------------------------------------------------------------------------------- |
   | `success`        | Contacts the flow or message was started for.                                      |
-  | `failed`         | Contacts that were attempted but the flow or message could not be started.         |
+  | `failed`         | Contacts attempted without a recorded success: the start failed or, while the broadcast is still running, it is in progress. |
   | `pending`        | Contacts not yet attempted.                                                        |
   | `msg_categories` | Counts of the broadcast's messages: `sent` by Glific status, and `delivered`, `read`, `enqueued` and `error` by the WhatsApp provider's status. |
 

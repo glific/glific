@@ -649,47 +649,26 @@ defmodule Glific.Flows.Broadcast do
           error: 0
         }
       }
-      |> count_successful_deliveries(message_broadcast_id)
-      |> count_failed_deliveries(message_broadcast_id)
-      |> count_pending_deliveries(message_broadcast_id)
+      |> count_deliveries_by_status(message_broadcast_id)
       |> count_deliveries_by_category(message_broadcast_id)
 
     {:ok, results}
   end
 
-  @spec count_successful_deliveries(map(), non_neg_integer()) :: map()
-  defp count_successful_deliveries(map, message_broadcast_id) do
-    count =
+  @spec count_deliveries_by_status(map(), non_neg_integer()) :: map()
+  defp count_deliveries_by_status(map, message_broadcast_id) do
+    counts =
       MessageBroadcastContact
-      |> where([fbc], fbc.message_broadcast_id == ^message_broadcast_id)
-      |> where([fbc], not is_nil(fbc.processed_at))
-      |> where([fbc], fbc.status == "processed")
-      |> Repo.aggregate(:count)
+      |> where([mbc], mbc.message_broadcast_id == ^message_broadcast_id)
+      |> select([mbc], %{
+        success:
+          filter(count(mbc.id), not is_nil(mbc.processed_at) and mbc.status == "processed"),
+        failed: filter(count(mbc.id), not is_nil(mbc.processed_at) and mbc.status == "pending"),
+        pending: filter(count(mbc.id), is_nil(mbc.processed_at))
+      })
+      |> Repo.one()
 
-    Map.put(map, :success, count)
-  end
-
-  @spec count_failed_deliveries(map(), non_neg_integer()) :: map()
-  defp count_failed_deliveries(map, message_broadcast_id) do
-    count =
-      MessageBroadcastContact
-      |> where([fbc], fbc.message_broadcast_id == ^message_broadcast_id)
-      |> where([fbc], not is_nil(fbc.processed_at))
-      |> where([fbc], fbc.status == "pending")
-      |> Repo.aggregate(:count)
-
-    Map.put(map, :failed, count)
-  end
-
-  @spec count_pending_deliveries(map(), non_neg_integer()) :: map()
-  defp count_pending_deliveries(map, message_broadcast_id) do
-    count =
-      MessageBroadcastContact
-      |> where([fbc], fbc.message_broadcast_id == ^message_broadcast_id)
-      |> where([fbc], is_nil(fbc.processed_at))
-      |> Repo.aggregate(:count)
-
-    Map.put(map, :pending, count)
+    Map.merge(map, counts)
   end
 
   @spec count_deliveries_by_category(map(), non_neg_integer()) :: map()
