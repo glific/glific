@@ -453,6 +453,8 @@ defmodule Glific.LlmCallsTest do
       assert list.(%{term: "asha"}) == Enum.sort([guarded.id, old.id])
       assert list.(%{term: "Asha"}) == list.(%{term: contact.phone})
       assert list.(%{term: "919988776655"}) == [by_other.id]
+      assert list.(%{term: "9988776655"}) == [by_other.id]
+      assert list.(%{term: "99887 76655"}) == [by_other.id]
     end
 
     test "stats count calls with a callback, including p90 latency",

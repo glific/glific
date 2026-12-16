@@ -128,12 +128,24 @@ defmodule Glific.LlmCalls do
 
   @doc """
   The monitor's threads for an assistant, most recently active first: calls grouped by
-  `conversation_id`, each with its latest 25 matching calls oldest first. A call with no
-  conversation id is a thread of its own.
+  `conversation_id`, each with its latest 25 calls oldest first. A thread is listed when any of
+  its calls matches the filter, and then shows all its calls. A call with no conversation id is a
+  thread of its own.
   """
   @spec list_llm_call_threads(map()) :: [map()]
   def list_llm_call_threads(args) do
-    query = filtered_query(args)
+    matching_keys =
+      args
+      |> filtered_query()
+      |> select([l], fragment("coalesce(?, ?::text)", l.conversation_id, l.id))
+
+    query =
+      args
+      |> visible_query()
+      |> where(
+        [l],
+        fragment("coalesce(?, ?::text)", l.conversation_id, l.id) in subquery(matching_keys)
+      )
 
     threads =
       query
@@ -234,15 +246,18 @@ defmodule Glific.LlmCalls do
   defp no_response_cutoff,
     do: DateTime.add(DateTime.utc_now(), -FilesearchGpt.wait_time_default(), :second)
 
-  @spec filtered_query(map()) :: Ecto.Query.t()
-  defp filtered_query(%{organization_id: organization_id, assistant_id: assistant_id} = args) do
+  @spec visible_query(map()) :: Ecto.Query.t()
+  defp visible_query(%{organization_id: organization_id, assistant_id: assistant_id}) do
     cutoff = no_response_cutoff()
 
     LlmCall
     |> where([l], l.organization_id == ^organization_id and l.assistant_id == ^assistant_id)
     |> where([l], not is_nil(l.success) or l.inserted_at <= ^cutoff)
-    |> filter_with(Map.get(args, :filter) || %{})
   end
+
+  @spec filtered_query(map()) :: Ecto.Query.t()
+  defp filtered_query(args),
+    do: args |> visible_query() |> filter_with(Map.get(args, :filter) || %{})
 
   @spec filter_with(Ecto.Query.t(), map()) :: Ecto.Query.t()
   defp filter_with(query, filter) do
@@ -250,10 +265,17 @@ defmodule Glific.LlmCalls do
 
     Enum.reduce(filter, query, fn
       {:term, term}, query when term not in [nil, ""] ->
+        # Phones match by substring only among this monitor's contacts: TermSearch matches a
+        # phone whole because a substring match over every contact in the organization is slow.
         contact_ids =
           from(c in Contact,
             where: c.organization_id == ^Repo.get_organization_id(),
-            where: ^TermSearch.match(term, Repo.get_current_user()),
+            where: c.id in subquery(select(query, [l], l.contact_id)),
+            where:
+              ^dynamic(
+                [c],
+                ^TermSearch.match(term, Repo.get_current_user()) or ^partial_phone(term)
+              ),
             select: c.id
           )
 
@@ -268,6 +290,15 @@ defmodule Glific.LlmCalls do
       _, query ->
         query
     end)
+  end
+
+  @spec partial_phone(String.t()) :: Ecto.Query.dynamic_expr()
+  defp partial_phone(term) do
+    digits = String.replace(term, ~r/\D/, "")
+
+    if digits != "" and term =~ ~r/^[\d\s()+-]+$/,
+      do: dynamic([c], like(c.phone, ^"%#{digits}%")),
+      else: dynamic(false)
   end
 
   @spec paginate(Ecto.Query.t(), map()) :: Ecto.Query.t()
