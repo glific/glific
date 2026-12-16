@@ -912,6 +912,52 @@ defmodule GlificWeb.Schema.FlowTest do
     assert true == Map.has_key?(broadcast_map, "success")
   end
 
+  test "message broadcast stats rejects another organization's broadcast",
+       %{manager: manager} = attrs do
+    [flow | _tail] = Flows.list_flows(%{filter: attrs})
+    group = Fixtures.group_fixture()
+    {:ok, flow} = Flows.start_group_flow(flow, [group.id])
+
+    {:ok, message_broadcast} =
+      Repo.fetch_by(MessageBroadcast, %{group_id: group.id, flow_id: flow.id})
+
+    other_organization =
+      Fixtures.organization_fixture(%{shortcode: "other_organization_broadcast_stats"})
+
+    Repo.put_organization_id(other_organization.id)
+
+    other_manager =
+      Fixtures.user_fixture(%{roles: ["manager"], organization_id: other_organization.id})
+
+    Repo.put_organization_id(manager.organization_id)
+
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, other_manager,
+        variables: %{"messageBroadcastId" => message_broadcast.id}
+      )
+
+    assert %{"errors" => [%{"message" => [message]}]} =
+             query_data
+             |> get_in([:data, "broadcastStats"])
+             |> Jason.decode!()
+
+    assert message == "Message broadcast not found or permission denied."
+  end
+
+  test "message broadcast stats rejects a non-numeric id", %{manager: manager} do
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, manager,
+        variables: %{"messageBroadcastId" => "0 UNION SELECT 1, 'sent', now(), 'x', 'read', NULL"}
+      )
+
+    assert %{"errors" => [%{"message" => [message]}]} =
+             query_data
+             |> get_in([:data, "broadcastStats"])
+             |> Jason.decode!()
+
+    assert message == "Message broadcast not found or permission denied."
+  end
+
   test "Start flow for a whatsapp group", %{manager: user} = _attrs do
     {:ok, flow} =
       Repo.fetch_by(Flow, %{name: "Whatsapp Group", organization_id: user.organization_id})

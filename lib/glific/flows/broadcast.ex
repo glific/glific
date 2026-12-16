@@ -29,6 +29,7 @@ defmodule Glific.Flows.Broadcast do
   @status "published"
   @contact_chunk 1000
   @default_bsp_limit 30
+
   @doc """
   The one simple public interface to broadcast a group
   """
@@ -613,28 +614,11 @@ defmodule Glific.Flows.Broadcast do
     {:ok, message_broadcast}
   end
 
-  @spec broadcast_stats_base_query(non_neg_integer()) :: String.t()
-  defp broadcast_stats_base_query(message_broadcast_id) do
-    """
-    SELECT distinct on (message_broadcast_contacts.contact_id)
-    messages.id as message_id,
-    messages.status,
-    message_broadcast_contacts.processed_at,
-    message_broadcast_contacts.status as message_broadcast_status,
-    messages.bsp_status,
-    messages.errors
-    FROM message_broadcast_contacts
-    left JOIN messages ON messages.message_broadcast_id = message_broadcast_contacts.message_broadcast_id
-    AND messages.contact_id = message_broadcast_contacts.contact_id
-    WHERE message_broadcast_contacts.message_broadcast_id = #{message_broadcast_id};
-    """
-  end
-
   @doc """
   Get broadcast stats for a flow
   """
-  @spec broadcast_stats(non_neg_integer()) :: {:ok, map()}
-  def broadcast_stats(message_broadcast_id) do
+  @spec broadcast_stats(MessageBroadcast.t()) :: {:ok, map()}
+  def broadcast_stats(%MessageBroadcast{id: message_broadcast_id} = message_broadcast) do
     results =
       %{
         success: 0,
@@ -652,7 +636,7 @@ defmodule Glific.Flows.Broadcast do
       |> count_successful_deliveries(message_broadcast_id)
       |> count_failed_deliveries(message_broadcast_id)
       |> count_pending_deliveries(message_broadcast_id)
-      |> count_deliveries_by_category(message_broadcast_id)
+      |> count_deliveries_by_category(message_broadcast)
 
     {:ok, results}
   end
@@ -692,16 +676,30 @@ defmodule Glific.Flows.Broadcast do
     Map.put_new(map, :failed, count)
   end
 
-  @spec count_deliveries_by_category(map(), non_neg_integer()) :: map()
-  defp count_deliveries_by_category(map, message_broadcast_id) do
-    Map.put(map, :msg_categories, msg_deliveries_by_category(message_broadcast_id))
+  @spec count_deliveries_by_category(map(), MessageBroadcast.t()) :: map()
+  defp count_deliveries_by_category(map, message_broadcast) do
+    Map.put(map, :msg_categories, msg_deliveries_by_category(message_broadcast))
   end
 
-  @spec msg_deliveries_by_category(non_neg_integer()) :: map()
-  defp msg_deliveries_by_category(message_broadcast_id) do
-    data =
-      broadcast_stats_base_query(message_broadcast_id)
-      |> Repo.query!()
+  @spec msg_deliveries_by_category(MessageBroadcast.t()) :: map()
+  defp msg_deliveries_by_category(message_broadcast) do
+    query = """
+    SELECT distinct on (message_broadcast_contacts.contact_id)
+    messages.id as message_id,
+    messages.status,
+    message_broadcast_contacts.processed_at,
+    message_broadcast_contacts.status as message_broadcast_status,
+    messages.bsp_status,
+    messages.errors
+    FROM message_broadcast_contacts
+    left JOIN messages ON messages.message_broadcast_id = message_broadcast_contacts.message_broadcast_id
+    AND messages.contact_id = message_broadcast_contacts.contact_id
+    AND messages.organization_id = message_broadcast_contacts.organization_id
+    WHERE message_broadcast_contacts.message_broadcast_id = $1
+    AND message_broadcast_contacts.organization_id = $2
+    """
+
+    data = Repo.query!(query, [message_broadcast.id, message_broadcast.organization_id])
 
     sent_count =
       Enum.count(data.rows, fn d ->

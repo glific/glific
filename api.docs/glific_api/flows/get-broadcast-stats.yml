@@ -54,5 +54,7 @@ docs: |
 
   ## Errors
 
-  An unknown broadcast ID is not an error: every count is `0`. A user without the manager
-  role gets a top-level `Unauthorized` error.
+  A broadcast ID that is not a number, does not exist, or belongs to another organization
+  returns the error inside the `Json` string, decoded as
+  `{"errors": [{"key": "MessageBroadcast", "message": ["Message broadcast not found or permission denied."]}]}`.
+  A user without the manager role gets a top-level `Unauthorized` error.
