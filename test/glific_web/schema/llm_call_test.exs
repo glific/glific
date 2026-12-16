@@ -49,8 +49,8 @@ defmodule GlificWeb.Schema.LlmCallTest do
       auth_query_gql_by(:stats, user, variables: %{"assistantId" => assistant.id})
 
     assert %{
-             "incomingCount" => 2,
-             "outgoingCount" => 1,
+             "inputCount" => 2,
+             "outputCount" => 1,
              "inputGuardrailTriggeredCount" => 1,
              "outputGuardrailTriggeredCount" => 0,
              "uniqueContactsCount" => 1,

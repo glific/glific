@@ -61,8 +61,8 @@ defmodule GlificWeb.Schema.LlmCallTypes do
   end
 
   object :llm_call_stats do
-    field :incoming_count, :integer
-    field :outgoing_count, :integer
+    field :input_count, :integer
+    field :output_count, :integer
     field :input_guardrail_triggered_count, :integer
     field :output_guardrail_triggered_count, :integer
     field :unique_contacts_count, :integer

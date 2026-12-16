@@ -457,7 +457,7 @@ defmodule Glific.LlmCallsTest do
       assert list.(%{term: "99887 76655"}) == [by_other.id]
     end
 
-    test "stats count calls with a callback, including p90 latency",
+    test "stats count the calls the list shows, including p90 latency",
          %{organization_id: organization_id, assistant: assistant, call: call} do
       other_contact = Fixtures.contact_fixture(%{organization_id: organization_id})
 
@@ -465,17 +465,24 @@ defmodule Glific.LlmCallsTest do
 
       call.(%{contact_id: other_contact.id, input_guardrail_triggered: true, output_to_user: nil})
       call.(%{success: false, output_to_user: nil, output_guardrail_triggered: true})
-      call.(%{success: nil, inserted_at: minutes_ago(5)})
+      call.(%{success: nil, inserted_at: minutes_ago(5), output_to_user: nil, latency: nil})
       call.(%{success: nil})
 
-      stats =
+      stats = fn filter ->
         LlmCalls.llm_call_stats(%{
           organization_id: assistant.organization_id,
-          assistant_id: assistant.id
+          assistant_id: assistant.id,
+          filter: filter
         })
+      end
 
-      assert stats.incoming_count == 12
-      assert stats.outgoing_count == 10
+      errors = stats.(%{has_error: true})
+      assert errors.input_count == 2
+      assert errors.unique_contacts_count == 1
+
+      stats = stats.(%{})
+      assert stats.input_count == 13
+      assert stats.output_count == 10
       assert stats.input_guardrail_triggered_count == 1
       assert stats.output_guardrail_triggered_count == 1
       assert stats.unique_contacts_count == 2
@@ -488,8 +495,8 @@ defmodule Glific.LlmCallsTest do
                organization_id: assistant.organization_id,
                assistant_id: assistant.id
              }) == %{
-               incoming_count: 0,
-               outgoing_count: 0,
+               input_count: 0,
+               output_count: 0,
                input_guardrail_triggered_count: 0,
                output_guardrail_triggered_count: 0,
                unique_contacts_count: 0,
@@ -503,7 +510,7 @@ defmodule Glific.LlmCallsTest do
 
       assert LlmCalls.list_llm_calls(other_organization) == []
       assert LlmCalls.list_llm_call_threads(other_organization) == []
-      assert LlmCalls.llm_call_stats(other_organization).incoming_count == 0
+      assert LlmCalls.llm_call_stats(other_organization).input_count == 0
 
       Repo.put_organization_id(2)
       own_organization = %{organization_id: assistant.organization_id, assistant_id: assistant.id}

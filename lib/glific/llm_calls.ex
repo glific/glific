@@ -213,15 +213,14 @@ defmodule Glific.LlmCalls do
     |> Repo.all()
   end
 
-  @doc "The monitor's stat cards for an assistant, over the calls that got a callback."
+  @doc "The monitor's stat cards for an assistant, over the same calls the list shows."
   @spec llm_call_stats(map()) :: map()
   def llm_call_stats(args) do
     args
     |> filtered_query()
-    |> where([l], not is_nil(l.success))
     |> select([l], %{
-      incoming_count: filter(count(l.id), not is_nil(l.input_from_user)),
-      outgoing_count: filter(count(l.id), not is_nil(l.output_to_user)),
+      input_count: filter(count(l.id), not is_nil(l.input_from_user)),
+      output_count: filter(count(l.id), not is_nil(l.output_to_user)),
       input_guardrail_triggered_count: filter(count(l.id), l.input_guardrail_triggered),
       output_guardrail_triggered_count: filter(count(l.id), l.output_guardrail_triggered),
       unique_contacts_count: count(l.contact_id, :distinct),

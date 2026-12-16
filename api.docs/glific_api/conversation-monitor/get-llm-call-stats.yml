@@ -10,8 +10,8 @@ graphql:
     query: |-
       query llmCallStats($assistantId: ID!, $filter: LlmCallFilter) {
         llmCallStats(assistantId: $assistantId, filter: $filter) {
-          incomingCount
-          outgoingCount
+          inputCount
+          outputCount
           inputGuardrailTriggeredCount
           outputGuardrailTriggeredCount
           uniqueContactsCount
@@ -31,8 +31,10 @@ graphql:
   auth: inherit
 
 docs: |
-  Returns the monitor's stat cards for an assistant, over the calls that got a callback from
-  Kaapi (calls with no response are left out). Percentages are left to the client.
+  Returns the monitor's stat cards for an assistant, over the same calls `llmCalls` lists:
+  completed calls (successes and failures, including dispatch failures) and calls with no
+  response. Calls still waiting for their callback are left out. Percentages are left to the
+  client.
 
   **Role:** manager
 
@@ -60,8 +62,8 @@ docs: |
   {
     "data": {
       "llmCallStats": {
-        "incomingCount": 120,
-        "outgoingCount": 116,
+        "inputCount": 120,
+        "outputCount": 116,
         "inputGuardrailTriggeredCount": 9,
         "outputGuardrailTriggeredCount": 2,
         "uniqueContactsCount": 41,

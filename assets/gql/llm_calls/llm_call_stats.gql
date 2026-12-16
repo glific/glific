@@ -1,7 +1,7 @@
 query llmCallStats($assistantId: ID!, $filter: LlmCallFilter) {
   llmCallStats(assistantId: $assistantId, filter: $filter) {
-    incomingCount
-    outgoingCount
+    inputCount
+    outputCount
     inputGuardrailTriggeredCount
     outputGuardrailTriggeredCount
     uniqueContactsCount
