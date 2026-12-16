@@ -683,60 +683,25 @@ defmodule Glific.Flows.Broadcast do
 
   @spec msg_deliveries_by_category(MessageBroadcast.t()) :: map()
   defp msg_deliveries_by_category(message_broadcast) do
-    query = """
-    SELECT distinct on (message_broadcast_contacts.contact_id)
-    messages.id as message_id,
-    messages.status,
-    message_broadcast_contacts.processed_at,
-    message_broadcast_contacts.status as message_broadcast_status,
-    messages.bsp_status,
-    messages.errors
-    FROM message_broadcast_contacts
-    left JOIN messages ON messages.message_broadcast_id = message_broadcast_contacts.message_broadcast_id
-    AND messages.contact_id = message_broadcast_contacts.contact_id
-    AND messages.organization_id = message_broadcast_contacts.organization_id
-    WHERE message_broadcast_contacts.message_broadcast_id = $1
-    AND message_broadcast_contacts.organization_id = $2
-    """
-
-    data = Repo.query!(query, [message_broadcast.id, message_broadcast.organization_id])
-
-    sent_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, message_status, _processed_at, _broadcast_status, _bsp_status, _errors] = d
-        message_status == "sent"
-      end)
-
-    read_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "read"
-      end)
-
-    delivered_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "delivered"
-      end)
-
-    enqueued_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "enqueued"
-      end)
-
-    error_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "error"
-      end)
+    messages =
+      MessageBroadcastContact
+      |> join(:left, [mbc], m in Message,
+        on:
+          m.message_broadcast_id == mbc.message_broadcast_id and
+            m.contact_id == mbc.contact_id and
+            m.organization_id == mbc.organization_id
+      )
+      |> where([mbc], mbc.message_broadcast_id == ^message_broadcast.id)
+      |> distinct([mbc], mbc.contact_id)
+      |> select([_mbc, m], %{status: m.status, bsp_status: m.bsp_status})
+      |> Repo.all()
 
     %{
-      sent: sent_count,
-      read: read_count,
-      delivered: delivered_count,
-      enqueued: enqueued_count,
-      error: error_count
+      sent: Enum.count(messages, &(&1.status == :sent)),
+      read: Enum.count(messages, &(&1.bsp_status == :read)),
+      delivered: Enum.count(messages, &(&1.bsp_status == :delivered)),
+      enqueued: Enum.count(messages, &(&1.bsp_status == :enqueued)),
+      error: Enum.count(messages, &(&1.bsp_status == :error))
     }
   end
 end
