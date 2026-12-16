@@ -1,6 +1,9 @@
 defmodule Glific.Repo.Migrations.AddMonitorFieldsToLlmCalls do
   use Ecto.Migration
 
+  @disable_ddl_transaction true
+  @disable_migration_lock true
+
   def change do
     alter table(:llm_calls) do
       add :assistant_id, references(:assistants, on_delete: :nilify_all),
@@ -26,5 +29,11 @@ defmodule Glific.Repo.Migrations.AddMonitorFieldsToLlmCalls do
       modify :inserted_at, :utc_datetime_usec, from: :utc_datetime
       modify :updated_at, :utc_datetime_usec, from: :utc_datetime
     end
+
+    create index(:llm_calls, [:organization_id, :assistant_id, :inserted_at], concurrently: true)
+
+    create index(:llm_calls, [:organization_id, :assistant_id, :conversation_id],
+             concurrently: true
+           )
   end
 end
