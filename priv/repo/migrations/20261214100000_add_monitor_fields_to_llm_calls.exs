@@ -26,8 +26,5 @@ defmodule Glific.Repo.Migrations.AddMonitorFieldsToLlmCalls do
       modify :inserted_at, :utc_datetime_usec, from: :utc_datetime
       modify :updated_at, :utc_datetime_usec, from: :utc_datetime
     end
-
-    create index(:llm_calls, [:organization_id, :assistant_id, :inserted_at])
-    create index(:llm_calls, [:organization_id, :assistant_id, :conversation_id])
   end
 end
