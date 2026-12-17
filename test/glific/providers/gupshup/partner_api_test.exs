@@ -211,8 +211,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
   end
 
   describe "get_app_token/1 with universal tokens configured" do
-    @mint_url "https://partner.gupshup.io/partner/8814/auth/token"
-    @revoke_url "https://partner.gupshup.io/partner/8814/auth/revoke"
+    @mint_path "/partner/8814/auth/token"
+    @revoke_path "/partner/8814/auth/revoke"
 
     setup %{organization_id: organization_id} do
       organization = Partners.get_organization!(organization_id)
@@ -222,9 +222,13 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       Caches.remove(0, ["universal_token"])
 
       Application.put_env(:glific, :gupshup_partner_id, "8814")
+      Application.put_env(:glific, :gupshup_partner_req_plug, {Req.Test, PartnerAPI})
+      # The token is minted inside the Cachex loader process, not the test process.
+      Req.Test.set_req_test_to_shared()
 
       on_exit(fn ->
         Application.delete_env(:glific, :gupshup_partner_id)
+        Application.delete_env(:glific, :gupshup_partner_req_plug)
         restore_cache(organization_id, "partner_app_token", cached_app_token)
         restore_cache(0, "universal_token", cached_universal_token)
         clear_organization_cache(organization)
@@ -233,20 +237,20 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "mints a universal token, stores it encrypted and uses it as the app token",
          %{organization_id: organization_id} do
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url, body: body} ->
-          params = URI.decode_query(body)
+      Req.Test.stub(PartnerAPI, fn %{method: "POST", request_path: @mint_path} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        params = URI.decode_query(body)
 
-          assert params["clientSecret"] ==
-                   Application.get_env(:glific, :gupshup_partner_client_secret)
+        assert params["clientSecret"] ==
+                 Application.get_env(:glific, :gupshup_partner_client_secret)
 
-          assert params["name"] =~ "glific-"
+        assert params["name"] =~ "glific-"
 
-          assert_in_delta String.to_integer(params["expiry"]),
-                          System.system_time(:millisecond) + :timer.hours(25),
-                          :timer.minutes(1)
+        assert_in_delta String.to_integer(params["expiry"]),
+                        System.system_time(:millisecond) + :timer.hours(25),
+                        :timer.minutes(1)
 
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success", "token" => "ut"})}
+        Req.Test.json(conn, %{"status" => "success", "token" => "ut"})
       end)
 
       assert {:ok, %{universal_token: "ut"}} =
@@ -266,7 +270,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     test "reuses the stored universal token when the cache is empty",
          %{organization_id: organization_id} do
       store_universal_token("stored-ut", :timer.hours(20))
-      Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
+      Req.Test.stub(PartnerAPI, &flunk("unexpected Gupshup request #{&1.request_path}"))
 
       assert {:ok, %{universal_token: "stored-ut"}} =
                PartnerAPI.get_app_token(organization_id)
@@ -277,7 +281,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
 
     test "reuses a cached universal token", %{organization_id: organization_id} do
       Caches.set(0, "universal_token", "cached-ut")
-      Tesla.Mock.mock_global(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
+      Req.Test.stub(PartnerAPI, &flunk("unexpected Gupshup request #{&1.request_path}"))
 
       assert {:ok, %{universal_token: "cached-ut"}} =
                PartnerAPI.get_app_token(organization_id)
@@ -306,9 +310,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           "universal_token_expires_at" => System.system_time(:millisecond) + :timer.hours(240)
         })
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url} ->
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "fresh-ut"})}
+      Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
+        Req.Test.json(conn, %{"token" => "fresh-ut"})
       end)
 
       assert {:ok, %{universal_token: "fresh-ut"}} =
@@ -320,14 +323,15 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       store_universal_token("old-ut", :timer.hours(3))
       test_pid = self()
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url} ->
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "new-ut"})}
+      Req.Test.stub(PartnerAPI, fn
+        %{request_path: @mint_path} = conn ->
+          Req.Test.json(conn, %{"token" => "new-ut"})
 
-        %{method: :post, url: @revoke_url} = env ->
-          send(test_pid, {:revoked, URI.decode_query(env.body)["token"]})
-          assert Tesla.get_header(env, "Authorization") == "Bearer new-ut"
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
+        %{request_path: @revoke_path} = conn ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          send(test_pid, {:revoked, URI.decode_query(body)["token"]})
+          assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer new-ut"]
+          Req.Test.json(conn, %{"status" => "success"})
       end)
 
       assert {:ok, %{universal_token: "new-ut"}} =
@@ -341,12 +345,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
          %{organization_id: organization_id} do
       store_universal_token("old-ut", :timer.hours(3))
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url} ->
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "new-ut"})}
+      Req.Test.stub(PartnerAPI, fn
+        %{request_path: @mint_path} = conn ->
+          Req.Test.json(conn, %{"token" => "new-ut"})
 
-        %{method: :post, url: @revoke_url} ->
-          %Tesla.Env{status: 500, body: "error"}
+        %{request_path: @revoke_path} = conn ->
+          Plug.Conn.send_resp(conn, 500, "error")
       end)
 
       assert {:ok, %{universal_token: "new-ut"}} =
@@ -357,8 +361,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
          %{organization_id: organization_id} do
       store_universal_token("old-ut", :timer.hours(3))
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url} -> %Tesla.Env{status: 409, body: "limit reached"}
+      Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
+        Plug.Conn.send_resp(conn, 409, "limit reached")
       end)
 
       assert {:ok, %{universal_token: "old-ut"}} =
@@ -373,10 +377,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
       test_pid = self()
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url} ->
-          send(test_pid, :minted)
-          %Tesla.Env{status: 500, body: "error"}
+      Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
+        send(test_pid, :minted)
+        Plug.Conn.send_resp(conn, 500, "error")
       end)
 
       assert {:ok, %{partner_app_token: "stored-app-token"}} =
@@ -396,9 +399,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
          %{organization_id: organization_id} do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, url: @mint_url} ->
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
+      Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
+        Req.Test.json(conn, %{"status" => "success"})
       end)
 
       assert {:ok, %{partner_app_token: "stored-app-token"}} =

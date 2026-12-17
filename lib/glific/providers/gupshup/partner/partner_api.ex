@@ -688,10 +688,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   defp revoke_replaced_universal_token(_partner_id, _token, nil), do: :ok
 
   defp revoke_replaced_universal_token(partner_id, token, {replaced_token, _expires_at}) do
-    "https://partner.gupshup.io/partner/#{partner_id}/auth/revoke"
-    |> post(%{"token" => replaced_token}, headers: [{"Authorization", "Bearer " <> token}])
+    partner_auth_request("#{partner_id}/auth/revoke",
+      form: %{"token" => replaced_token},
+      auth: {:bearer, token}
+    )
     |> case do
-      {:ok, %Tesla.Env{status: status}} when status in 200..299 or status == 410 ->
+      {:ok, %Req.Response{status: status}} when status in 200..299 or status == 410 ->
         :ok
 
       error ->
@@ -737,12 +739,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
       "expiry" => expires_at
     }
 
-    with {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 <-
-           post(
-             "https://partner.gupshup.io/partner/#{partner_id}/auth/token",
-             request_params,
-             headers: []
-           ),
+    with {:ok, %Req.Response{status: status, body: body}} when status in 200..299 <-
+           partner_auth_request("#{partner_id}/auth/token", form: request_params),
          {:ok, token} <- decode_minted_token(body),
          {:ok, encrypted_token} <- encrypt_universal_token(token),
          {:ok, _saas} <-
@@ -752,18 +750,27 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
            }) do
       {:ok, token, @universal_token_lifetime - @universal_token_renew_before}
     else
-      {:ok, %Tesla.Env{} = response} -> {:error, response}
+      {:ok, %Req.Response{} = response} -> {:error, response}
       {:error, _reason} = error -> error
     end
   end
 
-  @spec decode_minted_token(String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  defp decode_minted_token(body) do
-    case Jason.decode(body) do
-      {:ok, %{"token" => token}} when is_binary(token) and token != "" -> {:ok, token}
-      _ -> {:error, "Token missing in Gupshup mint response"}
+  @spec partner_auth_request(String.t(), Keyword.t()) ::
+          {:ok, Req.Response.t()} | {:error, Exception.t()}
+  defp partner_auth_request(path, options) do
+    options = [url: "https://partner.gupshup.io/partner/" <> path] ++ options
+
+    case Application.get_env(:glific, :gupshup_partner_req_plug) do
+      nil -> Req.post(options)
+      plug -> Req.post([plug: plug] ++ options)
     end
   end
+
+  @spec decode_minted_token(any()) :: {:ok, String.t()} | {:error, String.t()}
+  defp decode_minted_token(%{"token" => token}) when is_binary(token) and token != "",
+    do: {:ok, token}
+
+  defp decode_minted_token(_body), do: {:error, "Token missing in Gupshup mint response"}
 
   @spec stored_partner_app_token(non_neg_integer) ::
           {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
