@@ -890,6 +890,16 @@ defmodule GlificWeb.Schema.FlowTest do
 
     assert message_broadcast.completed_at == nil
 
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, glific_admin,
+        variables: %{"messageBroadcastId" => message_broadcast.id}
+      )
+
+    assert %{"success" => 0, "failed" => 0, "pending" => 2} =
+             query_data
+             |> get_in([:data, "broadcastStats"])
+             |> Jason.decode!()
+
     # lets sleep for 3 seconds, to ensure that messages have been delivered
     Broadcast.execute_broadcasts(attrs.organization_id)
     Process.sleep(3_000)
@@ -906,10 +916,8 @@ defmodule GlificWeb.Schema.FlowTest do
     assert {:ok, query_data} = result
     broadcast_stats = get_in(query_data, [:data, "broadcastStats"])
     broadcast_map = Jason.decode!(broadcast_stats)
-    assert true == Map.has_key?(broadcast_map, "failed")
+    assert %{"success" => 2, "failed" => 0, "pending" => 0} = broadcast_map
     assert true == Map.has_key?(broadcast_map, "msg_categories")
-    assert true == Map.has_key?(broadcast_map, "pending")
-    assert true == Map.has_key?(broadcast_map, "success")
   end
 
   test "Start flow for a whatsapp group", %{manager: user} = _attrs do
