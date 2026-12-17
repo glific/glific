@@ -966,6 +966,23 @@ defmodule GlificWeb.Schema.FlowTest do
     assert message == "Message broadcast not found or permission denied."
   end
 
+  test "message broadcast stats rejects a staff user", %{staff: staff} = attrs do
+    [flow | _tail] = Flows.list_flows(%{filter: attrs})
+    group = Fixtures.group_fixture()
+    {:ok, flow} = Flows.start_group_flow(flow, [group.id])
+
+    {:ok, message_broadcast} =
+      Repo.fetch_by(MessageBroadcast, %{group_id: group.id, flow_id: flow.id})
+
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, staff,
+        variables: %{"messageBroadcastId" => message_broadcast.id}
+      )
+
+    assert [error] = get_in(query_data, [:errors])
+    assert error.message == "Unauthorized"
+  end
+
   test "Start flow for a whatsapp group", %{manager: user} = _attrs do
     {:ok, flow} =
       Repo.fetch_by(Flow, %{name: "Whatsapp Group", organization_id: user.organization_id})
