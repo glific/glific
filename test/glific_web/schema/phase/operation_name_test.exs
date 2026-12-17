@@ -55,7 +55,11 @@ defmodule GlificWeb.Schema.Phase.OperationNameTest do
         {Appsignal.Tracer, [:passthrough],
          current_span: fn -> :operation_span end, root_span: fn -> :root_span end},
         {Appsignal.Span, [:passthrough],
-         set_name: fn span, _name -> span end, set_name_if_nil: fn span, _name -> span end}
+         set_name: fn span, _name ->
+           send(self(), {:named_with_metadata, Logger.metadata()[:graphql_operation]})
+           span
+         end,
+         set_name_if_nil: fn span, _name -> span end}
       ] do
         Absinthe.Pipeline.run(document, pipeline)
 
@@ -72,7 +76,38 @@ defmodule GlificWeb.Schema.Phase.OperationNameTest do
                {:set_name_if_nil, :root_span, "socketQuery"}
              ]
 
-      assert Logger.metadata()[:graphql_operation] == "socketQuery"
+      assert_received {:named_with_metadata, "socketQuery"}
+    end
+
+    test "clears the name once the operation finishes, so the next one is not logged under it" do
+      span_names("query first { __typename }")
+      assert Logger.metadata()[:graphql_operation] == nil
+
+      span_names("query second { __typename }")
+      assert_received {:named_with_metadata, "second"}
+      assert Logger.metadata()[:graphql_operation] == nil
+    end
+
+    test "names a subscription's span without leaving its name in Logger metadata", %{
+      manager: manager
+    } do
+      Logger.metadata(graphql_operation: "previousOperation")
+
+      subscribe_pipeline =
+        OperationName.socket_pipeline(GlificWeb.Schema,
+          context: %{pubsub: GlificWeb.Endpoint, current_user: manager}
+        )
+
+      document =
+        ~s|subscription { sentMessage(organizationId: "#{manager.organization_id}") { id } }|
+
+      assert span_names(document, subscribe_pipeline) == [
+               {:set_name, :operation_span, "sentMessage"},
+               {:set_name_if_nil, :root_span, "sentMessage"}
+             ]
+
+      assert_received {:named_with_metadata, nil}
+      assert Logger.metadata()[:graphql_operation] == nil
     end
 
     test "names an anonymous operation after its top-level fields" do
@@ -89,8 +124,11 @@ defmodule GlificWeb.Schema.Phase.OperationNameTest do
       assert Logger.metadata()[:graphql_operation] == nil
     end
 
-    test "leaves a document that does not parse alone" do
+    test "leaves a document that does not parse alone, clearing a previous name" do
+      Logger.metadata(graphql_operation: "previousOperation")
+
       assert span_names("query broken {") == []
+      assert Logger.metadata()[:graphql_operation] == nil
     end
 
     test "leaves the publisher's span and metadata alone when a subscription is published" do

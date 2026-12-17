@@ -25,13 +25,15 @@ defmodule GlificWeb.Schema.Phase.OperationName do
   end
 
   @doc """
-  The `Absinthe.GraphqlWS.Socket` pipeline (websocket) with this phase added.
+  The `Absinthe.GraphqlWS.Socket` pipeline (websocket) with this phase added, and the operation's
+  `Logger` metadata cleared once it finishes, since the socket process outlives the operation.
   """
   @spec socket_pipeline(Absinthe.Schema.t(), Keyword.t()) :: Pipeline.t()
   def socket_pipeline(schema, options) do
     schema
     |> Absinthe.Pipeline.for_document(options)
     |> with_phase()
+    |> Kernel.++([{__MODULE__, clear_metadata: true}])
   end
 
   @spec with_phase(Pipeline.t()) :: Pipeline.t()
@@ -40,14 +42,18 @@ defmodule GlificWeb.Schema.Phase.OperationName do
 
   @impl Absinthe.Phase
   @spec run(Blueprint.t(), Keyword.t()) :: {:ok, Blueprint.t()}
+  def run(blueprint, clear_metadata: true) do
+    Logger.metadata(graphql_operation: nil)
+    {:ok, blueprint}
+  end
+
   def run(blueprint, _options) do
+    operation = Blueprint.current_operation(blueprint)
+
     unless publishing?(blueprint) do
-      blueprint
-      |> Blueprint.current_operation()
-      |> operation_name()
-      |> case do
+      case operation_name(operation) do
         nil -> Logger.metadata(graphql_operation: nil)
-        name -> tag(name)
+        name -> tag(name, operation)
       end
     end
 
@@ -77,12 +83,12 @@ defmodule GlificWeb.Schema.Phase.OperationName do
     end
   end
 
-  # A websocket runs every operation in one process, so with no name the previous one is cleared.
   defp operation_name(nil), do: nil
 
-  @spec tag(String.t()) :: any()
-  defp tag(name) do
-    Logger.metadata(graphql_operation: name)
+  @spec tag(String.t(), Blueprint.Document.Operation.t()) :: any()
+  defp tag(name, operation) do
+    # Subscribing swaps out the rest of the pipeline, clearing phase included, and runs no resolvers.
+    Logger.metadata(graphql_operation: if(operation.type == :subscription, do: nil, else: name))
 
     # The current span is the one AppSignal's Absinthe instrumentation opened at operation start,
     # already named "graphql" when no operationName was sent. Over the websocket it is also the
