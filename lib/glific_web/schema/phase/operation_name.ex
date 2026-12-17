@@ -41,16 +41,30 @@ defmodule GlificWeb.Schema.Phase.OperationName do
   @impl Absinthe.Phase
   @spec run(Blueprint.t(), Keyword.t()) :: {:ok, Blueprint.t()}
   def run(blueprint, _options) do
-    blueprint
-    |> Blueprint.current_operation()
-    |> operation_name()
-    |> case do
-      nil -> Logger.metadata(graphql_operation: nil)
-      name -> tag(name)
+    unless publishing?(blueprint) do
+      blueprint
+      |> Blueprint.current_operation()
+      |> operation_name()
+      |> case do
+        nil -> Logger.metadata(graphql_operation: nil)
+        name -> tag(name)
+      end
     end
 
     {:ok, blueprint}
   end
+
+  # Absinthe reruns a subscription's pipeline to publish it, in the publisher's process, where the
+  # current span and Logger metadata belong to the publisher (a mutation, a job, a webhook).
+  @spec publishing?(Blueprint.t()) :: boolean()
+  defp publishing?(%Blueprint{initial_phases: phases}) when is_list(phases) do
+    Enum.any?(phases, fn
+      {Phase.Telemetry, options} -> options[:event] == [:subscription, :publish, :start]
+      _phase -> false
+    end)
+  end
+
+  defp publishing?(_blueprint), do: false
 
   # An anonymous operation is named after the top-level fields it selects, e.g. "receivedMessage".
   @spec operation_name(Blueprint.Document.Operation.t() | nil) :: String.t() | nil

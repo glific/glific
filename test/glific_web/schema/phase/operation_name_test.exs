@@ -5,6 +5,7 @@ defmodule GlificWeb.Schema.Phase.OperationNameTest do
 
   require Logger
 
+  alias Absinthe.Subscription.Local
   alias GlificWeb.Schema.Phase.OperationName
 
   setup do
@@ -49,14 +50,14 @@ defmodule GlificWeb.Schema.Phase.OperationNameTest do
   end
 
   describe "AppSignal trace name over the websocket pipeline" do
-    defp span_names(document) do
+    defp span_names(document, pipeline \\ OperationName.socket_pipeline(GlificWeb.Schema, [])) do
       with_mocks [
         {Appsignal.Tracer, [:passthrough],
          current_span: fn -> :operation_span end, root_span: fn -> :root_span end},
         {Appsignal.Span, [:passthrough],
          set_name: fn span, _name -> span end, set_name_if_nil: fn span, _name -> span end}
       ] do
-        Absinthe.Pipeline.run(document, OperationName.socket_pipeline(GlificWeb.Schema, []))
+        Absinthe.Pipeline.run(document, pipeline)
 
         for {_pid, {Appsignal.Span, function, [span, name]}, _result} <-
               call_history(Appsignal.Span),
@@ -90,6 +91,19 @@ defmodule GlificWeb.Schema.Phase.OperationNameTest do
 
     test "leaves a document that does not parse alone" do
       assert span_names("query broken {") == []
+    end
+
+    test "leaves the publisher's span and metadata alone when a subscription is published" do
+      Logger.metadata(graphql_operation: "createAndSendMessage")
+
+      subscription_document = %{
+        initial_phases: OperationName.socket_pipeline(GlificWeb.Schema, [])
+      }
+
+      publish_pipeline = Local.pipeline(subscription_document, %{})
+
+      assert span_names("query socketQuery { __typename }", publish_pipeline) == []
+      assert Logger.metadata()[:graphql_operation] == "createAndSendMessage"
     end
   end
 end
