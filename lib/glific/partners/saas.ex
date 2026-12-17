@@ -102,6 +102,19 @@ defmodule Glific.Partners.Saas do
   def isv_credentials(name \\ "Tides"),
     do: saas_field(name, :isv_credentials)
 
+  @doc """
+  Merges `attrs` into the SaaS Gupshup partner credentials.
+  """
+  @spec update_isv_credentials(map(), String.t()) ::
+          {:ok, Saas.t()} | {:error, Ecto.Changeset.t()}
+  def update_isv_credentials(attrs, name \\ "Tides") do
+    saas = Repo.get_by!(Saas, [name: name], skip_organization_id: true)
+
+    saas
+    |> changeset(%{isv_credentials: Map.merge(saas.isv_credentials || %{}, attrs)})
+    |> Repo.update(skip_organization_id: true)
+  end
+
   @spec saas_field(String.t(), atom()) :: any()
   defp saas_field(name, field) do
     Saas

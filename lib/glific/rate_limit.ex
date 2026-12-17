@@ -16,13 +16,16 @@ defmodule Glific.RateLimit do
   Names are grouped by the surface they guard: `rate_limit_api_*` for the staff and provider API,
   `rate_limit_web_channel_*` for the browser-based web channel.
 
-  A breach increments the AppSignal counter `rate_limit_exceeded`, tagged with the limit's name
-  and the configured count. Only the name is reported, never the bucket key — keys carry
+  A breach increments the AppSignal counter `rate_limit_exceeded`, tagged with the limit's name,
+  the configured count and the organization of the current process (`"none"` when there is none,
+  such as an unrouted request). Only the name is reported, never the bucket key — keys carry
   addresses, phone numbers and contact ids, which would both leak into metrics and blow up tag
   cardinality.
   """
 
   require Logger
+
+  alias Glific.Repo
 
   @doc """
   Count one request against a named limit.
@@ -41,9 +44,21 @@ defmodule Glific.RateLimit do
 
   @spec exceeded(atom(), pos_integer()) :: {:error, :rate_limited}
   defp exceeded(name, count) do
-    Appsignal.increment_counter("rate_limit_exceeded", 1, %{name: to_string(name), count: count})
+    Appsignal.increment_counter("rate_limit_exceeded", 1, %{
+      name: to_string(name),
+      count: count,
+      organization_id: organization_tag()
+    })
     Logger.warning("Rate limit exceeded: #{name}")
 
     {:error, :rate_limited}
+  end
+
+  @spec organization_tag() :: String.t()
+  defp organization_tag do
+    case Repo.get_organization_id() do
+      nil -> "none"
+      organization_id -> to_string(organization_id)
+    end
   end
 end
