@@ -8,7 +8,7 @@
     "site": "node build-site.js"
   },
   "dependencies": {
-    "@usebruno/filestore": "0.14.0",
+    "@usebruno/filestore": "0.15.0",
     "graphql": "16.15.0",
     "js-yaml": "4.3.2"
   }
