@@ -2,10 +2,13 @@ defmodule Glific.MessagesTest do
   use Glific.DataCase
   use Oban.Pro.Testing, repo: Glific.Repo
 
+  import Mock
+
   alias Faker.Phone
 
   alias Glific.{
     Contacts,
+    FakeMediaTools,
     Fixtures,
     Flows.Broadcast,
     Flows.MessageBroadcast,
@@ -1999,27 +2002,65 @@ defmodule Glific.MessagesTest do
 
     @valid_audio_media_url "https://www.buildquickbots.com/whatsapp/media/sample/audio/sample02"
 
-    test "validate media/2 check for ogg audio", _attrs do
+    @ogg_opus_audio FakeMediaTools.media("ogg", ["audio:opus"])
+    @ogg_vorbis_audio FakeMediaTools.media("ogg", ["audio:vorbis"])
+    @ogg_theora_video FakeMediaTools.media("ogg", ["video:theora", "audio:opus"])
+
+    defp mock_audio_url(content_type, body) do
       Tesla.Mock.mock(fn
         %{method: :get} ->
           %Tesla.Env{
-            headers: [
-              {"content-type", "audio/ogg"},
-              {"content-length", "3209581"}
-            ],
+            headers: [{"content-type", content_type}, {"content-length", "3209581"}],
+            body: body,
             method: :get,
             status: 200
           }
       end)
+    end
 
-      assert %{
-               is_valid: false,
-               message: "Media content-type is not valid"
-             } ==
-               Messages.validate_media(
-                 @valid_audio_media_url <> ".ogg",
-                 "audio"
-               )
+    test "validate media/2 accepts Ogg audio carrying Opus", _attrs do
+      mock_audio_url("audio/ogg", @ogg_opus_audio)
+
+      with_mocks([FakeMediaTools.system_mock(self())]) do
+        assert %{is_valid: true, message: "success"} ==
+                 Messages.validate_media(@valid_audio_media_url <> "_opus.ogg", "audio")
+      end
+    end
+
+    test "validate media/2 rejects Ogg carrying another codec or a video stream", _attrs do
+      # The codecs parameter is the server's claim, not the file's: the file decides.
+      with_mocks([FakeMediaTools.system_mock(self())]) do
+        for content_type <- ["audio/ogg", "audio/ogg; codecs=opus"],
+            body <- [@ogg_vorbis_audio, @ogg_theora_video] do
+          mock_audio_url(content_type, body)
+
+          assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                   Messages.validate_media(@valid_audio_media_url <> "_other.ogg", "audio")
+        end
+      end
+    end
+
+    test "validate media/2 rejects Ogg audio whose file is not Ogg", _attrs do
+      webm_opus = FakeMediaTools.media("matroska,webm", ["audio:opus"])
+
+      with_mocks([FakeMediaTools.system_mock(self())]) do
+        for body <- [webm_opus, "not media", nil] do
+          mock_audio_url("audio/ogg", body)
+
+          assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                   Messages.validate_media(@valid_audio_media_url <> "_not_ogg.ogg", "audio")
+        end
+      end
+    end
+
+    test "validate media/2 rejects Ogg audio when ffprobe cannot be started", _attrs do
+      mock_audio_url("audio/ogg", @ogg_opus_audio)
+
+      with_mock System, [:passthrough],
+        cmd: fn "ffprobe", _args, _opts -> raise ErlangError, original: :enoent end do
+        assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                 Messages.validate_media(@valid_audio_media_url <> "_unprobed.ogg", "audio")
+      end
     end
 
     test "validate media/2 check for mp3 audio", _attrs do
@@ -2157,8 +2198,9 @@ defmodule Glific.MessagesTest do
       refute Messages.valid_media_content_type?("image", nil)
     end
 
-    test "excludes audio/ogg, matching do_validate_media's existing exclusion" do
+    test "refuses Ogg audio, since a content type alone cannot show the Opus codec" do
       refute Messages.valid_media_content_type?("audio", "audio/ogg")
+      refute Messages.valid_media_content_type?("audio", "audio/ogg; codecs=opus")
     end
 
     test "does not crash on a malformed audio content type" do
