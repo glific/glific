@@ -12,6 +12,7 @@ defmodule Glific.Flows.WebhookTest do
 
   alias Glific.{
     Fixtures,
+    Messages.Message,
     Seeds.SeedsDev
   }
 
@@ -748,5 +749,163 @@ defmodule Glific.Flows.WebhookTest do
     assert Webhook.execute(action, context) == nil
     [job] = all_enqueued(worker: Webhook, prefix: "global")
     assert job.queue == "custom_certificate"
+  end
+
+  # FUNCTION webhooks store the function name in `url`. A blank URL is a flow-author
+  # misconfiguration that used to MatchError in create_log/4 and crash MessageWorker.
+  test "FUNCTION webhook with blank URL logs the error and takes the Failure exit",
+       attrs do
+    flow = Fixtures.flow_fixture(%{name: "blank url function webhook"})
+    node_uuid = "5b3a6a3e-6f32-4b7e-9a1c-2f0d8c1e7a11"
+    success_node_uuid = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    failure_node_uuid = "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+
+    definition = %{
+      "uuid" => flow.uuid,
+      "name" => flow.name,
+      "type" => "messaging",
+      "language" => "base",
+      "spec_version" => "14.3.0",
+      "localization" => %{},
+      "_ui" => %{
+        "nodes" => %{
+          node_uuid => %{"type" => "split_by_webhook", "position" => %{"top" => 0, "left" => 0}},
+          success_node_uuid => %{"type" => "execute_actions", "position" => %{"top" => 100, "left" => 0}},
+          failure_node_uuid => %{"type" => "execute_actions", "position" => %{"top" => 100, "left" => 200}}
+        }
+      },
+      "nodes" => [
+        %{
+          "uuid" => node_uuid,
+          "actions" => [
+            %{
+              "uuid" => Ecto.UUID.generate(),
+              "type" => "call_webhook",
+              "url" => "",
+              "method" => "FUNCTION",
+              "headers" => %{},
+              "body" => Jason.encode!(%{custom_key: "asst_test"}),
+              "result_name" => "webhook_result"
+            }
+          ],
+          "router" => %{
+            "type" => "switch",
+            "operand" => "@webhook.status",
+            "result_name" => "",
+            "default_category_uuid" => "499bb916-ef3b-4772-9ebc-b569540acaaf",
+            "categories" => [
+              %{
+                "uuid" => "7cd46d6b-0544-4b88-abaa-da5fb03b1cbd",
+                "name" => "Success",
+                "exit_uuid" => "0e239299-c480-40ab-ac7d-cde64a1620ed"
+              },
+              %{
+                "uuid" => "499bb916-ef3b-4772-9ebc-b569540acaaf",
+                "name" => "Failure",
+                "exit_uuid" => "79d7ccb2-e481-4414-be9f-6c27357da1fd"
+              }
+            ],
+            "cases" => [
+              %{
+                "uuid" => "9748478e-4f37-4fc5-9e02-0a94e6bd998a",
+                "type" => "has_number_between",
+                "category_uuid" => "7cd46d6b-0544-4b88-abaa-da5fb03b1cbd",
+                "arguments" => ["200", "299"]
+              }
+            ]
+          },
+          "exits" => [
+            %{
+              "uuid" => "0e239299-c480-40ab-ac7d-cde64a1620ed",
+              "destination_uuid" => success_node_uuid
+            },
+            %{
+              "uuid" => "79d7ccb2-e481-4414-be9f-6c27357da1fd",
+              "destination_uuid" => failure_node_uuid
+            }
+          ]
+        },
+        %{
+          "uuid" => success_node_uuid,
+          "actions" => [
+            %{
+              "uuid" => Ecto.UUID.generate(),
+              "type" => "send_msg",
+              "text" => "blank_url_success"
+            }
+          ],
+          "exits" => [
+            %{"uuid" => Ecto.UUID.generate(), "destination_uuid" => nil}
+          ]
+        },
+        %{
+          "uuid" => failure_node_uuid,
+          "actions" => [
+            %{
+              "uuid" => Ecto.UUID.generate(),
+              "type" => "send_msg",
+              "text" => "blank_url_failure"
+            }
+          ],
+          "exits" => [
+            %{"uuid" => Ecto.UUID.generate(), "destination_uuid" => nil}
+          ]
+        }
+      ]
+    }
+
+    FlowRevision
+    |> where([f], f.flow_id == ^flow.id)
+    |> update([f], set: [status: "published", definition: ^definition])
+    |> Repo.update_all([])
+
+    contact = Fixtures.contact_fixture(attrs)
+
+    {:ok, context} =
+      FlowContext.create_flow_context(%{
+        flow_id: flow.id,
+        flow_uuid: flow.uuid,
+        node_uuid: node_uuid,
+        contact_id: contact.id,
+        organization_id: attrs.organization_id
+      })
+
+    context = Repo.preload(context, [:contact, :flow])
+
+    action = %Action{
+      headers: %{"Accept" => "application/json"},
+      method: "FUNCTION",
+      url: "",
+      body: Jason.encode!(%{custom_key: "asst_test"}),
+      result_name: "webhook_result",
+      uuid: Ecto.UUID.generate()
+    }
+
+    # Must not raise MatchError — MessageWorker previously crashed here.
+    assert Webhook.execute(action, context) == nil
+
+    [job] = all_enqueued(worker: Webhook, prefix: "global")
+    webhook_log = Repo.get!(WebhookLog, job.args["webhook_log_id"])
+    assert webhook_log.url == "(missing)"
+    assert webhook_log.error == "Webhook URL can't be blank"
+    assert webhook_log.status_code == 400
+
+    assert :ok = perform_job(Webhook, job.args)
+
+    webhook_log = Repo.get!(WebhookLog, job.args["webhook_log_id"])
+    assert webhook_log.error == inspect("Webhook URL can't be blank")
+    assert webhook_log.status_code == 400
+
+    # Distinct exit destinations: Failure sends blank_url_failure, Success would send
+    # blank_url_success. Assert Failure routing (passes only when Failure exit is taken).
+    assert {:ok, _} =
+             Repo.fetch_by(Message, %{body: "blank_url_failure", contact_id: contact.id})
+
+    assert {:error, _} =
+             Repo.fetch_by(Message, %{body: "blank_url_success", contact_id: contact.id})
+
+    updated_context = Repo.get!(FlowContext, context.id)
+    assert updated_context.completed_at != nil
+    assert is_nil(updated_context.node_uuid)
   end
 end

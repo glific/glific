@@ -14,29 +14,45 @@ defmodule Glific.Flows.Webhooks.Request do
   alias Glific.Flows.Webhook.HeaderRedactor
   alias Glific.Repo
 
+  # FUNCTION webhooks store the function name in `url`; GET/POST store the HTTP URL.
+  # Either way the log schema requires a non-blank value, so a misconfigured blank
+  # action still gets a sentinel so `create_log/4` can persist the failure reason
+  # instead of MatchError-crashing MessageWorker.
+  @missing_url "(missing)"
+
   @doc """
   Creates a WebhookLog row for the given action and context. Called before
   enqueueing the webhook job so the log id can be embedded in the job args and
   callback metadata.
-  """
-  @spec create_log(Action.t(), map(), map(), FlowContext.t()) :: WebhookLog.t()
-  def create_log(action, body, headers, context) do
-    {:ok, webhook_log} =
-      %{
-        request_json: body,
-        request_headers: HeaderRedactor.redact(headers),
-        url: action.url,
-        method: action.method,
-        organization_id: context.organization_id,
-        flow_id: context.flow_id,
-        contact_id: context.contact_id,
-        wa_group_id: context.wa_group_id,
-        flow_context_id: context.id
-      }
-      |> WebhookLog.create_webhook_log()
 
-    webhook_log
+  Returns `{:ok, log}` on success. On changeset failure returns `{:error, changeset}`
+  without raising, so callers can take the webhook Failure exit instead of crashing
+  the worker (e.g. a blank URL that still somehow fails after sentinel substitution).
+  """
+  @spec create_log(Action.t(), map(), map(), FlowContext.t()) ::
+          {:ok, WebhookLog.t()} | {:error, Ecto.Changeset.t()}
+  def create_log(action, body, headers, context) do
+    %{
+      request_json: body,
+      request_headers: HeaderRedactor.redact(headers),
+      url: url_for_log(action.url),
+      method: action.method,
+      organization_id: context.organization_id,
+      flow_id: context.flow_id,
+      contact_id: context.contact_id,
+      wa_group_id: context.wa_group_id,
+      flow_context_id: context.id
+    }
+    |> WebhookLog.create_webhook_log()
   end
+
+  @doc """
+  True when the webhook URL / function name is missing after template parsing.
+  FUNCTION nodes need a function name in the URL field; GET/POST need an HTTP URL.
+  """
+  @spec blank_url?(String.t() | nil) :: boolean()
+  def blank_url?(url) when is_binary(url), do: String.trim(url) == ""
+  def blank_url?(_url), do: true
 
   @doc """
   Builds the request body for a webhook action by decoding and interpolating the
@@ -88,6 +104,11 @@ defmodule Glific.Flows.Webhooks.Request do
   end
 
   # ---- Private helpers --------------------------------------------------
+
+  @spec url_for_log(String.t() | nil) :: String.t()
+  defp url_for_log(url) do
+    if blank_url?(url), do: @missing_url, else: url
+  end
 
   @spec do_create_body(FlowContext.t(), map()) :: {map(), String.t()} | {:error, String.t()}
   defp do_create_body(context, action_body_map) do
