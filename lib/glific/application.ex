@@ -16,6 +16,11 @@ defmodule Glific.Application do
       # Start the Ecto repository
       Glific.Repo,
 
+      # Run pending migrations before Oban and the Endpoint touch the new schema
+      {Ecto.Migrator,
+       repos: Application.fetch_env!(:glific, :ecto_repos),
+       skip: Application.get_env(:glific, :skip_migrations_on_boot, true)},
+
       # Start the Ecto Repository for Read replica
       Glific.RepoReplica,
       # Start the Telemetry supervisor
