@@ -93,7 +93,6 @@ jobs:
           cat /proc/sys/fs/inotify/max_user_watches
           echo set watchers
           sudo sysctl fs.inotify.max_user_watches=524288
-          sudo sysctl -p
           cat /proc/sys/fs/inotify/max_user_watches
           yarn setup
           # vite-plugin-mkcert otherwise downloads mkcert from the GitHub API on every
