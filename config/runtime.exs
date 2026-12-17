@@ -149,6 +149,13 @@ config :appsignal, :config,
   push_api_key: env!("APPSIGNAL_PUSH_API_KEY", :string!),
   ecto_repos: [],
   ignore_namespaces: ["gupshup_webhooks", "gupshup_enterprise_webhooks", "flow_editor_controller"],
+  # High-volume frontend calls with little diagnostic value.
+  ignore_actions: [
+    "countNotifications",
+    "organizationState",
+    "bspbalance",
+    "markContactMessagesAsRead"
+  ],
   instrument_oban: false,
   log_level: env!("APPSIGNAL_LOG_LEVEL", :string!, "info")
 
