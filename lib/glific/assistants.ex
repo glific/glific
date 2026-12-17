@@ -526,7 +526,8 @@ defmodule Glific.Assistants do
   def create_assistant(user_params) do
     user_params = put_default_input_guardrails(user_params)
 
-    with {:ok, knowledge_base_version} <-
+    with :ok <- validate_model(user_params[:model], user_params[:organization_id]),
+         {:ok, knowledge_base_version} <-
            resolve_optional_knowledge_base(user_params),
          {:ok, kaapi_config} <- build_kaapi_config(user_params, knowledge_base_version),
          {:ok, result} <- create_assistant_transaction(kaapi_config, knowledge_base_version),
@@ -544,6 +545,22 @@ defmodule Glific.Assistants do
       end
     end
   end
+
+  @spec validate_model(String.t() | nil, non_neg_integer()) :: :ok | {:error, String.t()}
+  defp validate_model(model, organization_id) when is_binary(model) do
+    case Kaapi.list_models(organization_id) do
+      {:ok, [_ | _] = models} ->
+        if Enum.any?(models, &(&1.model_name == model)),
+          do: :ok,
+          else: {:error, "Model #{model} is not supported"}
+
+      # An unreachable catalog must not block every save; Kaapi still rejects bad models itself.
+      _ ->
+        :ok
+    end
+  end
+
+  defp validate_model(_model, _organization_id), do: :ok
 
   @spec put_default_input_guardrails(map()) :: map()
   defp put_default_input_guardrails(%{input_guardrails: guardrails} = user_params)
@@ -702,7 +719,8 @@ defmodule Glific.Assistants do
           end
 
         true ->
-          do_update_assistant_config(assistant, user_params, knowledge_base_version)
+          with :ok <- validate_model(user_params[:model], assistant.organization_id),
+               do: do_update_assistant_config(assistant, user_params, knowledge_base_version)
       end
     end
   end

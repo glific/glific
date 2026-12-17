@@ -5,6 +5,7 @@ defmodule Glific.AssistantsTest do
 
   import Ecto.Query
 
+  alias Glific.AssistantModelHelpers
   alias Glific.Assistants
   alias Glific.Assistants.Assistant
   alias Glific.Assistants.AssistantConfigVersion
@@ -15,6 +16,10 @@ defmodule Glific.AssistantsTest do
   alias Glific.Partners
   alias Glific.Repo
   alias Glific.ThirdParty.Kaapi
+
+  setup do
+    AssistantModelHelpers.cache_models(~w(gpt-4o gpt-4o-mini gpt-5.1 gpt-6-luna))
+  end
 
   defp enable_kaapi(attrs) do
     Fixtures.kaapi_credential_fixture(%{organization_id: attrs.organization_id})
@@ -597,6 +602,38 @@ defmodule Glific.AssistantsTest do
         |> Repo.one()
 
       assert new_config_version.model == "gpt-4o-mini"
+    end
+
+    test "rejects a model missing from the Kaapi catalog without creating a config version",
+         %{organization_id: organization_id, assistant: assistant} do
+      assert {:error, "Model some-random-text-model is not supported"} =
+               Assistants.update_assistant(assistant.id, %{
+                 model: "some-random-text-model",
+                 organization_id: organization_id
+               })
+
+      assert count_config_versions(assistant.id) == 1
+    end
+
+    test "lets Kaapi decide when the model catalog cannot be fetched",
+         %{organization_id: organization_id, assistant: assistant} do
+      Cachex.del(:glific_cache, {:global, {:kaapi_models, "openai"}})
+
+      Tesla.Mock.mock(fn
+        %{method: :get} ->
+          %Tesla.Env{status: 500, body: %{error: "down"}}
+
+        %{method: :post} ->
+          %Tesla.Env{status: 200, body: %{data: %{id: "new_kaapi_uuid_model", version: 2}}}
+      end)
+
+      assert {:ok, _result} =
+               Assistants.update_assistant(assistant.id, %{
+                 model: "some-random-text-model",
+                 organization_id: organization_id
+               })
+
+      assert count_config_versions(assistant.id) == 2
     end
 
     test "creates a new config version when instructions change",
@@ -1328,6 +1365,18 @@ defmodule Glific.AssistantsTest do
   end
 
   describe "create_assistant/1" do
+    test "rejects a model missing from the Kaapi catalog without saving the assistant",
+         %{organization_id: organization_id} do
+      assert {:error, "Model some-random-text-model is not supported"} =
+               Assistants.create_assistant(%{
+                 name: "Unsupported Model Assistant",
+                 model: "some-random-text-model",
+                 organization_id: organization_id
+               })
+
+      refute Repo.get_by(Assistant, name: "Unsupported Model Assistant")
+    end
+
     test "creates assistant and config version with nil kaapi_uuid",
          %{organization_id: organization_id} do
       {:ok, kb} =
