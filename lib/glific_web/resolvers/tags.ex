@@ -4,10 +4,15 @@ defmodule GlificWeb.Resolvers.Tags do
   one or more calls to resolve the incoming queries.
   """
 
-  alias Glific.Contacts.Contact
-  alias Glific.Messages.Message
-  alias Glific.Templates.SessionTemplate
-  alias Glific.{Messages, Repo, Tags, Tags.Tag}
+  alias Glific.{
+    Contacts.Contact,
+    Messages,
+    Messages.Message,
+    Repo,
+    Tags,
+    Tags.Tag,
+    Templates.SessionTemplate
+  }
 
   @doc """
   Get a specific tag by id

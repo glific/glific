@@ -306,7 +306,6 @@ defmodule Glific.Scripts.MigrateAssistantModel do
 
     cond do
       is_nil(assistant.kaapi_uuid) -> {:skip, :kaapi_uuid_missing}
-      Enum.any?(knowledge_bases, &is_nil(&1.kaapi_job_id)) -> {:skip, :legacy_knowledge_base}
       Enum.any?(knowledge_bases, &(&1.status != :completed)) -> {:skip, :knowledge_base_not_ready}
       true -> action
     end

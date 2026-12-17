@@ -63,7 +63,7 @@ defmodule GlificWeb.RouterTest do
 
       response = json_response(response, 200)
       tags = get_in(response, ["data", "tags"])
-      assert length(tags) > 0
+      assert [_ | _] = tags
 
       # grab the graphiql end point to ensure it is present and running
       response =

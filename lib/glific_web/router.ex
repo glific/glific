@@ -35,8 +35,14 @@ defmodule GlificWeb.Router do
     plug(:put_secure_browser_headers)
   end
 
+  # The sign-in form and the basic-auth pages sit outside :api, so they take the same per-address
+  # budget here.
+  pipeline :unauthenticated_rate_limit do
+    plug(GlificWeb.RateLimitPlug)
+  end
+
   scope path: "/feature-flags" do
-    pipe_through([:mounted_apps, :auth])
+    pipe_through([:mounted_apps, :unauthenticated_rate_limit, :auth])
     forward("/", FunWithFlags.UI.Router, namespace: "feature-flags")
   end
 
@@ -45,6 +51,10 @@ defmodule GlificWeb.Router do
     plug(GlificWeb.APIAuthPlug, otp_app: :glific)
     plug(GlificWeb.RateLimitPlug)
     # plug :debug_response
+  end
+
+  pipeline :login_rate_limit do
+    plug(GlificWeb.RateLimitPlug, :login)
   end
 
   pipeline :api_protected do
@@ -79,7 +89,7 @@ defmodule GlificWeb.Router do
     resources("/registration", RegistrationController, singleton: true, only: [:create])
     post("/registration/send-otp", RegistrationController, :send_otp)
     post("/registration/reset-password", RegistrationController, :reset_password)
-    resources("/session", SessionController, singleton: true, only: [:create, :delete])
+    resources("/session", SessionController, singleton: true, only: [:delete])
     post("/session/renew", SessionController, :renew)
     post("/session/name", SessionController, :name)
     post("/session/tracker", SessionController, :tracker)
@@ -87,6 +97,12 @@ defmodule GlificWeb.Router do
     post("/onboard/reachout", OnboardController, :reachout)
     post("/trial/allocate-account", TrialAccountController, :trial)
     post("/trial/create-trial-user", TrialUsersController, :create_trial_user)
+  end
+
+  scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do
+    pipe_through([:api, :login_rate_limit])
+
+    post("/session", SessionController, :create)
   end
 
   scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do
@@ -121,7 +137,7 @@ defmodule GlificWeb.Router do
   import Phoenix.LiveDashboard.Router
 
   scope "/" do
-    pipe_through([:browser, :auth])
+    pipe_through([:browser, :unauthenticated_rate_limit, :auth])
     live_dashboard("/dashboard", metrics: GlificWeb.Telemetry, ecto_repos: [Glific.Repo])
   end
 
@@ -273,7 +289,13 @@ defmodule GlificWeb.Router do
   ## Authentication routes
 
   scope "/", GlificWeb do
-    pipe_through([:phx_browser, :redirect_if_user_is_authenticated])
+    pipe_through([
+      :phx_browser,
+      :redirect_if_user_is_authenticated,
+      :unauthenticated_rate_limit,
+      :login_rate_limit
+    ])
+
     get("/users/log_in", UserSessionController, :new)
     post("/users/log_in", UserSessionController, :create)
   end
