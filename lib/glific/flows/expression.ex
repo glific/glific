@@ -274,8 +274,12 @@ defmodule Glific.Flows.Expression do
   # DateTime/Timex diff & shift), comparison/ordering results, and a couple of
   # formatter/result flags. This is a curated positive list: module-name atoms
   # (`:os`, `:crypto`, `:rand`, `:erlang`, ...) are deliberately excluded, so a
-  # bare atom can never name a module. (Even if one slipped in, a `:mod.fun(...)`
-  # call has no eval_node clause and still rejects — this is defence in depth.)
+  # bare atom can never name a module. A `:mod.fun(...)` call has no eval_node
+  # clause and still rejects, but that is not the only sink: a module atom in a
+  # struct's `__struct__`/`calendar` field reaches `value.calendar.fun(...)`
+  # dispatch inside allowlisted Date/Calendar/Timex calls. Map keys are the one
+  # atom position the bare-atom value gate does not cover, so `validate_key`/
+  # `eval_key` reject module-naming keys and `__struct__` to close that route.
   @safe_atoms [
     :microsecond,
     :millisecond,
@@ -809,8 +813,25 @@ defmodule Glific.Flows.Expression do
     end)
   end
 
-  # atom map keys are inert labels; any other key is a normal expression
-  defp validate_key(k) when is_atom(k), do: :ok
+  # atom map keys are inert labels; any other key is a normal expression.
+  # Keys are the one atom position not covered by the bare-atom value gate, so
+  # they are the sole way a module-naming atom could enter the value domain
+  # (lifted back out with `Enum.map(m, fn {k, _} -> k end)`). Two primitives
+  # follow: `%{__struct__: mod}` forges a struct whose protocol dispatch
+  # (`to_string`, `Jason.encode!`, `Enum.*`) runs on an attacker-chosen module,
+  # and `%{calendar: mod}` makes allowlisted Date/Calendar/Timex calls dispatch
+  # `value.calendar.fun(...)` on one. Neither is itself a read — a concrete leak
+  # needs a gadget module whose function matches the sink — but both hand an
+  # author arbitrary-module dispatch past the `@mfa` gate, so close them at the
+  # source: reject module-naming keys, and reject `__struct__` outright.
+  defp validate_key(:__struct__), do: {:error, "__struct__ key is not allowed"}
+
+  defp validate_key(k) when is_atom(k) do
+    if module_atom?(k),
+      do: {:error, "module atom key #{Glific.SafeLog.safe_inspect(k)} is not allowed"},
+      else: :ok
+  end
+
   defp validate_key(k), do: validate_ast(k)
 
   # -- evaluation -----------------------------------------------------------
@@ -1171,8 +1192,23 @@ defmodule Glific.Flows.Expression do
   defp calendar_sigil_value(:sigil_D, s), do: Date.from_iso8601!(s)
   defp calendar_sigil_value(:sigil_N, s), do: NaiveDateTime.from_iso8601!(s)
 
-  defp eval_key(k, _bindings) when is_atom(k), do: k
+  # Runtime twin of validate_key/1 — the eval_node/2 boundary must fail closed on
+  # its own, never relying on safe_shape/1 having run (see the moduledoc).
+  defp eval_key(:__struct__, _bindings), do: reject("__struct__ key is not allowed")
+
+  defp eval_key(k, _bindings) when is_atom(k) do
+    if module_atom?(k),
+      do: reject("module atom key #{Glific.SafeLog.safe_inspect(k)} is not allowed"),
+      else: k
+  end
+
   defp eval_key(k, bindings), do: eval_node(k, bindings)
+
+  # An Elixir module atom serialises as "Elixir.<Name>". No legitimate flow
+  # expression names a module as a map key; a smuggled one is the only route an
+  # arbitrary module reaches a value position past the bare-atom value gate.
+  @spec module_atom?(atom()) :: boolean()
+  defp module_atom?(atom), do: match?("Elixir." <> _, Atom.to_string(atom))
 
   # -- control-flow helpers -------------------------------------------------
 
