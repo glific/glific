@@ -308,7 +308,7 @@ defmodule Glific do
         {output, "ok"}
 
       {:error, reason} ->
-        log_error("Safe expression eval failed: #{redact_reason(reason)}")
+        log_error("Safe expression eval failed: #{redact_reason(reason)}", false)
         {"Invalid Code", "error"}
     end
   end
