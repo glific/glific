@@ -100,6 +100,33 @@ defmodule GlificWeb.Schema.MessageMediaTest do
              get_in(query_data, [:data, "messageMedia", "errors", Access.at(0), "message"])
   end
 
+  test "message media url prefers the gcs copy over the stored url", %{staff: user} do
+    {:ok, message_media} = Repo.fetch_by(MessageMedia, %{caption: "default caption"})
+
+    url_of = fn ->
+      {:ok, query_data} = auth_query_gql_by(:by_id, user, variables: %{"id" => message_media.id})
+      get_in(query_data, [:data, "messageMedia", "messageMedia", "url"])
+    end
+
+    assert url_of.() == message_media.url
+
+    gcs_url = "https://storage.googleapis.com/bucket/inbound.mp4"
+    message_media |> MessageMedia.changeset(%{gcs_url: gcs_url}) |> Repo.update!()
+
+    assert url_of.() == gcs_url
+
+    new_url = "https://example.com/replaced.mp4"
+
+    {:ok, query_data} =
+      auth_query_gql_by(:update, user,
+        variables: %{"id" => message_media.id, "input" => %{"url" => new_url}}
+      )
+
+    assert new_url == get_in(query_data, [:data, "updateMessageMedia", "messageMedia", "url"])
+    assert url_of.() == new_url
+    assert is_nil(Repo.get!(MessageMedia, message_media.id).gcs_url)
+  end
+
   test "create a message media and test possible scenarios and errors", %{staff: user} do
     result =
       auth_query_gql_by(:create, user,
