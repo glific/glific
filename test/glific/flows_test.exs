@@ -6,6 +6,7 @@ defmodule Glific.FLowsTest do
     Fixtures,
     Flows,
     Flows.Broadcast,
+    Flows.Channels,
     Flows.Flow,
     Flows.FlowContext,
     Flows.FlowRevision,
@@ -14,6 +15,7 @@ defmodule Glific.FLowsTest do
     Groups,
     Messages,
     Messages.Message,
+    Notifications.Notification,
     Processor.ConsumerFlow,
     Processor.MessageWorker,
     Repo,
@@ -996,6 +998,106 @@ defmodule Glific.FLowsTest do
                     "Splitting by collection"
                   ] or String.starts_with?(warning.message, "Entering the sub-flow"))
              end)
+    end
+
+    test "channel_warnings/2 finds the same nodes as the channel rules run on the loaded flow",
+         %{organization_id: organization_id} do
+      SeedsDev.seed_test_flows()
+
+      {:ok, flow} =
+        Repo.fetch_by(Flow, %{name: "Language Workflow", organization_id: organization_id})
+
+      {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+      [first_node | rest] = revision.definition["nodes"]
+
+      offending_actions = [
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "send_msg",
+          "text" => "your appointment is confirmed",
+          "templating" => %{"uuid" => Ecto.UUID.generate(), "expression" => "@results.template"}
+        },
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "set_wa_group_field",
+          "field" => %{"key" => "group_name", "name" => "Group Name"},
+          "value" => "cohort 1"
+        },
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "call_webhook",
+          "url" => "send_wa_group_poll",
+          "method" => "FUNCTION",
+          "headers" => %{},
+          "result_name" => "poll_result"
+        },
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "enter_flow",
+          "flow" => %{"name" => "Help Workflow", "uuid" => "3fa22108-f464-41e5-81d9-d8a298854429"}
+        }
+      ]
+
+      definition =
+        Map.put(revision.definition, "nodes", [
+          Map.put(first_node, "actions", first_node["actions"] ++ offending_actions)
+          | rest ++ [split_by_collection_node()]
+        ])
+
+      {:ok, _revision} =
+        revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+      on_exit(fn -> clear_flow_cache(flow) end)
+
+      loaded_flow = Flow.get_loaded_flow(organization_id, "draft", %{id: flow.id})
+      from_loaded_flow = Channels.validate_nodes(:web, loaded_flow.nodes)
+      from_definition = Channels.validate_definition(:web, definition)
+
+      assert length(from_definition) == 5
+      assert Enum.sort(from_definition) == Enum.sort(from_loaded_flow)
+    end
+
+    test "channel_warnings/2 records no notification for a template that no longer exists" do
+      flow = flow_fixture()
+      {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+      node_uuid = Ecto.UUID.generate()
+
+      missing_template_send = %{
+        "uuid" => Ecto.UUID.generate(),
+        "type" => "send_msg",
+        "text" => "",
+        "templating" => %{
+          "uuid" => Ecto.UUID.generate(),
+          "template" => %{"uuid" => Ecto.UUID.generate(), "name" => "Deleted template"},
+          "variables" => []
+        }
+      }
+
+      definition =
+        revision.definition
+        |> Map.put("nodes", [
+          %{
+            "uuid" => node_uuid,
+            "actions" => [missing_template_send],
+            "exits" => [%{"uuid" => Ecto.UUID.generate(), "destination_uuid" => nil}]
+          }
+        ])
+        |> Map.put("_ui", %{
+          "nodes" => %{node_uuid => %{"position" => %{"left" => 0, "top" => 0}}}
+        })
+
+      {:ok, _revision} =
+        revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+      notification_count = Repo.aggregate(Notification, :count)
+
+      assert {:ok, [%{message: "Sending a WhatsApp template (HSM)"}]} =
+               Flows.channel_warnings(flow, :web)
+
+      assert Repo.aggregate(Notification, :count) == notification_count
+
+      Flow.get_loaded_flow(flow.organization_id, "draft", %{id: flow.id})
+      assert Repo.aggregate(Notification, :count) == notification_count + 1
     end
 
     test "channel_warnings/2 returns an error for a flow with no draft revision" do

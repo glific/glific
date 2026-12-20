@@ -42,6 +42,38 @@ defmodule Glific.Flows.Channels do
       else: []
   end
 
+  @doc """
+  Refuses the work in a saved flow definition that the channel cannot run.
+
+  Reads the raw definition rather than loading the flow, because loading processes templates and
+  records a notification for each missing one: an advisory check must not write.
+  """
+  @spec validate_definition(atom(), map()) :: list()
+  def validate_definition(channel, definition) do
+    nodes = Enum.map(definition["nodes"] || [], &node_from_definition/1)
+    validate_nodes(channel, nodes)
+  end
+
+  @spec node_from_definition(map()) :: map()
+  defp node_from_definition(node) do
+    %{
+      uuid: node["uuid"],
+      actions: Enum.map(node["actions"] || [], &action_from_definition(&1, node["uuid"])),
+      router: node["router"] && %{operand: node["router"]["operand"]}
+    }
+  end
+
+  @spec action_from_definition(map(), Ecto.UUID.t() | nil) :: map()
+  defp action_from_definition(action, node_uuid) do
+    %{
+      type: action["type"],
+      url: action["url"],
+      is_template: is_map(action["templating"]) and map_size(action["templating"]) > 0,
+      enter_flow_uuid: get_in(action, ["flow", "uuid"]),
+      node_uuid: node_uuid
+    }
+  end
+
   @spec validate_node_and_sub_flows(atom(), map(), list()) :: list()
   defp validate_node_and_sub_flows(channel, node, errors) do
     Enum.reduce(

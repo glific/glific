@@ -16,7 +16,6 @@ defmodule Glific.Flows.Flow do
     Enums.MessageChannel,
     Flows,
     Flows.Action,
-    Flows.Channels,
     Flows.FlowContext,
     Flows.FlowRevision,
     Flows.Localization,
@@ -409,15 +408,6 @@ defmodule Glific.Flows.Flow do
     organization_id
     |> get_loaded_flow(status, args)
     |> validate_flow()
-  end
-
-  @doc """
-  The work in a flow's draft that the given channel cannot run, checking nothing else
-  """
-  @spec channel_errors(non_neg_integer, map(), atom()) :: list()
-  def channel_errors(organization_id, args, channel) do
-    flow = get_loaded_flow(organization_id, "draft", args)
-    Channels.validate_nodes(channel, flow.nodes || [])
   end
 
   @spec validate_flow(map()) :: list()
