@@ -876,7 +876,7 @@ defmodule Glific.Flows do
   @doc """
   Make a copy of a flow, on the channel given in `attrs` or else the original's.
   """
-  @spec copy_flow(Flow.t(), map()) :: {:ok, Flow.t()} | {:error, String.t()}
+  @spec copy_flow(Flow.t(), map()) :: {:ok, Flow.t()} | {:error, any()}
   def copy_flow(flow, attrs) do
     attrs =
       attrs
@@ -890,18 +890,25 @@ defmodule Glific.Flows do
         uuid: Ecto.UUID.generate()
       })
 
-    with {:ok, flow_copy} <-
-           %Flow{}
-           |> Flow.changeset(attrs)
-           |> Repo.insert() do
-      Glific.State.reset_flows(flow.organization_id)
-      copy_flow_revision(flow, flow_copy)
+    # The flow and its revision are saved together, so a failed revision copy leaves no
+    # half-made flow holding the name.
+    result =
+      Repo.transaction(fn ->
+        with {:ok, flow_copy} <- %Flow{} |> Flow.changeset(attrs) |> Repo.insert(),
+             {:ok, _revision} <- copy_flow_revision(flow, flow_copy) do
+          flow_copy
+        else
+          {:error, error} -> Repo.rollback(error)
+        end
+      end)
 
-      {:ok, flow_copy}
+    with {:ok, _flow_copy} <- result do
+      Glific.State.reset_flows(flow.organization_id)
+      result
     end
   end
 
-  @spec copy_flow_revision(Flow.t(), Flow.t()) :: {:ok, FlowRevision.t()} | {:error, String.t()}
+  @spec copy_flow_revision(Flow.t(), Flow.t()) :: {:ok, FlowRevision.t()} | {:error, any()}
   defp copy_flow_revision(flow, flow_copy) do
     user = Repo.get_current_user()
 
@@ -911,13 +918,12 @@ defmodule Glific.Flows do
         latest_flow_revision.definition
         |> Map.merge(%{"uuid" => flow_copy.uuid})
 
-      {:ok, _} =
-        FlowRevision.create_flow_revision(%{
-          definition: definition_copy,
-          flow_id: flow_copy.id,
-          organization_id: flow_copy.organization_id,
-          user_id: user.id
-        })
+      FlowRevision.create_flow_revision(%{
+        definition: definition_copy,
+        flow_id: flow_copy.id,
+        organization_id: flow_copy.organization_id,
+        user_id: user.id
+      })
     end
   end
 
