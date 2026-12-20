@@ -6,7 +6,7 @@ defmodule Glific.Flows.Channels do
   module registered refuses nothing, so the enum can grow ahead of its rules.
   """
 
-  alias Glific.Flows.Channels.Web
+  alias Glific.{Flows.Channels.Web, Flows.Flow, Repo}
 
   @channels %{web: Web}
 
@@ -31,4 +31,33 @@ defmodule Glific.Flows.Channels do
       module -> module.validate_sub_flow(sub_flow, errors, node_uuid)
     end
   end
+
+  @doc """
+  Refuses the work across a flow's nodes that the channel cannot run, running no other validation.
+  """
+  @spec validate_nodes(atom(), list()) :: list()
+  def validate_nodes(channel, nodes) do
+    if Map.has_key?(@channels, channel),
+      do: Enum.reduce(nodes, [], &validate_node_and_sub_flows(channel, &1, &2)),
+      else: []
+  end
+
+  @spec validate_node_and_sub_flows(atom(), map(), list()) :: list()
+  defp validate_node_and_sub_flows(channel, node, errors) do
+    Enum.reduce(
+      node.actions,
+      validate(channel, node, errors),
+      &validate_entered_flow(channel, &1, &2)
+    )
+  end
+
+  @spec validate_entered_flow(atom(), map(), list()) :: list()
+  defp validate_entered_flow(channel, %{type: "enter_flow"} = action, errors) do
+    case Repo.fetch_by(Flow, %{uuid: action.enter_flow_uuid}) do
+      {:ok, sub_flow} -> validate_sub_flow(channel, sub_flow, errors, action.node_uuid)
+      _ -> errors
+    end
+  end
+
+  defp validate_entered_flow(_channel, _action, errors), do: errors
 end

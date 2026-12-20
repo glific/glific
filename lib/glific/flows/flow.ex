@@ -16,6 +16,7 @@ defmodule Glific.Flows.Flow do
     Enums.MessageChannel,
     Flows,
     Flows.Action,
+    Flows.Channels,
     Flows.FlowContext,
     Flows.FlowRevision,
     Flows.Localization,
@@ -401,19 +402,23 @@ defmodule Glific.Flows.Flow do
   end
 
   @doc """
-  Validate a flow against our internal rule-set, on the given channel or else the flow's own
+  Validate a flow and ensures the flow  is valid with our internal rule-set
   """
-  @spec validate_flow(non_neg_integer, String.t(), map(), atom() | nil) :: list()
-  def validate_flow(organization_id, status, args, channel \\ nil) do
+  @spec validate_flow(non_neg_integer, String.t(), map()) :: list()
+  def validate_flow(organization_id, status, args) do
     organization_id
     |> get_loaded_flow(status, args)
-    |> put_channel(channel)
     |> validate_flow()
   end
 
-  @spec put_channel(map(), atom() | nil) :: map()
-  defp put_channel(flow, nil), do: flow
-  defp put_channel(flow, channel), do: Map.put(flow, :channel, channel)
+  @doc """
+  The work in a flow's draft that the given channel cannot run, checking nothing else
+  """
+  @spec channel_errors(non_neg_integer, map(), atom()) :: list()
+  def channel_errors(organization_id, args, channel) do
+    flow = get_loaded_flow(organization_id, "draft", args)
+    Channels.validate_nodes(channel, flow.nodes || [])
+  end
 
   @spec validate_flow(map()) :: list()
   defp validate_flow(flow) do

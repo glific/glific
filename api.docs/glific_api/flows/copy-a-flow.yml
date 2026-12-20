@@ -96,7 +96,10 @@ docs: |
 
   - `name` is missing, taken, or a keyword belongs to another flow: the same `errors` as
     **Create a flow**.
-  - The source flow does not exist, or `input` is left out: a top-level error, `Something
-    unexpected has happened, please reach out to Glific team over discord to get this
-    resolved`.
+  - The source flow does not exist in your organization: `flow` is `null` and `errors` is
+    `[{"key": "Elixir.Glific.Flows.Flow", "message": "Resource not found"}]`.
+  - `input` is left out: a top-level error, `Something unexpected has happened, please reach out
+    to Glific team over discord to get this resolved`.
+  - The new channel's check could not read the copy's draft: the copy is still made and
+    `warnings` is `null`.
   - A user without the manager role gets a top-level `Unauthorized` error.

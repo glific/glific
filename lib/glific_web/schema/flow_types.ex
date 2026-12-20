@@ -181,7 +181,6 @@ defmodule GlificWeb.Schema.FlowTypes do
       resolve(&Resolvers.Flows.export_flow_localization/3)
     end
 
-    @desc "Get a flow for this user"
     @desc "The nodes of a flow that a channel cannot run, checked before copying it onto that channel"
     field :flow_channel_warnings, :flow_channel_warnings_result do
       arg(:id, non_null(:id))
@@ -190,6 +189,7 @@ defmodule GlificWeb.Schema.FlowTypes do
       resolve(&Resolvers.Flows.flow_channel_warnings/3)
     end
 
+    @desc "Get a flow for this user"
     field :flow_get, :flow_result do
       arg(:id, non_null(:id))
       arg(:is_forced, :boolean)

@@ -634,12 +634,19 @@ defmodule Glific.Flows do
   @doc """
   The nodes in a flow's draft that the given channel cannot run, as warnings for the user to check.
   """
-  @spec channel_warnings(Flow.t(), atom()) :: [map()]
+  @spec channel_warnings(Flow.t(), atom()) :: {:ok, [map()]} | {:error, [String.t()]}
   def channel_warnings(%Flow{} = flow, channel) do
-    flow.organization_id
-    |> Flow.validate_flow("draft", %{id: flow.id}, channel)
-    |> Enum.filter(&blocking_error?/1)
-    |> Enum.map(&channel_warning/1)
+    warnings =
+      flow.organization_id
+      |> Flow.channel_errors(%{id: flow.id}, channel)
+      |> Enum.map(&channel_warning/1)
+
+    {:ok, warnings}
+  rescue
+    # An advisory check on a flow whose draft is missing or malformed must not crash the caller.
+    error ->
+      Glific.log_exception(error)
+      {:error, ["Flow", "Could not check this flow's nodes"]}
   end
 
   @spec channel_warning(tuple()) :: map()

@@ -946,7 +946,7 @@ defmodule Glific.FLowsTest do
                  String.starts_with?(error.message, "Sending a WhatsApp template")
              end)
 
-      warnings = Flows.channel_warnings(web_copy, :web)
+      {:ok, warnings} = Flows.channel_warnings(web_copy, :web)
 
       assert Enum.all?(warnings, fn warning ->
                warning.node_uuid == first_node["uuid"] and not warning.blocking
@@ -957,14 +957,45 @@ defmodule Glific.FLowsTest do
                "Sending a WhatsApp template (HSM)"
              ]
 
-      assert Flows.channel_warnings(flow, :web) == warnings
-      assert Flows.channel_warnings(flow, :whatsapp) == []
+      assert Flows.channel_warnings(flow, :web) == {:ok, warnings}
+      assert Flows.channel_warnings(flow, :whatsapp) == {:ok, []}
       assert Repo.get!(Flow, flow.id).channel == :whatsapp
     end
 
     test "channel_warnings/2 is empty for a flow the channel can run" do
       flow = flow_fixture()
-      assert Flows.channel_warnings(flow, :web) == []
+      assert Flows.channel_warnings(flow, :web) == {:ok, []}
+    end
+
+    test "channel_warnings/2 reports only what the channel cannot run, not other publish errors" do
+      SeedsDev.seed_test_flows()
+      {:ok, flow} = Repo.fetch_by(Flow, %{name: "Test Workflow"})
+
+      assert Enum.any?(
+               Flow.validate_flow(flow.organization_id, "draft", %{id: flow.id}),
+               &(elem(&1, 0) != :channel)
+             )
+
+      {:ok, warnings} = Flows.channel_warnings(flow, :web)
+      assert warnings != []
+
+      assert Enum.all?(warnings, fn warning ->
+               warning.category == "Warning" and
+                 (warning.message in [
+                    "Sending a WhatsApp template (HSM)",
+                    "Sending a WhatsApp group poll",
+                    "Updating a WhatsApp group field",
+                    "Splitting by collection"
+                  ] or String.starts_with?(warning.message, "Entering the sub-flow"))
+             end)
+    end
+
+    test "channel_warnings/2 returns an error for a flow with no draft revision" do
+      flow = flow_fixture()
+      Repo.delete_all(from(r in FlowRevision, where: r.flow_id == ^flow.id))
+
+      assert {:error, ["Flow", "Could not check this flow's nodes"]} =
+               Flows.channel_warnings(flow, :web)
     end
 
     test "copy_flow/2 with valid data makes a copy of flow" do

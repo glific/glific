@@ -888,6 +888,27 @@ defmodule GlificWeb.Schema.FlowTest do
     assert get_in(query_data, [:data, "flowChannelWarnings", "warnings"]) == []
   end
 
+  test "copyFlow of a flow that is not in the caller's org returns an error, not a crash",
+       %{manager: user} do
+    other_org_flow = Fixtures.flow_fixture(%{organization_id: Fixtures.organization_fixture().id})
+
+    result =
+      auth_query_gql_by(:copy, user,
+        variables: %{
+          "id" => other_org_flow.id,
+          "input" => %{"name" => "Stolen copy", "keywords" => []}
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "copyFlow", "flow"]) == nil
+
+    assert [%{"message" => "Resource not found"}] =
+             get_in(query_data, [:data, "copyFlow", "errors"])
+
+    refute Repo.get_by(Flow, %{name: "Stolen copy"})
+  end
+
   test "flowChannelWarnings is refused to staff and for another org's flow",
        %{manager: manager, staff: staff} do
     {:ok, flow} =

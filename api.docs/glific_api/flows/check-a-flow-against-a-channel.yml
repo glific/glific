@@ -35,7 +35,8 @@ docs: |
   changing the flow. Call it before **Copy a flow** onto another channel, so the user can be
   asked to go back or create the copy anyway.
 
-  The checks are the same ones that block **Publish a flow** on that channel. For `WEB`: sending a
+  Only the channel's own rules run, the same ones that block **Publish a flow** on that channel;
+  the rest of the publish checks do not. For `WEB`: sending a
   WhatsApp template (HSM), updating a WhatsApp group field, sending a WhatsApp group poll,
   splitting by collection, and entering a sub-flow that runs on WhatsApp. `WHATSAPP` has no such
   rules, so it always returns an empty list.
@@ -74,4 +75,6 @@ docs: |
 
   - The flow does not exist in your organization: `warnings` is `null` and `errors` is
     `[{"key": "Elixir.Glific.Flows.Flow", "message": "Resource not found"}]`.
+  - The flow's draft is missing or malformed: `warnings` is `null` and `errors` is
+    `[{"key": "Flow", "message": "Could not check this flow's nodes"}]`.
   - A user without the manager role gets a top-level `Unauthorized` error.
