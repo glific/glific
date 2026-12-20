@@ -631,6 +631,21 @@ defmodule Glific.Flows do
       else: do_publish_validated_flow(flow, user_id, errors)
   end
 
+  @doc """
+  The nodes in a flow's draft that the given channel cannot run, as warnings for the user to check.
+  """
+  @spec channel_warnings(Flow.t(), atom()) :: [map()]
+  def channel_warnings(%Flow{} = flow, channel) do
+    flow.organization_id
+    |> Flow.validate_flow("draft", %{id: flow.id}, channel)
+    |> Enum.filter(&blocking_error?/1)
+    |> Enum.map(&channel_warning/1)
+  end
+
+  @spec channel_warning(tuple()) :: map()
+  defp channel_warning({:channel, key, message, node_uuid}),
+    do: %{key: key, message: message, category: "Warning", node_uuid: node_uuid, blocking: false}
+
   @spec blocking_errors?(list()) :: boolean()
   defp blocking_errors?(errors), do: Enum.any?(errors, &blocking_error?/1)
 

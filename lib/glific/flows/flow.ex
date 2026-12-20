@@ -401,14 +401,19 @@ defmodule Glific.Flows.Flow do
   end
 
   @doc """
-  Validate a flow and ensures the flow  is valid with our internal rule-set
+  Validate a flow against our internal rule-set, on the given channel or else the flow's own
   """
-  @spec validate_flow(non_neg_integer, String.t(), map()) :: list()
-  def validate_flow(organization_id, status, args) do
+  @spec validate_flow(non_neg_integer, String.t(), map(), atom() | nil) :: list()
+  def validate_flow(organization_id, status, args, channel \\ nil) do
     organization_id
     |> get_loaded_flow(status, args)
+    |> put_channel(channel)
     |> validate_flow()
   end
+
+  @spec put_channel(map(), atom() | nil) :: map()
+  defp put_channel(flow, nil), do: flow
+  defp put_channel(flow, channel), do: Map.put(flow, :channel, channel)
 
   @spec validate_flow(map()) :: list()
   defp validate_flow(flow) do

@@ -352,8 +352,24 @@ defmodule GlificWeb.Resolvers.Flows do
           {:ok, any} | {:error, any}
   defp do_copy_flow(id, params, fun) do
     with {:ok, flow} <- Flows.fetch_flow(id),
-         {:ok, flow} <- fun.(flow, params) do
-      {:ok, %{flow: flow}}
+         {:ok, flow_copy} <- fun.(flow, params) do
+      {:ok, %{flow: flow_copy, warnings: copy_warnings(flow, flow_copy)}}
+    end
+  end
+
+  @spec copy_warnings(Flow.t(), Flow.t()) :: [map()] | nil
+  defp copy_warnings(%{channel: channel}, %{channel: channel}), do: nil
+  defp copy_warnings(_flow, flow_copy), do: Flows.channel_warnings(flow_copy, flow_copy.channel)
+
+  @doc """
+  The nodes of a flow that the given channel cannot run, checked without copying the flow
+  """
+  @spec flow_channel_warnings(Absinthe.Resolution.t(), %{id: integer, channel: atom()}, %{
+          context: map()
+        }) :: {:ok, map()} | {:error, any}
+  def flow_channel_warnings(_, %{id: id, channel: channel}, %{context: %{current_user: user}}) do
+    with {:ok, flow} <- Repo.fetch_by(Flow, %{id: id, organization_id: user.organization_id}) do
+      {:ok, %{warnings: Flows.channel_warnings(flow, channel)}}
     end
   end
 

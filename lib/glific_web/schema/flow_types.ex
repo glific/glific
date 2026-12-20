@@ -12,6 +12,10 @@ defmodule GlificWeb.Schema.FlowTypes do
   object :flow_result do
     field :flow, :flow
     field :errors, list_of(:input_error)
+
+    field :warnings, list_of(:publish_flow_error),
+      description:
+        "Set by copyFlow onto another channel: the copy's nodes that channel cannot run"
   end
 
   object :common_flow_result do
@@ -22,6 +26,11 @@ defmodule GlificWeb.Schema.FlowTypes do
   object :publish_flow_result do
     field :success, :boolean
     field :errors, list_of(:publish_flow_error)
+  end
+
+  object :flow_channel_warnings_result do
+    field :warnings, list_of(:publish_flow_error)
+    field :errors, list_of(:input_error)
   end
 
   object :publish_flow_error do
@@ -173,6 +182,14 @@ defmodule GlificWeb.Schema.FlowTypes do
     end
 
     @desc "Get a flow for this user"
+    @desc "The nodes of a flow that a channel cannot run, checked before copying it onto that channel"
+    field :flow_channel_warnings, :flow_channel_warnings_result do
+      arg(:id, non_null(:id))
+      arg(:channel, non_null(:message_channel_enum))
+      middleware(Authorize, :manager)
+      resolve(&Resolvers.Flows.flow_channel_warnings/3)
+    end
+
     field :flow_get, :flow_result do
       arg(:id, non_null(:id))
       arg(:is_forced, :boolean)

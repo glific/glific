@@ -1,0 +1,15 @@
+query flowChannelWarnings($id: ID!, $channel: MessageChannelEnum!) {
+  flowChannelWarnings(id: $id, channel: $channel) {
+    warnings {
+      key
+      message
+      category
+      blocking
+      nodeUuid
+    }
+    errors {
+      key
+      message
+    }
+  }
+}

@@ -22,6 +22,13 @@ graphql:
             key
             message
           }
+          warnings {
+            key
+            message
+            category
+            blocking
+            nodeUuid
+          }
         }
       }
     variables: |-
@@ -29,15 +36,21 @@ graphql:
         "id": "3",
         "input": {
           "name": "Help Workflow (copy)",
-          "keywords": ["helpcopy"]
+          "keywords": ["helpcopy"],
+          "channel": "WEB"
         }
       }
   auth: inherit
 
 docs: |
   Creates a new flow from an existing one, typically a template flow. The copy gets a new
-  UUID, the source's channel, and the source's newest revision (draft or published) as its
-  only draft revision. The copy is not published.
+  UUID, the channel given in `input` (or else the source's), and the source's newest revision
+  (draft or published) as its only draft revision. The copy is not published.
+
+  A copy onto another channel keeps every node. When that channel cannot run some of them —
+  say a WhatsApp flow copied onto web that sends a template — `warnings` lists each such node and
+  what it does, so the user can fix them before publishing. `warnings` is `null` when the channel
+  is unchanged. To ask the user before copying, use **Check a flow against a channel**.
 
   Settings are not copied: the name, keywords and every other setting come from `input`.
 
@@ -61,10 +74,19 @@ docs: |
           "uuid": "b1e9a0e2-5f5c-4c0e-9d0e-2a6c1d9b7f40",
           "name": "Help Workflow (copy)",
           "keywords": ["helpcopy"],
-          "channel": "WHATSAPP",
+          "channel": "WEB",
           "isActive": true
         },
-        "errors": null
+        "errors": null,
+        "warnings": [
+          {
+            "key": "Elixir.Glific.Flows.Flow",
+            "message": "Sending a WhatsApp template (HSM)",
+            "category": "Warning",
+            "blocking": false,
+            "nodeUuid": "9e93d5eb-c808-408e-8e16-80ad7f31af33"
+          }
+        ]
       }
     }
   }

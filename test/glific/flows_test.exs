@@ -911,9 +911,19 @@ defmodule Glific.FLowsTest do
         "templating" => %{"uuid" => Ecto.UUID.generate(), "expression" => "@results.template"}
       }
 
+      poll_send = %{
+        "uuid" => Ecto.UUID.generate(),
+        "type" => "call_webhook",
+        "url" => "send_wa_group_poll",
+        "method" => "FUNCTION",
+        "headers" => %{},
+        "result_name" => "poll_result"
+      }
+
       definition =
         Map.put(revision.definition, "nodes", [
-          Map.put(first_node, "actions", first_node["actions"] ++ [template_send]) | rest
+          Map.put(first_node, "actions", first_node["actions"] ++ [template_send, poll_send])
+          | rest
         ])
 
       {:ok, _revision} =
@@ -935,6 +945,26 @@ defmodule Glific.FLowsTest do
                error.blocking and
                  String.starts_with?(error.message, "Sending a WhatsApp template")
              end)
+
+      warnings = Flows.channel_warnings(web_copy, :web)
+
+      assert Enum.all?(warnings, fn warning ->
+               warning.node_uuid == first_node["uuid"] and not warning.blocking
+             end)
+
+      assert warnings |> Enum.map(& &1.message) |> Enum.sort() == [
+               "Sending a WhatsApp group poll",
+               "Sending a WhatsApp template (HSM)"
+             ]
+
+      assert Flows.channel_warnings(flow, :web) == warnings
+      assert Flows.channel_warnings(flow, :whatsapp) == []
+      assert Repo.get!(Flow, flow.id).channel == :whatsapp
+    end
+
+    test "channel_warnings/2 is empty for a flow the channel can run" do
+      flow = flow_fixture()
+      assert Flows.channel_warnings(flow, :web) == []
     end
 
     test "copy_flow/2 with valid data makes a copy of flow" do
