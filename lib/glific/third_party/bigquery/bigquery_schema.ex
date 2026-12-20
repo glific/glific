@@ -490,6 +490,12 @@ defmodule Glific.BigQuery.Schema do
         name: "group_name",
         type: "STRING",
         mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the message went through, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
+        mode: "NULLABLE"
       }
     ]
   end
@@ -2090,6 +2096,12 @@ defmodule Glific.BigQuery.Schema do
         description: "ID of the profile table reference to the profile table",
         name: "profile_id",
         type: "INTEGER",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the event went through, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
         mode: "NULLABLE"
       }
     ]

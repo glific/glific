@@ -1110,7 +1110,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             updated_at: BigQuery.format_date(row.updated_at, organization_id),
             event_datetime: BigQuery.format_date(row.event_datetime, organization_id),
             phone: row.contact.phone,
-            profile_id: row.profile_id
+            profile_id: row.profile_id,
+            channel: row.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1622,7 +1623,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
         message_broadcast_id: row.message_broadcast_id,
         bsp_status: row.bsp_status,
         group_id: row.group_id,
-        group_name: if(!is_nil(row.group), do: row.group.label)
+        group_name: if(!is_nil(row.group), do: row.group.label),
+        channel: row.channel
       }
       |> Map.merge(message_media_info(row.media))
       |> Map.merge(message_template_info(row))
