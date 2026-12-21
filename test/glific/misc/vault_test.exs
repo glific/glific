@@ -1,0 +1,87 @@
+defmodule Glific.VaultTest do
+  use ExUnit.Case, async: true
+
+  alias Cloak.Ciphers.AES.GCM
+  alias Glific.Vault
+
+  @key :crypto.strong_rand_bytes(32)
+  @other_key :crypto.strong_rand_bytes(32)
+
+  defp cipher(tag, key), do: {GCM, tag: tag, key: key}
+
+  describe "validate_ciphers/1" do
+    test "accepts distinct tags" do
+      assert :ok ==
+               Vault.validate_ciphers(
+                 default: cipher("AES.GCM.V4", @key),
+                 old_key: cipher("AES.GCM.V3", @other_key)
+               )
+    end
+
+    test "accepts one key configured under two tags" do
+      assert :ok ==
+               Vault.validate_ciphers(
+                 default: cipher("AES.GCM.V4", @key),
+                 old_key: cipher("AES.GCM.V3", @key)
+               )
+    end
+
+    test "rejects different keys sharing a tag" do
+      assert {:error, message} =
+               Vault.validate_ciphers(
+                 default: cipher("AES.GCM.V4", @key),
+                 old_key: cipher("AES.GCM.V4", @other_key)
+               )
+
+      assert message =~ "share the tag AES.GCM.V4"
+    end
+
+    test "rejects a key that is not 32 bytes" do
+      assert {:error, message} =
+               Vault.validate_ciphers(
+                 default: cipher("AES.GCM.V4", :crypto.strong_rand_bytes(16))
+               )
+
+      assert message =~ "default key must be 32 bytes"
+    end
+  end
+
+  describe "init/1" do
+    test "stops the vault on an invalid cipher configuration" do
+      config = [
+        ciphers: [
+          default: cipher("AES.GCM.V4", @key),
+          old_key: cipher("AES.GCM.V4", @other_key)
+        ]
+      ]
+
+      assert {:stop, "Vault ciphers with different keys share the tag AES.GCM.V4"} ==
+               Vault.init(config)
+    end
+
+    test "keeps a valid configuration unchanged" do
+      config = [ciphers: [default: cipher("AES.GCM.V4", @key)]]
+
+      assert {:ok, config} == Vault.init(config)
+    end
+  end
+
+  describe "encrypted_with_default?/1" do
+    test "is true for ciphertext from the vault" do
+      {:ok, ciphertext} = Vault.encrypt("secret")
+
+      assert Vault.encrypted_with_default?(ciphertext)
+    end
+
+    test "is false for ciphertext under another cipher" do
+      {_module, old_key_options} = Application.fetch_env!(:glific, Vault)[:ciphers][:old_key]
+      {:ok, ciphertext} = GCM.encrypt("secret", old_key_options)
+
+      refute Vault.encrypted_with_default?(ciphertext)
+    end
+
+    test "is false for bytes that are not ciphertext" do
+      refute Vault.encrypted_with_default?("not ciphertext")
+    end
+  end
+end

@@ -1,0 +1,115 @@
+defmodule Glific.Scripts.ReencryptSecretsTest do
+  use Glific.DataCase
+
+  alias Cloak.Ciphers.AES.GCM
+  alias Glific.Fixtures
+  alias Glific.Partners.Credential
+  alias Glific.Partners.Saas
+  alias Glific.Repo
+  alias Glific.Scripts.ReencryptSecrets
+  alias Glific.Vault
+
+  test "run/0 moves credential secrets to the default cipher and keeps their value",
+       %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, credential.id)
+
+    assert credential.id in ReencryptSecrets.verify().credentials
+
+    assert %{credentials: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
+
+    assert "credentials"
+           |> stored_value(:secrets, credential.id)
+           |> Vault.encrypted_with_default?()
+
+    assert Repo.get!(Credential, credential.id).secrets == credential.secrets
+    assert ReencryptSecrets.verify().credentials == []
+
+    assert %{credentials: %{reencrypted: 0, failed: []}} = ReencryptSecrets.run()
+  end
+
+  test "run/0 re-encrypts the signature phrase of a soft-deleted organization" do
+    organization = Fixtures.organization_fixture()
+
+    "organizations"
+    |> where([organization_row], organization_row.id == ^organization.id)
+    |> Repo.update_all(
+      [
+        set: [
+          signature_phrase: encrypt_with_old_key("signature phrase"),
+          deleted_at: DateTime.utc_now()
+        ]
+      ],
+      skip_organization_id: true
+    )
+
+    assert %{organizations: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
+
+    ciphertext = stored_value("organizations", :signature_phrase, organization.id)
+    assert Vault.encrypted_with_default?(ciphertext)
+    assert {:ok, "signature phrase"} == Vault.decrypt(ciphertext)
+  end
+
+  test "run/0 re-encrypts the Gupshup universal token and keeps the other ISV credentials" do
+    old_token = "universal-token" |> encrypt_with_old_key() |> Base.encode64()
+
+    {:ok, _saas} =
+      Saas.update_isv_credentials(%{
+        "universal_token" => old_token,
+        "universal_token_expires_at" => 1_900_000_000_000
+      })
+
+    assert %{saas: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
+
+    isv_credentials = Saas.isv_credentials()
+    ciphertext = Base.decode64!(isv_credentials["universal_token"])
+    assert Vault.encrypted_with_default?(ciphertext)
+    assert {:ok, "universal-token"} == Vault.decrypt(ciphertext)
+    assert isv_credentials["universal_token_expires_at"] == 1_900_000_000_000
+    assert ReencryptSecrets.verify().saas == []
+  end
+
+  test "run/0 leaves a value it cannot decrypt untouched and reports it",
+       %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    set_stored_value("credentials", :secrets, credential.id, "not ciphertext")
+
+    assert %{credentials: %{failed: [failed_id]}} = ReencryptSecrets.run()
+    assert failed_id == credential.id
+    assert stored_value("credentials", :secrets, credential.id) == "not ciphertext"
+    assert credential.id in ReencryptSecrets.verify().credentials
+  end
+
+  defp credential_with_secrets(organization_id) do
+    Credential
+    |> where([credential], credential.organization_id == ^organization_id)
+    |> where([credential], not is_nil(credential.secrets))
+    |> first(:id)
+    |> Repo.one!()
+  end
+
+  defp move_to_old_key(table, column, id) do
+    {:ok, plaintext} = table |> stored_value(column, id) |> Vault.decrypt()
+    old_ciphertext = encrypt_with_old_key(plaintext)
+    set_stored_value(table, column, id, old_ciphertext)
+  end
+
+  defp encrypt_with_old_key(plaintext) do
+    {_module, old_key_options} = Application.fetch_env!(:glific, Vault)[:ciphers][:old_key]
+    {:ok, ciphertext} = GCM.encrypt(plaintext, old_key_options)
+    ciphertext
+  end
+
+  defp stored_value(table, column, id) do
+    table
+    |> where([row], row.id == ^id)
+    |> select([row], field(row, ^column))
+    |> Repo.one!(skip_organization_id: true)
+  end
+
+  defp set_stored_value(table, column, id, value) do
+    table
+    |> where([row], row.id == ^id)
+    |> Repo.update_all([set: [{column, value}]], skip_organization_id: true)
+  end
+end

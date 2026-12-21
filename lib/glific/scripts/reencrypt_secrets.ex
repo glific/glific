@@ -1,0 +1,205 @@
+defmodule Glific.Scripts.ReencryptSecrets do
+  @moduledoc """
+  Re-encrypts every stored value the vault protects with its default cipher, so an old cipher
+  key can be retired.
+
+  Covers `credentials.secrets`, `organizations.signature_phrase` (soft-deleted organizations
+  included) and the Gupshup universal token in `saas.isv_credentials`. WhatsApp form flow
+  tokens are already with Meta and cannot be re-encrypted: they decrypt only while the key
+  that encrypted them is still configured.
+
+  ## Rotating the cipher key
+
+  1. Generate a key: `32 |> :crypto.strong_rand_bytes() |> Base.encode64()`.
+  2. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
+     `CIPHER_KEY_TAG`, then `CIPHER_KEY` to the new key and `CIPHER_KEY_TAG` to a tag not
+     used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Deploy.
+  3. Re-encrypt and check from IEx (`gigalixir remote_console`):
+
+         iex> Glific.Scripts.ReencryptSecrets.run()
+         %{
+           credentials: %{reencrypted: 812, current: 0, failed: []},
+           organizations: %{reencrypted: 95, current: 0, failed: []},
+           saas: %{reencrypted: 1, current: 0, failed: []}
+         }
+
+         # ids whose value the new key cannot decrypt: all lists must be empty
+         iex> Glific.Scripts.ReencryptSecrets.verify()
+         %{credentials: [], organizations: [], saas: []}
+
+  4. Once `verify/0` is empty and forms sent before the deploy no longer need answering, set
+     `OLD_CIPHER_KEY` to the new key too, keeping `OLD_CIPHER_KEY_TAG`.
+
+  Idempotent: values already under the default cipher are skipped. Each value is written only
+  if it is still the ciphertext that was read, so a concurrent edit is never overwritten; its
+  id lands in `failed` and a rerun picks it up. Writes go straight to the column, bypassing
+  changesets, the audit log and `updated_at`, since the plaintext does not change.
+  """
+
+  import Ecto.Query
+  require Logger
+
+  alias Glific.Repo
+  alias Glific.Vault
+
+  @type table_result :: %{
+          reencrypted: non_neg_integer(),
+          current: non_neg_integer(),
+          failed: [non_neg_integer()]
+        }
+
+  @type outcome :: :reencrypted | :current | :failed
+
+  @doc "Re-encrypts every stored value not yet under the default cipher."
+  @spec run() :: %{
+          credentials: table_result(),
+          organizations: table_result(),
+          saas: table_result()
+        }
+  def run do
+    %{
+      credentials: reencrypt_column("credentials", :secrets),
+      organizations: reencrypt_column("organizations", :signature_phrase),
+      saas: reencrypt_universal_tokens()
+    }
+  end
+
+  @doc "Lists, per table, the ids whose stored value the default cipher cannot decrypt."
+  @spec verify() :: %{
+          credentials: [non_neg_integer()],
+          organizations: [non_neg_integer()],
+          saas: [non_neg_integer()]
+        }
+  def verify do
+    %{
+      credentials: "credentials" |> column_values(:secrets) |> stale_ids(),
+      organizations: "organizations" |> column_values(:signature_phrase) |> stale_ids(),
+      saas: universal_tokens() |> decode_tokens() |> stale_ids()
+    }
+  end
+
+  @spec reencrypt_column(String.t(), atom()) :: table_result()
+  defp reencrypt_column(table, column) do
+    table
+    |> column_values(column)
+    |> Enum.map(fn {id, ciphertext} ->
+      outcome =
+        with {:ok, new_ciphertext} <- reencrypt(ciphertext) do
+          table
+          |> where([row], row.id == ^id and field(row, ^column) == type(^ciphertext, :binary))
+          |> Repo.update_all([set: [{column, new_ciphertext}]], skip_organization_id: true)
+          |> written()
+        end
+
+      log_failure(table, id, outcome)
+    end)
+    |> tally()
+  end
+
+  @spec reencrypt_universal_tokens() :: table_result()
+  defp reencrypt_universal_tokens do
+    universal_tokens()
+    |> Enum.map(fn {id, encoded_token} ->
+      outcome =
+        with {:ok, ciphertext} <- Base.decode64(encoded_token),
+             {:ok, new_ciphertext} <- reencrypt(ciphertext) do
+          new_encoded_token = Base.encode64(new_ciphertext)
+
+          "saas"
+          |> where(
+            [saas],
+            saas.id == ^id and
+              fragment("?->>'universal_token' = ?", saas.isv_credentials, ^encoded_token)
+          )
+          |> update([saas],
+            set: [
+              isv_credentials:
+                fragment(
+                  "jsonb_set(?, '{universal_token}', to_jsonb(?::text))",
+                  saas.isv_credentials,
+                  ^new_encoded_token
+                )
+            ]
+          )
+          |> Repo.update_all([], skip_organization_id: true)
+          |> written()
+        else
+          :current -> :current
+          _error -> :failed
+        end
+
+      log_failure("saas", id, outcome)
+    end)
+    |> tally()
+  end
+
+  @spec reencrypt(binary()) :: {:ok, binary()} | :current | :failed
+  defp reencrypt(ciphertext) do
+    if Vault.encrypted_with_default?(ciphertext) do
+      :current
+    else
+      with {:ok, plaintext} <- Vault.decrypt(ciphertext),
+           {:ok, new_ciphertext} <- Vault.encrypt(plaintext) do
+        {:ok, new_ciphertext}
+      else
+        _error -> :failed
+      end
+    end
+  rescue
+    # Cloak raises instead of returning an error on ciphertext too short to carry its tag.
+    _error -> :failed
+  end
+
+  @spec column_values(String.t(), atom()) :: [{non_neg_integer(), binary()}]
+  defp column_values(table, column) do
+    table
+    |> where([row], not is_nil(field(row, ^column)))
+    |> order_by([row], row.id)
+    |> select([row], {row.id, field(row, ^column)})
+    |> Repo.all(skip_organization_id: true)
+  end
+
+  @spec universal_tokens() :: [{non_neg_integer(), String.t()}]
+  defp universal_tokens do
+    "saas"
+    |> where([saas], not is_nil(fragment("?->>'universal_token'", saas.isv_credentials)))
+    |> order_by([saas], saas.id)
+    |> select([saas], {saas.id, fragment("?->>'universal_token'", saas.isv_credentials)})
+    |> Repo.all(skip_organization_id: true)
+  end
+
+  @spec decode_tokens([{non_neg_integer(), String.t()}]) :: [{non_neg_integer(), binary()}]
+  defp decode_tokens(tokens) do
+    Enum.map(tokens, fn {id, encoded_token} ->
+      case Base.decode64(encoded_token) do
+        {:ok, ciphertext} -> {id, ciphertext}
+        :error -> {id, ""}
+      end
+    end)
+  end
+
+  @spec stale_ids([{non_neg_integer(), binary()}]) :: [non_neg_integer()]
+  defp stale_ids(values) do
+    for {id, ciphertext} <- values, not Vault.encrypted_with_default?(ciphertext), do: id
+  end
+
+  @spec written({non_neg_integer(), any()}) :: :reencrypted | :failed
+  defp written({1, _rows}), do: :reencrypted
+  defp written({0, _rows}), do: :failed
+
+  @spec log_failure(String.t(), non_neg_integer(), outcome()) :: {non_neg_integer(), outcome()}
+  defp log_failure(table, id, :failed) do
+    Logger.warning("ReencryptSecrets: could not re-encrypt #{table} id=#{id}")
+    {id, :failed}
+  end
+
+  defp log_failure(_table, id, outcome), do: {id, outcome}
+
+  @spec tally([{non_neg_integer(), outcome()}]) :: table_result()
+  defp tally(outcomes) do
+    Enum.reduce(outcomes, %{reencrypted: 0, current: 0, failed: []}, fn
+      {id, :failed}, acc -> Map.update!(acc, :failed, &(&1 ++ [id]))
+      {_id, outcome}, acc -> Map.update!(acc, outcome, &(&1 + 1))
+    end)
+  end
+end
