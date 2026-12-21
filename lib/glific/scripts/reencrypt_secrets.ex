@@ -17,8 +17,12 @@ defmodule Glific.Scripts.ReencryptSecrets do
   3. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
      `CIPHER_KEY_TAG`, then `CIPHER_KEY` to the new key and `CIPHER_KEY_TAG` to a tag not
      used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Only do this once forms sent under
-     today's `OLD_CIPHER_KEY` no longer need answering. Deploy.
-  4. Re-encrypt and check from IEx (`gigalixir remote_console`):
+     today's `OLD_CIPHER_KEY` no longer need answering. Deploy, restarting every node at once
+     rather than one at a time: until the last old-config node stops, it cannot read values
+     that new nodes have written under the new tag.
+  4. Once no node or job still runs the old config, re-encrypt and check from IEx
+     (`gigalixir remote_console`). Run it any earlier and an old-config node can still write
+     under the retiring key after `verify/0` came back empty:
 
          iex> Glific.Scripts.ReencryptSecrets.run()
          %{
@@ -31,8 +35,14 @@ defmodule Glific.Scripts.ReencryptSecrets do
          iex> Glific.Scripts.ReencryptSecrets.verify()
          %{credentials: [], organizations: [], saas: []}
 
-  5. Once `verify/0` is empty and forms sent before the deploy no longer need answering, set
-     `OLD_CIPHER_KEY` to the new key too, keeping `OLD_CIPHER_KEY_TAG`.
+  5. Once `verify/0` is empty and forms sent up to the last old-config node's shutdown no
+     longer need answering, set `OLD_CIPHER_KEY` to the new key too, keeping
+     `OLD_CIPHER_KEY_TAG`.
+
+  If the nodes are replaced one at a time instead, expect a few minutes in which old nodes
+  cannot read values written under the new tag: credentials edited during the deploy, form
+  replies that reach an old node, and the Gupshup universal token, which is minted again
+  when it cannot be decrypted.
 
   After step 3, values written under the new tag are unreadable to any release or config that
   does not know that tag and key. Roll back only to a release that still has both, never by
