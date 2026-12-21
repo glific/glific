@@ -242,6 +242,54 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayloadTest do
              }
     end
 
+    test "keeps a quick reply document's caption as the footer when its filename is the body" do
+      body =
+        build!(%{
+          "type" => "quick_reply",
+          "content" => %{
+            "type" => "file",
+            "url" => "https://example.com/d.pdf",
+            "filename" => "Report",
+            "caption" => "Read before replying"
+          },
+          "options" => [%{"type" => "text", "title" => "First"}]
+        })
+
+      assert %{
+               "body" => %{"text" => "Report"},
+               "footer" => %{"text" => "Read before replying"}
+             } = body["interactive"]
+    end
+
+    test "returns an error for quick reply options that are not a list of maps" do
+      assert {:error, "Quick reply options are malformed"} =
+               %{
+                 "type" => "quick_reply",
+                 "content" => %{"type" => "text", "text" => "Pick one"},
+                 "options" => "First"
+               }
+               |> request()
+               |> SessionPayload.build()
+    end
+
+    test "returns an error for list items, rows or buttons that are not lists of maps" do
+      list = %{
+        "type" => "list",
+        "body" => "Pick a course",
+        "globalButtons" => [%{"type" => "text", "title" => "Courses"}],
+        "items" => [%{"title" => "Section", "options" => [%{"title" => "First"}]}]
+      }
+
+      for malformed <- [
+            Map.put(list, "items", "Section"),
+            Map.put(list, "items", [%{"title" => "Section", "options" => ["First"]}]),
+            Map.put(list, "globalButtons", "Courses")
+          ] do
+        assert {:error, "List items are malformed"} =
+                 malformed |> request() |> SessionPayload.build()
+      end
+    end
+
     test "returns an error for a quick reply without content" do
       assert {:error, "Quick reply has no content"} =
                %{"type" => "quick_reply", "options" => [%{"title" => "First"}]}

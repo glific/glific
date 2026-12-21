@@ -74,12 +74,20 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayload do
 
   defp message_body("sticker", content), do: {:ok, "sticker", media(content["url"])}
 
-  defp message_body("quick_reply", %{"content" => %{}} = interactive),
-    do: interactive_body(quick_reply(interactive))
+  defp message_body("quick_reply", %{"content" => %{}} = interactive) do
+    if maps?(interactive["options"]),
+      do: interactive_body(quick_reply(interactive)),
+      else: {:error, "Quick reply options are malformed"}
+  end
 
   defp message_body("quick_reply", _interactive), do: {:error, "Quick reply has no content"}
 
-  defp message_body("list", interactive), do: interactive_body(list(interactive))
+  defp message_body("list", interactive) do
+    if maps?(interactive["globalButtons"]) and maps?(interactive["items"]) and
+         Enum.all?(interactive["items"] || [], &maps?(&1["options"])),
+       do: interactive_body(list(interactive)),
+       else: {:error, "List items are malformed"}
+  end
 
   defp message_body("location_request_message", content) do
     {:ok, "interactive",
@@ -138,8 +146,12 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayload do
     |> Map.put("action", %{"buttons" => buttons})
   end
 
-  # Without text the caption is already the body, so it only becomes the footer next to text.
+  # An image or video without text already uses its caption as the body, so the caption only
+  # becomes the footer next to text; a document never uses its caption as the body.
   @spec quick_reply_footer(map()) :: map() | nil
+  defp quick_reply_footer(%{"type" => "file", "caption" => caption}),
+    do: if(present?(caption), do: %{"text" => caption})
+
   defp quick_reply_footer(%{"text" => text, "caption" => caption}) do
     if present?(text) and present?(caption), do: %{"text" => caption}, else: nil
   end
@@ -194,6 +206,12 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayload do
     )
     |> Map.put("action", %{"button" => button, "sections" => sections})
   end
+
+  # Interactive content can be saved as raw JSON, so its collections are checked before use.
+  @spec maps?(any()) :: boolean()
+  defp maps?(nil), do: true
+  defp maps?(values) when is_list(values), do: Enum.all?(values, &is_map/1)
+  defp maps?(_values), do: false
 
   @spec maybe_put(map(), String.t(), any()) :: map()
   defp maybe_put(map, key, value) do
