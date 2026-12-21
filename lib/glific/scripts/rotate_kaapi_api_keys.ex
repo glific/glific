@@ -30,11 +30,11 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
           failed: [%{organization_id: non_neg_integer(), reason: String.t()}]
         }
   def run_all(opts \\ []) do
-    except = Keyword.get(opts, :except, [])
-    sleep_ms = Keyword.get(opts, :sleep_ms, 300)
+    opts = Keyword.validate!(opts, except: [], sleep_ms: 300)
+    sleep_ms = opts[:sleep_ms]
 
     organization_ids()
-    |> Enum.reject(&(&1 in except))
+    |> Enum.reject(&(&1 in opts[:except]))
     |> Enum.reduce(%{rotated: 0, failed: []}, fn organization_id, acc ->
       result = run_safely(organization_id)
       Process.sleep(sleep_ms)
