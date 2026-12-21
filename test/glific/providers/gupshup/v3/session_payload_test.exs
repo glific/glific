@@ -91,7 +91,10 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayloadTest do
                "body" => %{"text" => "How was it?"},
                "action" => %{
                  "buttons" => [
-                   %{"type" => "reply", "reply" => %{"id" => "#{@msgid}_0", "title" => "Good"}},
+                   %{
+                     "type" => "reply",
+                     "reply" => %{"id" => "#{@msgid}:option:0", "title" => "Good"}
+                   },
                    %{"type" => "reply", "reply" => %{"id" => "bad", "title" => "Bad"}}
                  ]
                }
@@ -117,6 +120,41 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayloadTest do
                },
                "body" => %{"text" => "Pick one"}
              } = body["interactive"]
+    end
+
+    test "sends a quick reply's caption as the footer when it has text for the body" do
+      body =
+        build!(%{
+          "type" => "quick_reply",
+          "content" => %{
+            "type" => "image",
+            "url" => "https://example.com/q.png",
+            "text" => "Pick one",
+            "caption" => "Reply within a day"
+          },
+          "options" => [%{"type" => "text", "title" => "First"}]
+        })
+
+      assert %{
+               "body" => %{"text" => "Pick one"},
+               "footer" => %{"text" => "Reply within a day"}
+             } = body["interactive"]
+    end
+
+    test "uses a quick reply's caption as the body, not the footer, when it has no text" do
+      body =
+        build!(%{
+          "type" => "quick_reply",
+          "content" => %{
+            "type" => "image",
+            "url" => "https://example.com/q.png",
+            "caption" => "Pick one"
+          },
+          "options" => [%{"type" => "text", "title" => "First"}]
+        })
+
+      assert body["interactive"]["body"] == %{"text" => "Pick one"}
+      refute Map.has_key?(body["interactive"], "footer")
     end
 
     test "uses a quick reply document's filename as the body when it has no text" do
@@ -172,13 +210,17 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayloadTest do
                    %{
                      "title" => "Learn",
                      "rows" => [
-                       %{"id" => "#{@msgid}_0", "title" => "Maths", "description" => "Numbers"},
-                       %{"id" => "#{@msgid}_1", "title" => "Science"}
+                       %{
+                         "id" => "#{@msgid}:option:0",
+                         "title" => "Maths",
+                         "description" => "Numbers"
+                       },
+                       %{"id" => "#{@msgid}:option:1", "title" => "Science"}
                      ]
                    },
                    %{
                      "title" => "Help",
-                     "rows" => [%{"id" => "#{@msgid}_2", "title" => "Support"}]
+                     "rows" => [%{"id" => "#{@msgid}:option:2", "title" => "Support"}]
                    }
                  ]
                }
@@ -200,6 +242,52 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayloadTest do
              }
     end
 
+    test "returns an error for a quick reply without content" do
+      assert {:error, "Quick reply has no content"} =
+               %{"type" => "quick_reply", "options" => [%{"title" => "First"}]}
+               |> request()
+               |> SessionPayload.build()
+    end
+
+    test "returns an error for quick reply buttons with the same postback text" do
+      assert {:error, "Interactive message has duplicate reply ids"} =
+               %{
+                 "type" => "quick_reply",
+                 "content" => %{"type" => "text", "text" => "Pick one"},
+                 "options" => [
+                   %{"type" => "text", "title" => "First", "postbackText" => "choice"},
+                   %{"type" => "text", "title" => "Second", "postbackText" => "choice"}
+                 ]
+               }
+               |> request()
+               |> SessionPayload.build()
+    end
+
+    test "returns an error for list rows whose postback text matches a generated id" do
+      assert {:error, "Interactive message has duplicate reply ids"} =
+               %{
+                 "type" => "list",
+                 "title" => "Courses",
+                 "body" => "Pick a course",
+                 "globalButtons" => [%{"type" => "text", "title" => "Courses"}],
+                 "items" => [
+                   %{
+                     "title" => "Section",
+                     "options" => [
+                       %{"type" => "text", "title" => "First"},
+                       %{
+                         "type" => "text",
+                         "title" => "Second",
+                         "postbackText" => "#{@msgid}:option:0"
+                       }
+                     ]
+                   }
+                 ]
+               }
+               |> request()
+               |> SessionPayload.build()
+    end
+
     test "returns an error for a message type it can't convert" do
       assert {:error, "Unsupported message type contact"} =
                %{"type" => "contact"} |> request() |> SessionPayload.build()
@@ -210,6 +298,25 @@ defmodule Glific.Providers.Gupshup.V3.SessionPayloadTest do
                SessionPayload.build(%{"destination" => @destination, "message" => "{"})
 
       assert {:error, _reason} = SessionPayload.build(%{"destination" => @destination})
+    end
+  end
+
+  describe "msgid_from_reply_id/1" do
+    test "maps a generated reply id back to its msgid" do
+      reply_id = SessionPayload.option_reply_id(%{"title" => "Good"}, @msgid, 3)
+
+      assert SessionPayload.msgid_from_reply_id(reply_id) == @msgid
+    end
+
+    test "keeps postback texts, including ones shaped like a uuid with a suffix" do
+      postback_text = "12345678-1234-1234-1234-123456789abc_1"
+      option = %{"title" => "Good", "postbackText" => postback_text}
+
+      assert SessionPayload.option_reply_id(option, @msgid, 0) == postback_text
+      assert SessionPayload.msgid_from_reply_id(postback_text) == postback_text
+      assert SessionPayload.msgid_from_reply_id("option_1") == "option_1"
+      assert SessionPayload.msgid_from_reply_id(@msgid) == @msgid
+      assert SessionPayload.msgid_from_reply_id(nil) == nil
     end
   end
 end
