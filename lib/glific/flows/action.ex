@@ -28,7 +28,6 @@ defmodule Glific.Flows.Action do
   }
 
   alias Glific.Flows.{
-    Channels,
     ContactAction,
     ContactField,
     ContactSetting,
@@ -549,11 +548,11 @@ defmodule Glific.Flows.Action do
     )
   end
 
-  def validate(%{type: "enter_flow"} = action, errors, flow) do
+  def validate(%{type: "enter_flow"} = action, errors, _flow) do
     # ensure that the flow exists
     case Repo.fetch_by(Flow, %{uuid: action.enter_flow_uuid}) do
-      {:ok, sub_flow} ->
-        Channels.validate_sub_flow(flow.channel, sub_flow, errors, action.node_uuid)
+      {:ok, _sub_flow} ->
+        errors
 
       _ ->
         [{Flow, "Could not find Sub Flow: #{action.enter_flow_name}", "Critical"} | errors]

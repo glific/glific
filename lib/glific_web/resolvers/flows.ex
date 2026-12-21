@@ -334,27 +334,38 @@ defmodule GlificWeb.Resolvers.Flows do
   """
   @spec copy_flow(Absinthe.Resolution.t(), %{id: integer, input: map()}, %{context: map()}) ::
           {:ok, any} | {:error, any}
-  def copy_flow(_, %{id: id, input: params}, _) do
-    org_id = Map.get(params, :organization_id)
-    {:ok, template} = Repo.fetch_by(Flow, %{id: id})
+  def copy_flow(_, %{id: id, input: params}, %{context: %{current_user: user}}) do
+    with {:ok, flow} <- Repo.fetch_by(Flow, %{id: id, organization_id: user.organization_id}),
+         {:ok, flow_copy} <- Flows.copy_flow(flow, params) do
+      if flow.is_template,
+        do: Glific.Metrics.increment("Template flows on UI", user.organization_id)
 
-    if template.is_template do
-      Glific.Metrics.increment("Template flows on UI", org_id)
+      {:ok, %{flow: flow_copy, warnings: copy_warnings(flow, flow_copy)}}
     end
-
-    do_copy_flow(id, params, &Flows.copy_flow/2)
   end
 
-  @spec do_copy_flow(
-          non_neg_integer,
-          map(),
-          (Flow.t(), map() -> {:ok, Flow.t()} | {:error, String.t()})
-        ) ::
-          {:ok, any} | {:error, any}
-  defp do_copy_flow(id, params, fun) do
-    with {:ok, flow} <- Flows.fetch_flow(id),
-         {:ok, flow} <- fun.(flow, params) do
-      {:ok, %{flow: flow}}
+  @spec copy_warnings(Flow.t(), Flow.t()) :: [map()] | nil
+  defp copy_warnings(%{channel: channel}, %{channel: channel}), do: nil
+
+  defp copy_warnings(_flow, flow_copy) do
+    case Flows.channel_warnings(flow_copy, flow_copy.channel) do
+      {:ok, warnings} -> warnings
+      {:error, _} -> nil
+    end
+  end
+
+  @doc """
+  The nodes of a flow that the given channel cannot run, checked without copying the flow
+  """
+  @spec flow_channel_warnings(
+          Absinthe.Resolution.t(),
+          %{id: String.t(), channel: atom()},
+          %{context: %{current_user: Glific.Users.User.t()}}
+        ) :: {:ok, %{warnings: [map()]}} | {:error, any}
+  def flow_channel_warnings(_, %{id: id, channel: channel}, %{context: %{current_user: user}}) do
+    with {:ok, flow} <- Repo.fetch_by(Flow, %{id: id, organization_id: user.organization_id}),
+         {:ok, warnings} <- Flows.channel_warnings(flow, channel) do
+      {:ok, %{warnings: warnings}}
     end
   end
 

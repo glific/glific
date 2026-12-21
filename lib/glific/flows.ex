@@ -27,7 +27,7 @@ defmodule Glific.Flows do
     Users.User
   }
 
-  alias Glific.Flows.{Broadcast, Flow, FlowContext, FlowRevision}
+  alias Glific.Flows.{Broadcast, Channels, Flow, FlowContext, FlowRevision}
 
   @doc """
   Returns the list of flows.
@@ -631,6 +631,40 @@ defmodule Glific.Flows do
       else: do_publish_validated_flow(flow, user_id, errors)
   end
 
+  @channel_check_failed ["Flow", "Could not check this flow's nodes"]
+
+  @doc """
+  The nodes in a flow's draft that the given channel cannot run, as warnings for the user to check.
+  """
+  @spec channel_warnings(Flow.t(), atom()) :: {:ok, [map()]} | {:error, [String.t()]}
+  def channel_warnings(%Flow{} = flow, channel) do
+    case Repo.fetch_by(FlowRevision, %{
+           flow_id: flow.id,
+           revision_number: 0,
+           organization_id: flow.organization_id
+         }) do
+      {:ok, revision} ->
+        warnings =
+          channel
+          |> Channels.validate_definition(revision.definition)
+          |> Enum.map(&channel_warning/1)
+
+        {:ok, warnings}
+
+      _ ->
+        {:error, @channel_check_failed}
+    end
+  rescue
+    # An advisory check on a malformed draft must not crash the caller.
+    error ->
+      Glific.log_exception(error)
+      {:error, @channel_check_failed}
+  end
+
+  @spec channel_warning(tuple()) :: map()
+  defp channel_warning({:channel, key, message, node_uuid}),
+    do: %{key: key, message: message, category: "Warning", node_uuid: node_uuid, blocking: false}
+
   @spec blocking_errors?(list()) :: boolean()
   defp blocking_errors?(errors), do: Enum.any?(errors, &blocking_error?/1)
 
@@ -852,7 +886,7 @@ defmodule Glific.Flows do
   end
 
   @doc """
-  Make a copy of a flow
+  Make a copy of a flow, on the channel given in `attrs` or else the original's.
   """
   @spec copy_flow(Flow.t(), map()) :: {:ok, Flow.t()} | {:error, String.t()}
   def copy_flow(flow, attrs) do
@@ -861,7 +895,9 @@ defmodule Glific.Flows do
       |> Map.merge(%{
         version_number: flow.version_number,
         flow_type: flow.flow_type,
-        channel: flow.channel,
+        # A copy onto another channel keeps every node; publishing it names what that channel
+        # cannot run, rather than the copy silently cutting the paths through those nodes.
+        channel: attrs[:channel] || flow.channel,
         organization_id: flow.organization_id,
         uuid: Ecto.UUID.generate()
       })

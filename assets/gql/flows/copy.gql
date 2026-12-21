@@ -5,5 +5,13 @@ mutation copyFlow($id: ID!, $input: FlowInput!) {
     ...FlowFields
 
     ...ErrorFields
+
+    warnings {
+      key
+      message
+      category
+      blocking
+      nodeUuid
+    }
   }
 }

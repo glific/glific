@@ -6,6 +6,7 @@ defmodule Glific.FLowsTest do
     Fixtures,
     Flows,
     Flows.Broadcast,
+    Flows.Channels,
     Flows.Flow,
     Flows.FlowContext,
     Flows.FlowRevision,
@@ -14,6 +15,7 @@ defmodule Glific.FLowsTest do
     Groups,
     Messages,
     Messages.Message,
+    Notifications.Notification,
     Processor.ConsumerFlow,
     Processor.MessageWorker,
     Repo,
@@ -520,7 +522,7 @@ defmodule Glific.FLowsTest do
       end
     end
 
-    test "publish_flow/2 refuses a web flow that enters a whatsapp sub-flow",
+    test "publish_flow/2 publishes a web flow that enters a whatsapp sub-flow",
          %{organization_id: organization_id} = _attrs do
       user = Repo.get_current_user()
 
@@ -554,16 +556,6 @@ defmodule Glific.FLowsTest do
 
       {:ok, _revision} =
         revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
-
-      assert {:errors, errors} = Flows.publish_flow(parent, user.id)
-
-      assert Enum.any?(errors, fn error ->
-               error.blocking and
-                 String.contains?(error.message, "Entering the sub-flow")
-             end)
-
-      set_channel(sub_flow, :web)
-      Glific.Caches.remove(organization_id, [parent.uuid, sub_flow.uuid])
 
       assert {:ok, %Flow{}} = Flows.publish_flow(parent, user.id)
     end
@@ -881,6 +873,222 @@ defmodule Glific.FLowsTest do
                Flows.copy_flow(web_flow, %{name: "copied web flow", keywords: []})
 
       assert copied_flow.channel == :web
+    end
+
+    test "copy_flow/2 copies a whatsapp flow onto the web channel, leaving the original as it was" do
+      flow = flow_fixture()
+
+      assert {:ok, %Flow{} = copied_flow} =
+               Flows.copy_flow(flow, %{name: "web copy", keywords: [], channel: :web})
+
+      assert copied_flow.channel == :web
+      assert Repo.get!(Flow, flow.id).channel == :whatsapp
+    end
+
+    test "copy_flow/2 to the web channel keeps whatsapp-only nodes, which publishing then names",
+         %{organization_id: organization_id} = _attrs do
+      user = Repo.get_current_user()
+      SeedsDev.seed_test_flows()
+
+      {:ok, flow} =
+        Repo.fetch_by(Flow, %{name: "Language Workflow", organization_id: organization_id})
+
+      {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+      [first_node | rest] = revision.definition["nodes"]
+
+      template_send = %{
+        "uuid" => Ecto.UUID.generate(),
+        "type" => "send_msg",
+        "text" => "your appointment is confirmed",
+        "templating" => %{"uuid" => Ecto.UUID.generate(), "expression" => "@results.template"}
+      }
+
+      poll_send = %{
+        "uuid" => Ecto.UUID.generate(),
+        "type" => "call_webhook",
+        "url" => "send_wa_group_poll",
+        "method" => "FUNCTION",
+        "headers" => %{},
+        "result_name" => "poll_result"
+      }
+
+      definition =
+        Map.put(revision.definition, "nodes", [
+          Map.put(first_node, "actions", first_node["actions"] ++ [template_send, poll_send])
+          | rest
+        ])
+
+      {:ok, _revision} =
+        revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+      {:ok, web_copy} =
+        Flows.copy_flow(flow, %{name: "Language Workflow (web)", keywords: [], channel: :web})
+
+      on_exit(fn -> clear_flow_cache(web_copy) end)
+
+      {:ok, copied_revision} =
+        Repo.fetch_by(FlowRevision, %{flow_id: web_copy.id, revision_number: 0})
+
+      assert length(copied_revision.definition["nodes"]) == length(definition["nodes"])
+
+      assert {:errors, errors} = Flows.publish_flow(web_copy, user.id)
+
+      assert Enum.any?(errors, fn error ->
+               error.blocking and
+                 String.starts_with?(error.message, "Sending a WhatsApp template")
+             end)
+
+      {:ok, warnings} = Flows.channel_warnings(web_copy, :web)
+
+      assert Enum.all?(warnings, fn warning ->
+               warning.node_uuid == first_node["uuid"] and not warning.blocking
+             end)
+
+      assert warnings |> Enum.map(& &1.message) |> Enum.sort() == [
+               "Sending a WhatsApp group poll",
+               "Sending a WhatsApp template (HSM)"
+             ]
+
+      assert Flows.channel_warnings(flow, :web) == {:ok, warnings}
+      assert Flows.channel_warnings(flow, :whatsapp) == {:ok, []}
+      assert Repo.get!(Flow, flow.id).channel == :whatsapp
+    end
+
+    test "channel_warnings/2 is empty for a flow the channel can run" do
+      flow = flow_fixture()
+      assert Flows.channel_warnings(flow, :web) == {:ok, []}
+    end
+
+    test "channel_warnings/2 reports only what the channel cannot run, not other publish errors" do
+      SeedsDev.seed_test_flows()
+      {:ok, flow} = Repo.fetch_by(Flow, %{name: "Test Workflow"})
+
+      assert Enum.any?(
+               Flow.validate_flow(flow.organization_id, "draft", %{id: flow.id}),
+               &(elem(&1, 0) != :channel)
+             )
+
+      {:ok, warnings} = Flows.channel_warnings(flow, :web)
+      assert warnings != []
+
+      assert Enum.all?(warnings, fn warning ->
+               warning.category == "Warning" and
+                 warning.message in [
+                   "Sending a WhatsApp template (HSM)",
+                   "Sending a WhatsApp group poll",
+                   "Updating a WhatsApp group field",
+                   "Splitting by collection"
+                 ]
+             end)
+    end
+
+    test "channel_warnings/2 finds the same nodes as the channel rules run on the loaded flow",
+         %{organization_id: organization_id} do
+      SeedsDev.seed_test_flows()
+
+      {:ok, flow} =
+        Repo.fetch_by(Flow, %{name: "Language Workflow", organization_id: organization_id})
+
+      {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+      [first_node | rest] = revision.definition["nodes"]
+
+      offending_actions = [
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "send_msg",
+          "text" => "your appointment is confirmed",
+          "templating" => %{"uuid" => Ecto.UUID.generate(), "expression" => "@results.template"}
+        },
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "set_wa_group_field",
+          "field" => %{"key" => "group_name", "name" => "Group Name"},
+          "value" => "cohort 1"
+        },
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "call_webhook",
+          "url" => "send_wa_group_poll",
+          "method" => "FUNCTION",
+          "headers" => %{},
+          "result_name" => "poll_result"
+        },
+        %{
+          "uuid" => Ecto.UUID.generate(),
+          "type" => "enter_flow",
+          "flow" => %{"name" => "Help Workflow", "uuid" => "3fa22108-f464-41e5-81d9-d8a298854429"}
+        }
+      ]
+
+      definition =
+        Map.put(revision.definition, "nodes", [
+          Map.put(first_node, "actions", first_node["actions"] ++ offending_actions)
+          | rest ++ [split_by_collection_node()]
+        ])
+
+      {:ok, _revision} =
+        revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+      on_exit(fn -> clear_flow_cache(flow) end)
+
+      loaded_flow = Flow.get_loaded_flow(organization_id, "draft", %{id: flow.id})
+      from_loaded_flow = Channels.validate_nodes(:web, loaded_flow.nodes)
+      from_definition = Channels.validate_definition(:web, definition)
+
+      assert length(from_definition) == 4
+      assert Enum.sort(from_definition) == Enum.sort(from_loaded_flow)
+      refute Enum.any?(from_definition, &String.starts_with?(elem(&1, 2), "Entering"))
+    end
+
+    test "channel_warnings/2 records no notification for a template that no longer exists" do
+      flow = flow_fixture()
+      {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+      node_uuid = Ecto.UUID.generate()
+
+      missing_template_send = %{
+        "uuid" => Ecto.UUID.generate(),
+        "type" => "send_msg",
+        "text" => "",
+        "templating" => %{
+          "uuid" => Ecto.UUID.generate(),
+          "template" => %{"uuid" => Ecto.UUID.generate(), "name" => "Deleted template"},
+          "variables" => []
+        }
+      }
+
+      definition =
+        revision.definition
+        |> Map.put("nodes", [
+          %{
+            "uuid" => node_uuid,
+            "actions" => [missing_template_send],
+            "exits" => [%{"uuid" => Ecto.UUID.generate(), "destination_uuid" => nil}]
+          }
+        ])
+        |> Map.put("_ui", %{
+          "nodes" => %{node_uuid => %{"position" => %{"left" => 0, "top" => 0}}}
+        })
+
+      {:ok, _revision} =
+        revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+      notification_count = Repo.aggregate(Notification, :count)
+
+      assert {:ok, [%{message: "Sending a WhatsApp template (HSM)"}]} =
+               Flows.channel_warnings(flow, :web)
+
+      assert Repo.aggregate(Notification, :count) == notification_count
+
+      Flow.get_loaded_flow(flow.organization_id, "draft", %{id: flow.id})
+      assert Repo.aggregate(Notification, :count) == notification_count + 1
+    end
+
+    test "channel_warnings/2 returns an error for a flow with no draft revision" do
+      flow = flow_fixture()
+      Repo.delete_all(from(r in FlowRevision, where: r.flow_id == ^flow.id))
+
+      assert {:error, ["Flow", "Could not check this flow's nodes"]} =
+               Flows.channel_warnings(flow, :web)
     end
 
     test "copy_flow/2 with valid data makes a copy of flow" do

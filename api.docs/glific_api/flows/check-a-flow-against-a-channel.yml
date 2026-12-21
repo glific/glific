@@ -1,0 +1,81 @@
+info:
+  name: Check a flow against a channel
+  type: graphql
+  seq: 31
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      query flowChannelWarnings($id: ID!, $channel: MessageChannelEnum!) {
+        flowChannelWarnings(id: $id, channel: $channel) {
+          warnings {
+            key
+            message
+            category
+            blocking
+            nodeUuid
+          }
+          errors {
+            key
+            message
+          }
+        }
+      }
+    variables: |-
+      {
+        "id": "3",
+        "channel": "WEB"
+      }
+  auth: inherit
+
+docs: |
+  Lists the nodes in a flow's draft that the given channel cannot run, without copying or
+  changing the flow. Call it before **Copy a flow** onto another channel, so the user can be
+  asked to go back or create the copy anyway.
+
+  Only the channel's own rules run, the same ones that block **Publish a flow** on that channel;
+  the rest of the publish checks do not. For `WEB`: sending a
+  WhatsApp template (HSM), updating a WhatsApp group field, sending a WhatsApp group poll,
+  and splitting by collection. A flow may enter a sub-flow of any channel: the sub-flow runs on
+  the channel of the flow that entered it. `WHATSAPP` has no such
+  rules, so it always returns an empty list.
+
+  **Role:** manager
+
+  ## Arguments
+
+  | Argument  | Type                  | Required | Description                         |
+  | --------- | --------------------- | -------- | ----------------------------------- |
+  | `id`      | `ID!`                 | Yes      | The flow to check.                  |
+  | `channel` | `MessageChannelEnum!` | Yes      | The channel to check it against.    |
+
+  ## Example response
+
+  ```json
+  {
+    "data": {
+      "flowChannelWarnings": {
+        "warnings": [
+          {
+            "key": "Elixir.Glific.Flows.Flow",
+            "message": "Sending a WhatsApp template (HSM)",
+            "category": "Warning",
+            "blocking": false,
+            "nodeUuid": "9e93d5eb-c808-408e-8e16-80ad7f31af33"
+          }
+        ],
+        "errors": null
+      }
+    }
+  }
+  ```
+
+  ## Errors
+
+  - The flow does not exist in your organization: `warnings` is `null` and `errors` is
+    `[{"key": "Elixir.Glific.Flows.Flow", "message": "Resource not found"}]`.
+  - The flow's draft is missing or malformed: `warnings` is `null` and `errors` is
+    `[{"key": "Flow", "message": "Could not check this flow's nodes"}]`.
+  - A user without the manager role gets a top-level `Unauthorized` error.

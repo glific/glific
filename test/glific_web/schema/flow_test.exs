@@ -50,6 +50,7 @@ defmodule GlificWeb.Schema.FlowTest do
   load_gql(:contact_resume, GlificWeb.Schema, "assets/gql/flows/contact_resume.gql")
   load_gql(:group_flow, GlificWeb.Schema, "assets/gql/flows/group_flow.gql")
   load_gql(:copy, GlificWeb.Schema, "assets/gql/flows/copy.gql")
+  load_gql(:channel_warnings, GlificWeb.Schema, "assets/gql/flows/channel_warnings.gql")
   load_gql(:flow_get, GlificWeb.Schema, "assets/gql/flows/flow_get.gql")
   load_gql(:flow_rel, GlificWeb.Schema, "assets/gql/flows/flow_release.gql")
   load_gql(:broadcast_stats, GlificWeb.Schema, "assets/gql/flows/broadcast_stats.gql")
@@ -823,6 +824,116 @@ defmodule GlificWeb.Schema.FlowTest do
     assert {:ok, query_data} = result
 
     assert name == get_in(query_data, [:data, "copyFlow", "flow", "name"])
+    assert get_in(query_data, [:data, "copyFlow", "warnings"]) == nil
+  end
+
+  test "copying a whatsapp flow onto web warns about the nodes web cannot run",
+       %{manager: user} do
+    {:ok, flow} =
+      Repo.fetch_by(Flow, %{name: "Test Workflow", organization_id: user.organization_id})
+
+    template_node_uuid = "9e93d5eb-c808-408e-8e16-80ad7f31af33"
+
+    result =
+      auth_query_gql_by(:copy, user,
+        variables: %{
+          "id" => flow.id,
+          "input" => %{"name" => "Test Workflow (web)", "keywords" => [], "channel" => "WEB"}
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "copyFlow", "flow", "name"]) == "Test Workflow (web)"
+
+    warnings = get_in(query_data, [:data, "copyFlow", "warnings"])
+
+    assert Enum.all?(warnings, fn warning -> warning["blocking"] == false end)
+
+    assert Enum.any?(warnings, fn warning ->
+             warning["nodeUuid"] == template_node_uuid and
+               warning["message"] == "Sending a WhatsApp template (HSM)"
+           end)
+  end
+
+  test "flowChannelWarnings lists the nodes web cannot run without copying the flow",
+       %{manager: user} do
+    {:ok, flow} =
+      Repo.fetch_by(Flow, %{name: "Test Workflow", organization_id: user.organization_id})
+
+    flow_count = Repo.aggregate(Flow, :count)
+
+    result =
+      auth_query_gql_by(:channel_warnings, user,
+        variables: %{"id" => flow.id, "channel" => "WEB"}
+      )
+
+    assert {:ok, query_data} = result
+    warnings = get_in(query_data, [:data, "flowChannelWarnings", "warnings"])
+
+    assert Enum.any?(warnings, fn warning ->
+             warning["nodeUuid"] == "9e93d5eb-c808-408e-8e16-80ad7f31af33" and
+               warning["message"] == "Sending a WhatsApp template (HSM)" and
+               warning["blocking"] == false
+           end)
+
+    assert Repo.aggregate(Flow, :count) == flow_count
+    assert Repo.get!(Flow, flow.id).channel == :whatsapp
+
+    result =
+      auth_query_gql_by(:channel_warnings, user,
+        variables: %{"id" => flow.id, "channel" => "WHATSAPP"}
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "flowChannelWarnings", "warnings"]) == []
+  end
+
+  test "copyFlow of a flow that is not in the caller's org returns an error, not a crash",
+       %{manager: user} do
+    other_org_flow = Fixtures.flow_fixture(%{organization_id: Fixtures.organization_fixture().id})
+
+    result =
+      auth_query_gql_by(:copy, user,
+        variables: %{
+          "id" => other_org_flow.id,
+          "input" => %{"name" => "Stolen copy", "keywords" => []}
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "copyFlow", "flow"]) == nil
+
+    assert [%{"message" => "Resource not found"}] =
+             get_in(query_data, [:data, "copyFlow", "errors"])
+
+    refute Repo.get_by(Flow, %{name: "Stolen copy"})
+  end
+
+  test "flowChannelWarnings is refused to staff and for another org's flow",
+       %{manager: manager, staff: staff} do
+    {:ok, flow} =
+      Repo.fetch_by(Flow, %{name: "Test Workflow", organization_id: manager.organization_id})
+
+    result =
+      auth_query_gql_by(:channel_warnings, staff,
+        variables: %{"id" => flow.id, "channel" => "WEB"}
+      )
+
+    assert {:ok, query_data} = result
+    assert hd(query_data.errors).message == "Unauthorized"
+
+    other_org_flow = Fixtures.flow_fixture(%{organization_id: Fixtures.organization_fixture().id})
+
+    result =
+      auth_query_gql_by(:channel_warnings, manager,
+        variables: %{"id" => other_org_flow.id, "channel" => "WEB"}
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "flowChannelWarnings", "warnings"]) == nil
+
+    assert [%{"message" => "Resource not found"}] =
+             get_in(query_data, [:data, "flowChannelWarnings", "errors"])
   end
 
   test "flow get returns a flow contact",
