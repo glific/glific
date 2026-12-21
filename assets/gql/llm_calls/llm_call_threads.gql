@@ -1,0 +1,23 @@
+#import "./llm_call_fields.frag.gql"
+
+query llmCallThreads($assistantId: ID!, $filter: LlmCallFilter, $opts: Opts) {
+  llmCallThreads(assistantId: $assistantId, filter: $filter, opts: $opts) {
+    conversationId
+    lastMessageAt
+    messagesCount
+    guardrailTriggeredCount
+    latencyAvg
+    contact {
+      id
+      name
+      phone
+    }
+    assistantConfigVersion {
+      id
+      versionLabel
+    }
+    messages {
+      ...LlmCallFields
+    }
+  }
+}
