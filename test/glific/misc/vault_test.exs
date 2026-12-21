@@ -9,6 +9,12 @@ defmodule Glific.VaultTest do
 
   defp cipher(tag, key), do: {GCM, tag: tag, key: key}
 
+  defp tamper(ciphertext) do
+    body_size = byte_size(ciphertext) - 1
+    <<body::binary-size(body_size), last_byte>> = ciphertext
+    <<body::binary, Bitwise.bxor(last_byte, 1)>>
+  end
+
   describe "validate_ciphers/1" do
     test "accepts distinct tags" do
       assert :ok ==
@@ -66,22 +72,34 @@ defmodule Glific.VaultTest do
     end
   end
 
-  describe "encrypted_with_default?/1" do
+  describe "decrypts_with_default?/1" do
     test "is true for ciphertext from the vault" do
       {:ok, ciphertext} = Vault.encrypt("secret")
 
-      assert Vault.encrypted_with_default?(ciphertext)
+      assert Vault.decrypts_with_default?(ciphertext)
     end
 
     test "is false for ciphertext under another cipher" do
       {_module, old_key_options} = Application.fetch_env!(:glific, Vault)[:ciphers][:old_key]
       {:ok, ciphertext} = GCM.encrypt("secret", old_key_options)
 
-      refute Vault.encrypted_with_default?(ciphertext)
+      refute Vault.decrypts_with_default?(ciphertext)
     end
 
     test "is false for bytes that are not ciphertext" do
-      refute Vault.encrypted_with_default?("not ciphertext")
+      refute Vault.decrypts_with_default?("not ciphertext")
+    end
+
+    test "is false for input shorter than the tag header" do
+      refute Vault.decrypts_with_default?("")
+      refute Vault.decrypts_with_default?("x")
+    end
+
+    test "is false for ciphertext with the default tag that fails authentication" do
+      {:ok, ciphertext} = Vault.encrypt("secret")
+      tampered_ciphertext = tamper(ciphertext)
+
+      refute Vault.decrypts_with_default?(tampered_ciphertext)
     end
   end
 end

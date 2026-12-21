@@ -20,7 +20,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
 
     assert "credentials"
            |> stored_value(:secrets, credential.id)
-           |> Vault.encrypted_with_default?()
+           |> Vault.decrypts_with_default?()
 
     assert Repo.get!(Credential, credential.id).secrets == credential.secrets
     assert ReencryptSecrets.verify().credentials == []
@@ -46,7 +46,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert %{organizations: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
 
     ciphertext = stored_value("organizations", :signature_phrase, organization.id)
-    assert Vault.encrypted_with_default?(ciphertext)
+    assert Vault.decrypts_with_default?(ciphertext)
     assert {:ok, "signature phrase"} == Vault.decrypt(ciphertext)
   end
 
@@ -63,7 +63,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
 
     isv_credentials = Saas.isv_credentials()
     ciphertext = Base.decode64!(isv_credentials["universal_token"])
-    assert Vault.encrypted_with_default?(ciphertext)
+    assert Vault.decrypts_with_default?(ciphertext)
     assert {:ok, "universal-token"} == Vault.decrypt(ciphertext)
     assert isv_credentials["universal_token_expires_at"] == 1_900_000_000_000
     assert ReencryptSecrets.verify().saas == []
@@ -78,6 +78,27 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert failed_id == credential.id
     assert stored_value("credentials", :secrets, credential.id) == "not ciphertext"
     assert credential.id in ReencryptSecrets.verify().credentials
+  end
+
+  test "run/0 reports a value under the default tag that fails to decrypt",
+       %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    stored_ciphertext = stored_value("credentials", :secrets, credential.id)
+    body_size = byte_size(stored_ciphertext) - 1
+    <<body::binary-size(body_size), last_byte>> = stored_ciphertext
+    tampered_ciphertext = <<body::binary, Bitwise.bxor(last_byte, 1)>>
+    set_stored_value("credentials", :secrets, credential.id, tampered_ciphertext)
+
+    assert %{credentials: %{failed: [failed_id]}} = ReencryptSecrets.run()
+    assert failed_id == credential.id
+    assert stored_value("credentials", :secrets, credential.id) == tampered_ciphertext
+    assert credential.id in ReencryptSecrets.verify().credentials
+  end
+
+  test "verify/0 reports a universal token that is not base64" do
+    {:ok, saas} = Saas.update_isv_credentials(%{"universal_token" => "not base64!"})
+
+    assert saas.id in ReencryptSecrets.verify().saas
   end
 
   defp credential_with_secrets(organization_id) do

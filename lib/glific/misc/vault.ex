@@ -17,13 +17,21 @@ defmodule Glific.Vault do
     end
   end
 
-  @doc "Whether `ciphertext` carries the tag of the cipher the vault encrypts with."
-  @spec encrypted_with_default?(binary()) :: boolean()
-  def encrypted_with_default?(ciphertext) do
+  @doc "Whether the cipher the vault encrypts with can decrypt `ciphertext`."
+  @spec decrypts_with_default?(binary()) :: boolean()
+  def decrypts_with_default?(ciphertext) do
     # Cloak encrypts with the first configured cipher, whatever its name.
     {:ok, config} = Cloak.Vault.read_config(@table_name)
     [{_name, {module, opts}} | _ciphers] = config[:ciphers]
-    module.can_decrypt?(ciphertext, opts)
+
+    # A failed GCM authentication comes back as {:ok, :error}, not as an error.
+    case module.decrypt(ciphertext, opts) do
+      {:ok, plaintext} when is_binary(plaintext) -> true
+      _error -> false
+    end
+  rescue
+    # Cloak raises on input shorter than its two-byte tag header.
+    MatchError -> false
   end
 
   @doc "Checks that every cipher key is #{@key_bytes} bytes and that no tag is shared by two keys."

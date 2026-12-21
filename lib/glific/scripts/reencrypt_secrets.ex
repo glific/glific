@@ -10,11 +10,15 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   ## Rotating the cipher key
 
-  1. Generate a key: `32 |> :crypto.strong_rand_bytes() |> Base.encode64()`.
-  2. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
+  1. With today's keys still configured, run `run/0` and `verify/0` (as in step 4). Every list
+     from `verify/0` must be empty: step 3 drops today's `OLD_CIPHER_KEY`, after which values
+     still under it can no longer be decrypted.
+  2. Generate a key: `32 |> :crypto.strong_rand_bytes() |> Base.encode64()`.
+  3. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
      `CIPHER_KEY_TAG`, then `CIPHER_KEY` to the new key and `CIPHER_KEY_TAG` to a tag not
-     used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Deploy.
-  3. Re-encrypt and check from IEx (`gigalixir remote_console`):
+     used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Only do this once forms sent under
+     today's `OLD_CIPHER_KEY` no longer need answering. Deploy.
+  4. Re-encrypt and check from IEx (`gigalixir remote_console`):
 
          iex> Glific.Scripts.ReencryptSecrets.run()
          %{
@@ -23,12 +27,16 @@ defmodule Glific.Scripts.ReencryptSecrets do
            saas: %{reencrypted: 1, current: 0, failed: []}
          }
 
-         # ids whose value the new key cannot decrypt: all lists must be empty
+         # ids whose value the default key cannot decrypt: all lists must be empty
          iex> Glific.Scripts.ReencryptSecrets.verify()
          %{credentials: [], organizations: [], saas: []}
 
-  4. Once `verify/0` is empty and forms sent before the deploy no longer need answering, set
+  5. Once `verify/0` is empty and forms sent before the deploy no longer need answering, set
      `OLD_CIPHER_KEY` to the new key too, keeping `OLD_CIPHER_KEY_TAG`.
+
+  After step 3, values written under the new tag are unreadable to any release or config that
+  does not know that tag and key. Roll back only to a release that still has both, never by
+  restoring the previous env vars or an older release alone.
 
   Idempotent: values already under the default cipher are skipped. Each value is written only
   if it is still the ciphertext that was read, so a concurrent edit is never overwritten; its
@@ -135,10 +143,10 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   @spec reencrypt(binary()) :: {:ok, binary()} | :current | :failed
   defp reencrypt(ciphertext) do
-    if Vault.encrypted_with_default?(ciphertext) do
+    if Vault.decrypts_with_default?(ciphertext) do
       :current
     else
-      with {:ok, plaintext} <- Vault.decrypt(ciphertext),
+      with {:ok, plaintext} when is_binary(plaintext) <- Vault.decrypt(ciphertext),
            {:ok, new_ciphertext} <- Vault.encrypt(plaintext) do
         {:ok, new_ciphertext}
       else
@@ -180,7 +188,7 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   @spec stale_ids([{non_neg_integer(), binary()}]) :: [non_neg_integer()]
   defp stale_ids(values) do
-    for {id, ciphertext} <- values, not Vault.encrypted_with_default?(ciphertext), do: id
+    for {id, ciphertext} <- values, not Vault.decrypts_with_default?(ciphertext), do: id
   end
 
   @spec written({non_neg_integer(), any()}) :: :reencrypted | :failed
