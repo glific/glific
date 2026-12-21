@@ -70,6 +70,40 @@ defmodule Glific.ThirdParty.Kaapi.ApiClient do
   end
 
   @doc """
+  Verifies a Kaapi API key and returns the user, organization and project it belongs to.
+  """
+  @spec verify_api_key(binary()) :: {:ok, map()} | {:error, map() | String.t()}
+  def verify_api_key(api_key) do
+    api_key
+    |> client()
+    |> Tesla.get("/api/v1/apikeys/verify")
+    |> parse_kaapi_response()
+  end
+
+  @doc """
+  Lists the users linked to a Kaapi project, using the superuser key.
+  """
+  @spec list_project_users(non_neg_integer()) :: {:ok, map()} | {:error, map() | String.t()}
+  def list_project_users(project_id) do
+    kaapi_config(:kaapi_api_key)
+    |> client()
+    |> Tesla.get("/api/v1/user-projects", query: [project_id: project_id])
+    |> parse_kaapi_response()
+  end
+
+  @doc """
+  Creates a new API key for a user of a Kaapi project, using the superuser key.
+  """
+  @spec create_api_key(non_neg_integer(), non_neg_integer()) ::
+          {:ok, map()} | {:error, map() | String.t()}
+  def create_api_key(project_id, user_id) do
+    kaapi_config(:kaapi_api_key)
+    |> client()
+    |> Tesla.post("/api/v1/apikeys", nil, query: [project_id: project_id, user_id: user_id])
+    |> parse_kaapi_response()
+  end
+
+  @doc """
   Calls Kaapi Unified LLM API with the given payload.
   """
   @spec call_llm(map(), binary()) :: {:ok, any()} | {:error, any()}
