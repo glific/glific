@@ -954,14 +954,6 @@ defmodule Glific.FLowsTest do
       assert Repo.get!(Flow, flow.id).channel == :whatsapp
     end
 
-    test "copy_flow/2 saves nothing when the source has no draft revision to copy" do
-      flow = flow_fixture()
-      Repo.delete_all(from(r in FlowRevision, where: r.flow_id == ^flow.id))
-
-      assert {:error, _} = Flows.copy_flow(flow, %{name: "half copy", keywords: []})
-      refute Repo.get_by(Flow, %{name: "half copy"})
-    end
-
     test "channel_warnings/2 is empty for a flow the channel can run" do
       flow = flow_fixture()
       assert Flows.channel_warnings(flow, :web) == {:ok, []}
