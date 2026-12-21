@@ -1,7 +1,7 @@
 defmodule Glific.Scripts.RotateKaapiApiKeys do
   @moduledoc """
-  Creates a new Kaapi API key for each organization with Kaapi credentials and stores it in the
-  organization's `kaapi` credential.
+  Creates a new Kaapi API key for each organization with Kaapi credentials, stores it in the
+  organization's `kaapi` credential and revokes the old key.
 
       iex> Glific.Scripts.RotateKaapiApiKeys.run(2)
       iex> Glific.Scripts.RotateKaapiApiKeys.run_all(except: [2])
@@ -76,12 +76,15 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
 
   @spec rotate_api_key(Credential.t(), map()) :: result()
   defp rotate_api_key(credential, %{project_id: project_id, user_id: user_id} = project_user) do
-    with {:ok, api_key} <- create_api_key(project_id, user_id),
+    old_api_key = credential.secrets["api_key"]
+
+    with {:ok, %{id: new_key_id, key: api_key}} <- create_api_key(project_id, user_id),
          {:ok, ^project_user} <- verify_api_key(api_key),
          {:ok, _credential} <-
            Partners.update_credential(credential, %{
              secrets: Map.put(credential.secrets, "api_key", api_key)
-           }) do
+           }),
+         :ok <- revoke_api_key(old_api_key, new_key_id, api_key) do
       {:ok, project_user}
     else
       {:ok, %{project_id: _, user_id: _}} -> {:error, "new key belongs to a different project"}
@@ -106,11 +109,11 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
   defp verify_api_key(_api_key), do: {:error, "no Kaapi api_key stored"}
 
   @spec create_api_key(non_neg_integer(), non_neg_integer()) ::
-          {:ok, String.t()} | {:error, any()}
+          {:ok, %{id: String.t(), key: String.t()}} | {:error, any()}
   defp create_api_key(project_id, user_id) do
     case ApiClient.create_api_key(project_id, user_id) do
-      {:ok, %{data: %{key: api_key}}} ->
-        {:ok, api_key}
+      {:ok, %{data: %{id: key_id, key: api_key}}} ->
+        {:ok, %{id: key_id, key: api_key}}
 
       {:ok, body} ->
         {:error, "unexpected create response, fields: #{inspect(response_fields(body))}"}
@@ -118,6 +121,34 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
       error ->
         error
     end
+  end
+
+  @spec revoke_api_key(String.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  defp revoke_api_key(old_api_key, new_key_id, api_key) do
+    old_secret = String.replace_prefix(old_api_key, "ApiKey ", "")
+
+    with {:ok, %{data: api_keys}} when is_list(api_keys) <- ApiClient.list_api_keys(api_key),
+         %{id: old_key_id} <- find_api_key(api_keys, old_secret, new_key_id),
+         {:ok, _body} <- ApiClient.delete_api_key(old_key_id, api_key) do
+      :ok
+    else
+      nil ->
+        {:error, "new key saved, old key not found in project keys"}
+
+      {:ok, body} ->
+        {:error, "new key saved, unexpected list response: #{inspect(response_fields(body))}"}
+
+      error ->
+        {:error, "new key saved, old key not revoked: #{format_error(error)}"}
+    end
+  end
+
+  @spec find_api_key(list(map()), String.t(), String.t()) :: map() | nil
+  defp find_api_key(api_keys, old_secret, new_key_id) do
+    Enum.find(api_keys, fn api_key ->
+      api_key[:id] != new_key_id and is_binary(api_key[:key_prefix]) and
+        api_key[:key_prefix] != "" and String.starts_with?(old_secret, api_key[:key_prefix])
+    end)
   end
 
   @spec response_fields(any()) :: any()
@@ -128,11 +159,15 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
   @spec format_result(any()) :: result()
   defp format_result({:ok, project_user}), do: {:ok, project_user}
 
-  defp format_result({:error, %{status: status, body: body}}),
-    do: {:error, "Kaapi HTTP #{status}: #{Glific.SafeLog.safe_inspect(body)}"}
-
-  defp format_result({:error, reason}) when is_binary(reason), do: {:error, reason}
+  defp format_result({:error, _reason} = error), do: {:error, format_error(error)}
   defp format_result(other), do: {:error, Glific.SafeLog.safe_inspect(other)}
+
+  @spec format_error(any()) :: String.t()
+  defp format_error({:error, %{status: status, body: body}}),
+    do: "Kaapi HTTP #{status}: #{Glific.SafeLog.safe_inspect(body)}"
+
+  defp format_error({:error, reason}) when is_binary(reason), do: reason
+  defp format_error(other), do: Glific.SafeLog.safe_inspect(other)
 
   @spec run_safely(non_neg_integer()) :: result()
   defp run_safely(organization_id) do

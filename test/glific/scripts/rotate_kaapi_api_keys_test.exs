@@ -6,8 +6,11 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
   alias Glific.{Caches, Fixtures, Partners}
   alias Glific.Scripts.RotateKaapiApiKeys
 
-  @old_key "old-org-key"
-  @new_key "new-org-key"
+  @old_key "ApiKey oldprefix0000000000000oldsecret"
+  @new_key "ApiKey newprefix0000000000000newsecret"
+  @old_key_id "11111111-1111-1111-1111-111111111111"
+  @new_key_id "22222222-2222-2222-2222-222222222222"
+  @other_key_id "33333333-3333-3333-3333-333333333333"
   @project_user %{project_id: 12, user_id: 7}
 
   setup %{organization_id: organization_id} do
@@ -27,71 +30,68 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
   describe "run/1" do
     setup :create_kaapi_credential
 
-    test "creates a key with the superuser key, verifies it and stores it",
+    test "creates a key with the superuser key, stores it and revokes the old key",
          %{organization_id: organization_id} do
       superuser_key = superuser_key()
-
-      mock(fn
-        %{method: :get, url: url} = env ->
-          assert url =~ "/api/v1/apikeys/verify"
-          assert api_key_header(env) in [@old_key, @new_key]
-          %Tesla.Env{status: 200, body: %{data: @project_user}}
-
-        %{method: :post, url: url, query: query} = env ->
-          assert url =~ "/api/v1/apikeys"
-          assert api_key_header(env) == superuser_key
-          assert query == [project_id: 12, user_id: 7]
-          %Tesla.Env{status: 200, body: %{data: %{key: @new_key}}}
-      end)
+      mock_kaapi(create_key: superuser_key)
 
       assert {:ok, @project_user} = RotateKaapiApiKeys.run(organization_id)
       assert stored_api_key(organization_id) == @new_key
+      assert_received {:deleted, @old_key_id, @new_key}
+      refute_received {:deleted, @other_key_id, _api_key}
     end
 
     test "keeps the old key and returns status and body when key creation fails",
          %{organization_id: organization_id} do
-      mock(fn
-        %{method: :get} -> %Tesla.Env{status: 200, body: %{data: @project_user}}
-        %{method: :post} -> %Tesla.Env{status: 422, body: %{error: "boom"}}
-      end)
+      mock_kaapi(create: %Tesla.Env{status: 422, body: %{error: "boom"}})
 
       assert {:error, reason} = RotateKaapiApiKeys.run(organization_id)
       assert reason =~ "Kaapi HTTP 422"
       assert reason =~ "boom"
       assert stored_api_key(organization_id) == @old_key
+      refute_received {:deleted, _key_id, _api_key}
     end
 
     test "keeps the old key when the new key belongs to a different project",
          %{organization_id: organization_id} do
-      mock(fn
-        %{method: :get} = env ->
-          data =
-            if api_key_header(env) == @old_key,
-              do: @project_user,
-              else: %{project_id: 99, user_id: 7}
-
-          %Tesla.Env{status: 200, body: %{data: data}}
-
-        %{method: :post} ->
-          %Tesla.Env{status: 200, body: %{data: %{key: @new_key}}}
-      end)
+      mock_kaapi(new_key_project_user: %{project_id: 99, user_id: 7})
 
       assert {:error, "new key belongs to a different project"} =
                RotateKaapiApiKeys.run(organization_id)
 
       assert stored_api_key(organization_id) == @old_key
+      refute_received {:deleted, _key_id, _api_key}
     end
 
     test "does not create a key when the current key fails verification",
          %{organization_id: organization_id} do
-      mock(fn
-        %{method: :get} -> %Tesla.Env{status: 401, body: %{error: "invalid key"}}
-        %{method: :post} = env -> flunk("unexpected key creation #{env.url}")
-      end)
+      mock_kaapi(verify: %Tesla.Env{status: 401, body: %{error: "invalid key"}})
 
       assert {:error, reason} = RotateKaapiApiKeys.run(organization_id)
       assert reason =~ "Kaapi HTTP 401"
       assert stored_api_key(organization_id) == @old_key
+      refute_received {:created, _api_key}
+    end
+
+    test "keeps the new key and reports when the old key cannot be revoked",
+         %{organization_id: organization_id} do
+      mock_kaapi(delete: %Tesla.Env{status: 403, body: %{error: "forbidden"}})
+
+      assert {:error, reason} = RotateKaapiApiKeys.run(organization_id)
+      assert reason =~ "new key saved, old key not revoked"
+      assert reason =~ "Kaapi HTTP 403"
+      assert stored_api_key(organization_id) == @new_key
+    end
+
+    test "keeps the new key and reports when the old key is not in the project",
+         %{organization_id: organization_id} do
+      mock_kaapi(api_keys: [api_key_entry(@new_key_id, "newprefix0000000000000")])
+
+      assert {:error, "new key saved, old key not found in project keys"} =
+               RotateKaapiApiKeys.run(organization_id)
+
+      assert stored_api_key(organization_id) == @new_key
+      refute_received {:deleted, _key_id, _api_key}
     end
   end
 
@@ -115,11 +115,7 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
 
     test "rotates every organization and tallies the result",
          %{organization_id: organization_id} do
-      mock(fn
-        %{method: :get} -> %Tesla.Env{status: 200, body: %{data: @project_user}}
-        %{method: :post} -> %Tesla.Env{status: 200, body: %{data: %{key: @new_key}}}
-      end)
-
+      mock_kaapi()
       other_organization_ids = RotateKaapiApiKeys.organization_ids() -- [organization_id]
 
       assert %{rotated: 1, failed: []} =
@@ -146,6 +142,67 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
       assert_raise ArgumentError, fn -> RotateKaapiApiKeys.run_all(dry_run: true) end
     end
   end
+
+  defp mock_kaapi(opts \\ []) do
+    test_pid = self()
+
+    api_keys =
+      Keyword.get(opts, :api_keys, [
+        api_key_entry(@other_key_id, "otherprefix00000000000"),
+        api_key_entry(@old_key_id, "oldprefix0000000000000"),
+        api_key_entry(@new_key_id, "newprefix0000000000000")
+      ])
+
+    mock(fn
+      %{method: :get, url: url} = env ->
+        cond do
+          String.ends_with?(url, "/api/v1/apikeys/verify") ->
+            verify_response(env, opts)
+
+          String.ends_with?(url, "/api/v1/apikeys") ->
+            assert api_key_header(env) == @new_key
+            %Tesla.Env{status: 200, body: %{data: api_keys}}
+        end
+
+      %{method: :post, url: url, query: query} = env ->
+        assert String.ends_with?(url, "/api/v1/apikeys")
+        assert query == [project_id: 12, user_id: 7]
+
+        if superuser_key = opts[:create_key],
+          do: assert(api_key_header(env) == superuser_key)
+
+        send(test_pid, {:created, api_key_header(env)})
+
+        Keyword.get(opts, :create, %Tesla.Env{
+          status: 201,
+          body: %{data: %{id: @new_key_id, key: @new_key}}
+        })
+
+      %{method: :delete, url: url} = env ->
+        key_id = url |> String.split("/") |> List.last()
+        send(test_pid, {:deleted, key_id, api_key_header(env)})
+        Keyword.get(opts, :delete, %Tesla.Env{status: 200, body: %{data: %{message: "ok"}}})
+    end)
+  end
+
+  defp verify_response(env, opts) do
+    case {api_key_header(env), opts[:verify]} do
+      {@old_key, nil} ->
+        %Tesla.Env{status: 200, body: %{data: @project_user}}
+
+      {@old_key, response} ->
+        response
+
+      {@new_key, _response} ->
+        %Tesla.Env{
+          status: 200,
+          body: %{data: Keyword.get(opts, :new_key_project_user, @project_user)}
+        }
+    end
+  end
+
+  defp api_key_entry(key_id, key_prefix),
+    do: %{id: key_id, key_prefix: key_prefix, project_id: 12, user_id: 7}
 
   defp create_kaapi_credential(%{organization_id: organization_id}) do
     Fixtures.kaapi_credential_fixture(%{organization_id: organization_id, api_key: @old_key})

@@ -93,6 +93,28 @@ defmodule Glific.ThirdParty.Kaapi.ApiClient do
   end
 
   @doc """
+  Lists the API keys of the project the given key belongs to.
+  """
+  @spec list_api_keys(binary()) :: {:ok, map()} | {:error, map() | String.t()}
+  def list_api_keys(api_key) do
+    api_key
+    |> client()
+    |> Tesla.get("/api/v1/apikeys")
+    |> parse_kaapi_response()
+  end
+
+  @doc """
+  Deletes an API key of the project the given key belongs to.
+  """
+  @spec delete_api_key(String.t(), binary()) :: {:ok, map()} | {:error, map() | String.t()}
+  def delete_api_key(key_id, api_key) do
+    api_key
+    |> client()
+    |> Tesla.delete("/api/v1/apikeys/:key_id", opts: [path_params: [key_id: key_id]])
+    |> parse_kaapi_response()
+  end
+
+  @doc """
   Calls Kaapi Unified LLM API with the given payload.
   """
   @spec call_llm(map(), binary()) :: {:ok, any()} | {:error, any()}
