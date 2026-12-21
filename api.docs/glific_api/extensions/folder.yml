@@ -13,8 +13,9 @@ docs:
     given as `clientId`.
 
     Extensions are now read-only: the API to create, update or delete them has been removed,
-    and Glific no longer compiles or runs their `code`. `isValid` and `module` keep the values
-    recorded when the extension was last compiled.
+    and Glific no longer compiles or runs their `code`. `isValid` and `module` are stored
+    legacy values: for an active extension they are from its last compile, and deactivating
+    an extension cleared both without compiling it.
 
     Every operation here needs the `glific_admin` role. See **Organizations** for the
     organizations that `clientId` refers to.
