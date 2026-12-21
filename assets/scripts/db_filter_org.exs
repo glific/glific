@@ -5,6 +5,7 @@ defmodule Glific.Migrations do
     Contacts.Contact,
     Contacts.ContactsField,
     Contacts.Location,
+    Extensions.Extension,
     Flows.Flow,
     Flows.FlowContext,
     Flows.FlowCount,
@@ -43,7 +44,7 @@ defmodule Glific.Migrations do
     [
       BigqueryJob,
       GcsJob,
-      "extensions",
+      Extension,
       Credential,
       ContactsField,
       Location,

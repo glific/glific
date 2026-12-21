@@ -1,0 +1,21 @@
+info:
+  name: Extensions
+  type: folder
+  seq: 54
+
+request:
+  auth: inherit
+
+docs:
+  content: |-
+    Extensions are Elixir modules, stored as source code, that were once compiled at runtime
+    to add custom behaviour for one organization. Each extension belongs to an organization,
+    given as `clientId`.
+
+    Extensions are now read-only: the API to create, update or delete them has been removed,
+    and Glific no longer compiles or runs their `code`. `isValid` and `module` keep the values
+    recorded when the extension was last compiled.
+
+    Every operation here needs the `glific_admin` role. See **Organizations** for the
+    organizations that `clientId` refers to.
+  type: text/markdown
