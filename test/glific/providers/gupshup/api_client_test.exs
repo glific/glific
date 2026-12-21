@@ -1,7 +1,39 @@
 defmodule Glific.Providers.Gupshup.ApiClientTest do
-  use ExUnit.Case
+  use Glific.DataCase
 
+  alias Glific.Caches
   alias Glific.Providers.Gupshup.ApiClient
+
+  @message_url "https://api.gupshup.io/wa/api/v1/msg"
+  @payload %{"source" => "917834811114", "destination" => "917834811115"}
+
+  describe "send_message/2" do
+    test "sends the universal token as a Bearer value and no API key",
+         %{organization_id: organization_id} do
+      Caches.set(0, "universal_token", "cached-ut")
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{method: :post, url: @message_url, headers: headers} ->
+        send(test_pid, {:headers, headers})
+        %Tesla.Env{status: 200, body: "{}"}
+      end)
+
+      assert {:ok, %Tesla.Env{status: 200}} = ApiClient.send_message(organization_id, @payload)
+
+      assert_received {:headers, headers}
+      assert {"Authorization", "Bearer cached-ut"} in headers
+      refute List.keymember?(headers, "apikey", 0)
+    end
+
+    test "returns an error without calling Gupshup when no universal token is available",
+         %{organization_id: organization_id} do
+      Caches.remove(0, ["universal_token"])
+      Tesla.Mock.mock(fn request -> flunk("unexpected Gupshup request #{request.url}") end)
+
+      assert {:error, :universal_token_not_configured} =
+               ApiClient.send_message(organization_id, @payload)
+    end
+  end
 
   describe "download_media_content/2" do
     test "returns base64 encoded content and content-type on successful download" do

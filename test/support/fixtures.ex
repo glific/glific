@@ -1457,6 +1457,7 @@ defmodule Glific.Fixtures do
   def set_bsp_partner_tokens(org_id \\ 1) do
     Glific.Caches.set(org_id, "partner_app_token", "Some_random_token", ttl: :timer.hours(22))
     Glific.Caches.set(org_id, "partner_token", "Some_random_token", ttl: :timer.hours(22))
+    Glific.Caches.set(0, "universal_token", "Some_random_token", ttl: :timer.hours(22))
     :ok
   end
 

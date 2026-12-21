@@ -2704,6 +2704,7 @@ defmodule Glific.PartnersTest do
     test "put_gupshup_app_token/2 replaces a cached app token",
          %{organization_id: organization_id} do
       on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
+      Caches.remove(0, ["universal_token"])
       Caches.set(organization_id, "partner_app_token", "old-app-token")
 
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")

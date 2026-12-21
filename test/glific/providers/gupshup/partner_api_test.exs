@@ -156,6 +156,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       organization = Partners.get_organization!(organization_id)
       {:ok, cached_app_token} = Caches.get(organization_id, "partner_app_token")
       Caches.remove(organization_id, ["partner_app_token"])
+      Caches.remove(0, ["universal_token"])
 
       on_exit(fn ->
         restore_cache(organization_id, "partner_app_token", cached_app_token)
