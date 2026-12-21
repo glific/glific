@@ -234,6 +234,91 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
     assert Messages.get_message!(message.id).bsp_message_id == "gupshup-v2-id"
   end
 
+  describe "session messages" do
+    setup %{organization_id: organization_id} do
+      on_exit(fn ->
+        FunWithFlags.disable(:is_gupshup_v3_session_message_enabled,
+          for_actor: %{organization_id: organization_id}
+        )
+      end)
+    end
+
+    test "are sent through V3 in Meta's format when the flag is on",
+         %{organization_id: organization_id, contact: contact} do
+      FunWithFlags.enable(:is_gupshup_v3_session_message_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      test_pid = self()
+
+      Req.Test.stub(V3.ApiClient, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:v3_request, conn.request_path, Jason.decode!(body)})
+        Req.Test.json(conn, %{"messages" => [%{"id" => "gupshup-v3-session-id"}]})
+      end)
+
+      Tesla.Mock.mock(fn request -> flunk("unexpected V1 request #{request.url}") end)
+
+      message = Fixtures.message_fixture(%{flow: :outbound, receiver_id: contact.id})
+      text = Jason.encode!(%{"type" => "text", "text" => "Hello", "msgid" => message.uuid})
+
+      assert :ok = perform_send(message, contact, %{}, %{"message" => text})
+
+      assert_received {:v3_request, "/partner/app/" <> path, request_body}
+      assert String.ends_with?(path, "/v3/message")
+
+      assert request_body == %{
+               "messaging_product" => "whatsapp",
+               "recipient_type" => "individual",
+               "to" => contact.phone,
+               "type" => "text",
+               "text" => %{"body" => "Hello", "preview_url" => true}
+             }
+
+      sent_message = Messages.get_message!(message.id)
+      assert sent_message.bsp_message_id == "gupshup-v3-session-id"
+      assert sent_message.bsp_status == :enqueued
+    end
+
+    test "mark the message errored when V3 rejects it",
+         %{organization_id: organization_id, contact: contact} do
+      FunWithFlags.enable(:is_gupshup_v3_session_message_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      Req.Test.stub(V3.ApiClient, fn conn ->
+        conn
+        |> Plug.Conn.put_status(400)
+        |> Req.Test.json(%{"error" => %{"code" => 131_009, "message" => "Invalid parameter"}})
+      end)
+
+      message = Fixtures.message_fixture(%{flow: :outbound, receiver_id: contact.id})
+      text = Jason.encode!(%{"type" => "text", "text" => "Hello", "msgid" => message.uuid})
+
+      assert :ok = perform_send(message, contact, %{}, %{"message" => text})
+      assert Messages.get_message!(message.id).bsp_status == :error
+    end
+
+    test "stay on V1 when the flag is off", %{contact: contact} do
+      Req.Test.stub(V3.ApiClient, fn _conn -> flunk("no V3 request should be sent") end)
+
+      Tesla.Mock.mock(fn %{method: :post, url: url} ->
+        assert url == "https://api.gupshup.io/wa/api/v1/msg"
+
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{"status" => "submitted", "messageId" => "gupshup-v1-id"})
+        }
+      end)
+
+      message = Fixtures.message_fixture(%{flow: :outbound, receiver_id: contact.id})
+      text = Jason.encode!(%{"type" => "text", "text" => "Hello", "msgid" => message.uuid})
+
+      assert :ok = perform_send(message, contact, %{}, %{"message" => text})
+      assert Messages.get_message!(message.id).bsp_message_id == "gupshup-v1-id"
+    end
+  end
+
   defp form_template_attrs(template) do
     %{
       "is_hsm" => true,

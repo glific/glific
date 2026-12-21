@@ -214,7 +214,7 @@ defmodule Glific.Providers.Gupshup.Message do
 
     # The msgId we send as part of payload is received back as `id`, which we
     # later use to determine the next node to run
-    interactive_content = message_payload |> Map.merge(%{"id" => message_payload["id"]})
+    interactive_content = Map.put(message_payload, "id", reply_msgid(message_payload["id"]))
 
     %{
       bsp_message_id: payload["id"],
@@ -227,6 +227,18 @@ defmodule Glific.Providers.Gupshup.Message do
       }
     }
   end
+
+  # The V3 message API needs each option's reply id to be unique, so options without a postback
+  # text are sent as `<msgid>_<index>` (see `V3.SessionPayload.option_reply_id/3`).
+  @spec reply_msgid(String.t() | nil) :: String.t() | nil
+  defp reply_msgid(id) when is_binary(id) do
+    case Regex.run(~r/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_\d+$/, id) do
+      [_id, msgid] -> msgid
+      nil -> id
+    end
+  end
+
+  defp reply_msgid(id), do: id
 
   @doc false
   @spec receive_whatsapp_form_response({map(), map()}) :: map()

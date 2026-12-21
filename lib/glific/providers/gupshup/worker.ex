@@ -18,6 +18,7 @@ defmodule Glific.Providers.Gupshup.Worker do
     Providers.Gupshup.PartnerAPI,
     Providers.Gupshup.ResponseHandler,
     Providers.Gupshup.V3,
+    Providers.Gupshup.V3.SessionPayload,
     Providers.Gupshup.V3.TemplatePayload,
     Providers.Worker,
     Repo,
@@ -113,8 +114,23 @@ defmodule Glific.Providers.Gupshup.Worker do
   @spec send_message(non_neg_integer(), map(), map()) :: :ok | {:error, String.t()}
   defp send_message(org_id, payload, message) do
     org_id
-    |> ApiClient.send_message(payload)
+    |> deliver_session_message(payload)
     |> ResponseHandler.handle_response(message)
+  end
+
+  # Gupshup stops accepting app API keys on api.gupshup.io from 1 April 2027; the flag moves
+  # one organization at a time onto the V3 message API and the universal token.
+  @spec deliver_session_message(non_neg_integer(), map()) ::
+          {:ok, Tesla.Env.t() | Req.Response.t()} | {:error, any()}
+  defp deliver_session_message(org_id, payload) do
+    organization = Partners.organization(org_id)
+
+    with true <- Flags.get_flag_enabled(:is_gupshup_v3_session_message_enabled, organization),
+         {:ok, body} <- SessionPayload.build(payload) do
+      V3.ApiClient.send_message(org_id, body)
+    else
+      _v1 -> ApiClient.send_message(org_id, payload)
+    end
   end
 
   @spec send_v2_template(non_neg_integer(), map(), map(), map()) ::
