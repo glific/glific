@@ -9,7 +9,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
   alias Glific.Scripts.ReencryptSecrets
   alias Glific.Vault
 
-  test "run/0 moves credential secrets to the default cipher and keeps their value",
+  test "run/1 moves credential secrets to the default cipher and keeps their value",
        %{organization_id: organization_id} do
     credential = credential_with_secrets(organization_id)
     move_to_old_key("credentials", :secrets, credential.id)
@@ -28,7 +28,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert %{credentials: %{reencrypted: 0, failed: []}} = ReencryptSecrets.run()
   end
 
-  test "run/0 re-encrypts the signature phrase of a soft-deleted organization" do
+  test "run/1 re-encrypts the signature phrase of a soft-deleted organization" do
     organization = Fixtures.organization_fixture()
 
     "organizations"
@@ -50,7 +50,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert {:ok, "signature phrase"} == Vault.decrypt(ciphertext)
   end
 
-  test "run/0 re-encrypts the Gupshup universal token and keeps the other ISV credentials" do
+  test "run/1 re-encrypts the Gupshup universal token and keeps the other ISV credentials" do
     old_token = "universal-token" |> encrypt_with_old_key() |> Base.encode64()
 
     {:ok, _saas} =
@@ -69,7 +69,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert ReencryptSecrets.verify().saas == []
   end
 
-  test "run/0 leaves a value it cannot decrypt untouched and reports it",
+  test "run/1 leaves a value it cannot decrypt untouched and reports it",
        %{organization_id: organization_id} do
     credential = credential_with_secrets(organization_id)
     set_stored_value("credentials", :secrets, credential.id, "not ciphertext")
@@ -80,7 +80,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert credential.id in ReencryptSecrets.verify().credentials
   end
 
-  test "run/0 reports a value under the default tag that fails to decrypt",
+  test "run/1 reports a value under the default tag that fails to decrypt",
        %{organization_id: organization_id} do
     credential = credential_with_secrets(organization_id)
     stored_ciphertext = stored_value("credentials", :secrets, credential.id)
@@ -95,10 +95,54 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert credential.id in ReencryptSecrets.verify().credentials
   end
 
-  test "verify/0 reports a universal token that is not base64" do
+  test "verify/1 reports a universal token that is not base64" do
     {:ok, saas} = Saas.update_isv_credentials(%{"universal_token" => "not base64!"})
 
     assert saas.id in ReencryptSecrets.verify().saas
+  end
+
+  test "run/1 with dry_run reports what would change and writes nothing",
+       %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, credential.id)
+    old_ciphertext = stored_value("credentials", :secrets, credential.id)
+
+    assert %{credentials: %{reencrypted: reencrypted, failed: []}} =
+             ReencryptSecrets.run(dry_run: true)
+
+    assert reencrypted >= 1
+    assert stored_value("credentials", :secrets, credential.id) == old_ciphertext
+    assert credential.id in ReencryptSecrets.verify().credentials
+  end
+
+  test "run/1 with organization_id re-encrypts only that organization and skips saas",
+       %{organization_id: organization_id} do
+    other_credential = credential_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, other_credential.id)
+    organization = Fixtures.organization_fixture()
+
+    "organizations"
+    |> where([organization_row], organization_row.id == ^organization.id)
+    |> Repo.update_all(
+      [set: [signature_phrase: encrypt_with_old_key("signature phrase")]],
+      skip_organization_id: true
+    )
+
+    assert %{organizations: [stale_id]} =
+             ReencryptSecrets.verify(organization_id: organization.id)
+
+    assert stale_id == organization.id
+
+    result = ReencryptSecrets.run(organization_id: organization.id)
+
+    assert %{organizations: %{reencrypted: 1, failed: []}} = result
+    refute Map.has_key?(result, :saas)
+    assert ReencryptSecrets.verify(organization_id: organization.id).organizations == []
+    assert other_credential.id in ReencryptSecrets.verify().credentials
+  end
+
+  test "run/1 rejects an unknown option" do
+    assert_raise ArgumentError, fn -> ReencryptSecrets.run(org_id: 1) end
   end
 
   defp credential_with_secrets(organization_id) do

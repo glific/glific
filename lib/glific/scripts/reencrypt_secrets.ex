@@ -10,8 +10,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   ## Rotating the cipher key
 
-  1. With today's keys still configured, run `run/0` and `verify/0` (as in step 4). Every list
-     from `verify/0` must be empty: step 3 drops today's `OLD_CIPHER_KEY`, after which values
+  1. With today's keys still configured, run `run/1` and `verify/1` (as in step 4). Every list
+     from `verify/1` must be empty: step 3 drops today's `OLD_CIPHER_KEY`, after which values
      still under it can no longer be decrypted.
   2. Generate a key: `32 |> :crypto.strong_rand_bytes() |> Base.encode64()`.
   3. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
@@ -22,8 +22,23 @@ defmodule Glific.Scripts.ReencryptSecrets do
      that new nodes have written under the new tag.
   4. Once no node or job still runs the old config, re-encrypt and check from IEx
      (`gigalixir remote_console`). Run it any earlier and an old-config node can still write
-     under the retiring key after `verify/0` came back empty:
+     under the retiring key after `verify/1` came back empty. Start with a dry run, then one
+     organization, then everything:
 
+         # what a run would change, without writing anything
+         iex> Glific.Scripts.ReencryptSecrets.run(dry_run: true)
+
+         # one organization only: its credentials and its signature phrase
+         iex> Glific.Scripts.ReencryptSecrets.run(organization_id: 2)
+         %{
+           credentials: %{reencrypted: 9, current: 0, failed: []},
+           organizations: %{reencrypted: 1, current: 0, failed: []}
+         }
+
+         iex> Glific.Scripts.ReencryptSecrets.verify(organization_id: 2)
+         %{credentials: [], organizations: []}
+
+         # everything, including the platform-wide Gupshup universal token in `saas`
          iex> Glific.Scripts.ReencryptSecrets.run()
          %{
            credentials: %{reencrypted: 812, current: 0, failed: []},
@@ -35,7 +50,7 @@ defmodule Glific.Scripts.ReencryptSecrets do
          iex> Glific.Scripts.ReencryptSecrets.verify()
          %{credentials: [], organizations: [], saas: []}
 
-  5. Once `verify/0` is empty and forms sent up to the last old-config node's shutdown no
+  5. Once `verify/1` is empty and forms sent up to the last old-config node's shutdown no
      longer need answering, set `OLD_CIPHER_KEY` to the new key too, keeping
      `OLD_CIPHER_KEY_TAG`.
 
@@ -47,6 +62,13 @@ defmodule Glific.Scripts.ReencryptSecrets do
   After step 3, values written under the new tag are unreadable to any release or config that
   does not know that tag and key. Roll back only to a release that still has both, never by
   restoring the previous env vars or an older release alone.
+
+  Options for `run/1` and `verify/1`:
+
+    * `organization_id` - only that organization's rows. `saas` belongs to no organization, so
+      the result leaves it out.
+    * `dry_run` (`run/1` only) - decrypt and re-encrypt in memory and report the same counts,
+      writing nothing.
 
   Idempotent: values already under the default cipher are skipped. Each value is written only
   if it is still the ciphertext that was read, so a concurrent edit is never overwritten; its
@@ -68,45 +90,74 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   @type outcome :: :reencrypted | :current | :failed
 
+  @organization_column %{"credentials" => :organization_id, "organizations" => :id}
+
   @doc "Re-encrypts every stored value not yet under the default cipher."
-  @spec run() :: %{
-          credentials: table_result(),
-          organizations: table_result(),
-          saas: table_result()
+  @spec run(Keyword.t()) :: %{
+          required(:credentials) => table_result(),
+          required(:organizations) => table_result(),
+          optional(:saas) => table_result()
         }
-  def run do
-    %{
-      credentials: reencrypt_column("credentials", :secrets),
-      organizations: reencrypt_column("organizations", :signature_phrase),
-      saas: reencrypt_universal_tokens()
+  def run(opts \\ []) do
+    opts = Keyword.validate!(opts, organization_id: nil, dry_run: false)
+    organization_id = opts[:organization_id]
+    dry_run? = opts[:dry_run]
+
+    tables = %{
+      credentials: reencrypt_column("credentials", :secrets, organization_id, dry_run?),
+      organizations:
+        reencrypt_column("organizations", :signature_phrase, organization_id, dry_run?)
     }
+
+    case organization_id do
+      nil ->
+        saas = reencrypt_universal_tokens(dry_run?)
+        Map.put(tables, :saas, saas)
+
+      _organization_id ->
+        tables
+    end
   end
 
   @doc "Lists, per table, the ids whose stored value the default cipher cannot decrypt."
-  @spec verify() :: %{
-          credentials: [non_neg_integer()],
-          organizations: [non_neg_integer()],
-          saas: [non_neg_integer()]
+  @spec verify(Keyword.t()) :: %{
+          required(:credentials) => [non_neg_integer()],
+          required(:organizations) => [non_neg_integer()],
+          optional(:saas) => [non_neg_integer()]
         }
-  def verify do
-    %{
-      credentials: "credentials" |> column_values(:secrets) |> stale_ids(),
-      organizations: "organizations" |> column_values(:signature_phrase) |> stale_ids(),
-      saas: universal_tokens() |> decode_tokens() |> stale_ids()
+  def verify(opts \\ []) do
+    opts = Keyword.validate!(opts, organization_id: nil)
+    organization_id = opts[:organization_id]
+
+    tables = %{
+      credentials: "credentials" |> column_values(:secrets, organization_id) |> stale_ids(),
+      organizations:
+        "organizations" |> column_values(:signature_phrase, organization_id) |> stale_ids()
     }
+
+    case organization_id do
+      nil ->
+        saas = universal_tokens() |> decode_tokens() |> stale_ids()
+        Map.put(tables, :saas, saas)
+
+      _organization_id ->
+        tables
+    end
   end
 
-  @spec reencrypt_column(String.t(), atom()) :: table_result()
-  defp reencrypt_column(table, column) do
+  @spec reencrypt_column(String.t(), atom(), non_neg_integer() | nil, boolean()) ::
+          table_result()
+  defp reencrypt_column(table, column, organization_id, dry_run?) do
     table
-    |> column_values(column)
+    |> column_values(column, organization_id)
     |> Enum.map(fn {id, ciphertext} ->
       outcome =
         with {:ok, new_ciphertext} <- reencrypt(ciphertext) do
-          table
-          |> where([row], row.id == ^id and field(row, ^column) == type(^ciphertext, :binary))
-          |> Repo.update_all([set: [{column, new_ciphertext}]], skip_organization_id: true)
-          |> written()
+          persist(dry_run?, fn ->
+            table
+            |> where([row], row.id == ^id and field(row, ^column) == type(^ciphertext, :binary))
+            |> Repo.update_all([set: [{column, new_ciphertext}]], skip_organization_id: true)
+          end)
         end
 
       log_failure(table, id, outcome)
@@ -114,8 +165,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
     |> tally()
   end
 
-  @spec reencrypt_universal_tokens() :: table_result()
-  defp reencrypt_universal_tokens do
+  @spec reencrypt_universal_tokens(boolean()) :: table_result()
+  defp reencrypt_universal_tokens(dry_run?) do
     universal_tokens()
     |> Enum.map(fn {id, encoded_token} ->
       outcome =
@@ -123,24 +174,25 @@ defmodule Glific.Scripts.ReencryptSecrets do
              {:ok, new_ciphertext} <- reencrypt(ciphertext) do
           new_encoded_token = Base.encode64(new_ciphertext)
 
-          "saas"
-          |> where(
-            [saas],
-            saas.id == ^id and
-              fragment("?->>'universal_token' = ?", saas.isv_credentials, ^encoded_token)
-          )
-          |> update([saas],
-            set: [
-              isv_credentials:
-                fragment(
-                  "jsonb_set(?, '{universal_token}', to_jsonb(?::text))",
-                  saas.isv_credentials,
-                  ^new_encoded_token
-                )
-            ]
-          )
-          |> Repo.update_all([], skip_organization_id: true)
-          |> written()
+          persist(dry_run?, fn ->
+            "saas"
+            |> where(
+              [saas],
+              saas.id == ^id and
+                fragment("?->>'universal_token' = ?", saas.isv_credentials, ^encoded_token)
+            )
+            |> update([saas],
+              set: [
+                isv_credentials:
+                  fragment(
+                    "jsonb_set(?, '{universal_token}', to_jsonb(?::text))",
+                    saas.isv_credentials,
+                    ^new_encoded_token
+                  )
+              ]
+            )
+            |> Repo.update_all([], skip_organization_id: true)
+          end)
         else
           :current -> :current
           _error -> :failed
@@ -168,13 +220,27 @@ defmodule Glific.Scripts.ReencryptSecrets do
     _error -> :failed
   end
 
-  @spec column_values(String.t(), atom()) :: [{non_neg_integer(), binary()}]
-  defp column_values(table, column) do
+  @spec persist(boolean(), (-> {non_neg_integer(), any()})) :: :reencrypted | :failed
+  defp persist(true = _dry_run?, _write), do: :reencrypted
+  defp persist(false = _dry_run?, write), do: write.() |> written()
+
+  @spec column_values(String.t(), atom(), non_neg_integer() | nil) ::
+          [{non_neg_integer(), binary()}]
+  defp column_values(table, column, organization_id) do
     table
     |> where([row], not is_nil(field(row, ^column)))
+    |> for_organization(table, organization_id)
     |> order_by([row], row.id)
     |> select([row], {row.id, field(row, ^column)})
     |> Repo.all(skip_organization_id: true)
+  end
+
+  @spec for_organization(Ecto.Query.t(), String.t(), non_neg_integer() | nil) :: Ecto.Query.t()
+  defp for_organization(query, _table, nil), do: query
+
+  defp for_organization(query, table, organization_id) do
+    organization_column = Map.fetch!(@organization_column, table)
+    where(query, [row], field(row, ^organization_column) == ^organization_id)
   end
 
   @spec universal_tokens() :: [{non_neg_integer(), String.t()}]
