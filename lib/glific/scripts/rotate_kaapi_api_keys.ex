@@ -1,26 +1,10 @@
 defmodule Glific.Scripts.RotateKaapiApiKeys do
   @moduledoc """
-  Issues a new Kaapi API key for each organization with active Kaapi credentials and stores it
+  Creates a new Kaapi API key for each organization with active Kaapi credentials and stores it
   in the organization's `kaapi` credential.
 
-  The organization's current key is verified to find its Kaapi project and user. That user must
-  be the organization's own Kaapi user, `<shortcode>_user.<hex>@kaapi.org`, linked to the project;
-  otherwise the organization is skipped. A new key is created for that user with the superuser
-  key (`KAAPI_API_KEY`), verified, and only then saved. Old keys keep working on Kaapi until they
-  are deleted there.
-
-  ## Run from IEx (`gigalixir remote_console`)
-
-      # check every current key and print its Kaapi project, changes nothing
-      iex> Glific.Scripts.RotateKaapiApiKeys.run_all(dry_run: true)
-
-      # a single organization first
       iex> Glific.Scripts.RotateKaapiApiKeys.run(2)
-      {:ok, %{project_id: 12, user_id: 7, email: "shortcode_user.1a2b@kaapi.org"}}
-
-      # then everyone else
       iex> Glific.Scripts.RotateKaapiApiKeys.run_all(except: [2])
-      %{rotated: 120, failed: []}
   """
 
   import Ecto.Query
@@ -52,30 +36,27 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     organization_ids()
     |> Enum.reject(&(&1 in except))
     |> Enum.reduce(%{rotated: 0, failed: []}, fn organization_id, acc ->
-      result = run_safely(organization_id, opts)
+      result = run_safely(organization_id)
       Process.sleep(sleep_ms)
       tally(acc, organization_id, result)
     end)
   end
 
   @doc """
-  Rotates the Kaapi API key of one organization; `dry_run: true` only verifies the current key.
+  Rotates the Kaapi API key of one organization.
   """
-  @spec run(non_neg_integer(), Keyword.t()) :: result()
-  def run(organization_id, opts \\ []) do
+  @spec run(non_neg_integer()) :: result()
+  def run(organization_id) do
     Repo.put_organization_id(organization_id)
 
     result =
       with {:ok, secrets} <- Kaapi.fetch_kaapi_creds(organization_id),
-           {:ok, owner} <- key_owner(secrets["api_key"]),
-           {:ok, owner} <- check_organization_user(organization_id, owner) do
-        if Keyword.get(opts, :dry_run, false),
-          do: {:ok, owner},
-          else: rotate(organization_id, owner)
+           {:ok, project_user} <- verify_api_key(secrets["api_key"]) do
+        rotate_api_key(organization_id, project_user)
       end
-      |> normalize()
+      |> format_result()
 
-    log_result(organization_id, result, opts)
+    log_result(organization_id, result)
     result
   end
 
@@ -98,20 +79,23 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     |> Repo.all(skip_organization_id: true)
   end
 
-  @spec rotate(non_neg_integer(), map()) :: result()
-  defp rotate(organization_id, %{project_id: project_id, user_id: user_id} = owner) do
-    with {:ok, %{data: %{key: new_key}}} <- ApiClient.create_api_key(project_id, user_id),
-         {:ok, %{project_id: ^project_id, user_id: ^user_id}} <- key_owner(new_key),
-         {:ok, _credential} <- save_key(organization_id, new_key) do
-      {:ok, owner}
+  @spec rotate_api_key(non_neg_integer(), map()) :: result()
+  defp rotate_api_key(
+         organization_id,
+         %{project_id: project_id, user_id: user_id} = project_user
+       ) do
+    with {:ok, api_key} <- create_api_key(project_id, user_id),
+         {:ok, ^project_user} <- verify_api_key(api_key),
+         {:ok, _credential} <- save_api_key(organization_id, api_key) do
+      {:ok, project_user}
     else
       {:ok, %{project_id: _, user_id: _}} -> {:error, "new key belongs to a different project"}
       error -> error
     end
   end
 
-  @spec key_owner(String.t() | nil) :: {:ok, map()} | {:error, any()}
-  defp key_owner(api_key) when is_binary(api_key) and api_key != "" do
+  @spec verify_api_key(String.t() | nil) :: {:ok, map()} | {:error, any()}
+  defp verify_api_key(api_key) when is_binary(api_key) and api_key != "" do
     case ApiClient.verify_api_key(api_key) do
       {:ok, %{data: %{project_id: project_id, user_id: user_id}}} ->
         {:ok, %{project_id: project_id, user_id: user_id}}
@@ -124,44 +108,25 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     end
   end
 
-  defp key_owner(_api_key), do: {:error, "no Kaapi api_key stored"}
+  defp verify_api_key(_api_key), do: {:error, "no Kaapi api_key stored"}
 
-  @spec check_organization_user(non_neg_integer(), map()) :: {:ok, map()} | {:error, any()}
-  defp check_organization_user(
-         organization_id,
-         %{project_id: project_id, user_id: user_id} = owner
-       ) do
-    shortcode = Partners.get_organization!(organization_id).shortcode
-    pattern = ~r/^#{Regex.escape(shortcode)}_user\.[0-9a-f]+@kaapi\.org$/i
-
-    with {:ok, %{data: users}} when is_list(users) <- ApiClient.list_project_users(project_id) do
-      case Enum.filter(users, &(is_binary(&1[:email]) and Regex.match?(pattern, &1[:email]))) do
-        [%{user_id: ^user_id, email: email}] ->
-          {:ok, Map.put(owner, :email, email)}
-
-        [%{user_id: other_id, email: email}] ->
-          {:error,
-           "current key belongs to user #{user_id}, not the org user #{email} (#{other_id})"}
-
-        [] ->
-          {:error, "no #{shortcode}_user.<hex>@kaapi.org user linked to project #{project_id}"}
-
-        matches ->
-          {:error, "#{length(matches)} #{shortcode}_user users linked to project #{project_id}"}
-      end
-    else
-      {:ok, _body} -> {:error, "unexpected user-projects response"}
+  @spec create_api_key(non_neg_integer(), non_neg_integer()) ::
+          {:ok, String.t()} | {:error, any()}
+  defp create_api_key(project_id, user_id) do
+    case ApiClient.create_api_key(project_id, user_id) do
+      {:ok, %{data: %{key: api_key}}} -> {:ok, api_key}
+      {:ok, _body} -> {:error, "unexpected create response"}
       error -> error
     end
   end
 
-  @spec save_key(non_neg_integer(), String.t()) :: {:ok, Credential.t()} | {:error, any()}
-  defp save_key(organization_id, new_key) do
+  @spec save_api_key(non_neg_integer(), String.t()) :: {:ok, Credential.t()} | {:error, any()}
+  defp save_api_key(organization_id, api_key) do
     with {:ok, credential} <-
            Partners.get_credential(%{organization_id: organization_id, shortcode: "kaapi"}),
          {:ok, credential} <-
            credential
-           |> Credential.changeset(%{secrets: Map.put(credential.secrets, "api_key", new_key)})
+           |> Credential.changeset(%{secrets: Map.put(credential.secrets, "api_key", api_key)})
            |> Repo.update() do
       organization = Partners.get_organization!(organization_id)
       Partners.remove_organization_cache(organization.id, organization.shortcode)
@@ -169,15 +134,15 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     end
   end
 
-  @spec normalize(any()) :: result()
-  defp normalize({:ok, owner}), do: {:ok, owner}
-  defp normalize({:error, %{status: status}}), do: {:error, "Kaapi HTTP #{status}"}
-  defp normalize({:error, reason}) when is_binary(reason), do: {:error, reason}
-  defp normalize(other), do: {:error, Glific.SafeLog.safe_inspect(other)}
+  @spec format_result(any()) :: result()
+  defp format_result({:ok, project_user}), do: {:ok, project_user}
+  defp format_result({:error, %{status: status}}), do: {:error, "Kaapi HTTP #{status}"}
+  defp format_result({:error, reason}) when is_binary(reason), do: {:error, reason}
+  defp format_result(other), do: {:error, Glific.SafeLog.safe_inspect(other)}
 
-  @spec run_safely(non_neg_integer(), Keyword.t()) :: result()
-  defp run_safely(organization_id, opts) do
-    run(organization_id, opts)
+  @spec run_safely(non_neg_integer()) :: result()
+  defp run_safely(organization_id) do
+    run(organization_id)
   rescue
     error ->
       Glific.log_exception(%RuntimeError{
@@ -189,20 +154,19 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
       {:error, Exception.message(error)}
   end
 
-  @spec log_result(non_neg_integer(), result(), Keyword.t()) :: :ok
-  defp log_result(organization_id, {:ok, owner}, opts) do
-    action = if Keyword.get(opts, :dry_run, false), do: "verified", else: "rotated"
-
+  @spec log_result(non_neg_integer(), result()) :: :ok
+  defp log_result(organization_id, {:ok, project_user}) do
     Logger.info(
-      "RotateKaapiApiKeys org=#{organization_id} #{action} project_id=#{owner.project_id} user_id=#{owner.user_id} email=#{owner.email}"
+      "RotateKaapiApiKeys org=#{organization_id} rotated project_id=#{project_user.project_id} user_id=#{project_user.user_id}"
     )
   end
 
-  defp log_result(organization_id, {:error, reason}, _opts),
+  defp log_result(organization_id, {:error, reason}),
     do: Logger.warning("RotateKaapiApiKeys org=#{organization_id} failed: #{reason}")
 
   @spec tally(map(), non_neg_integer(), result()) :: map()
-  defp tally(acc, _organization_id, {:ok, _owner}), do: Map.update!(acc, :rotated, &(&1 + 1))
+  defp tally(acc, _organization_id, {:ok, _project_user}),
+    do: Map.update!(acc, :rotated, &(&1 + 1))
 
   defp tally(acc, organization_id, {:error, reason}),
     do: Map.update!(acc, :failed, &(&1 ++ [%{organization_id: organization_id, reason: reason}]))
