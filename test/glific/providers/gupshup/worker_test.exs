@@ -235,14 +235,6 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
   end
 
   describe "session messages" do
-    setup %{organization_id: organization_id} do
-      on_exit(fn ->
-        FunWithFlags.disable(:is_gupshup_v3_session_message_enabled,
-          for_actor: %{organization_id: organization_id}
-        )
-      end)
-    end
-
     test "are sent through V3 in Meta's format when the flag is on",
          %{organization_id: organization_id, contact: contact} do
       FunWithFlags.enable(:is_gupshup_v3_session_message_enabled,
@@ -278,6 +270,10 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
       sent_message = Messages.get_message!(message.id)
       assert sent_message.bsp_message_id == "gupshup-v3-session-id"
       assert sent_message.bsp_status == :enqueued
+
+      FunWithFlags.disable(:is_gupshup_v3_session_message_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
     end
 
     test "mark the message errored when V3 rejects it",
@@ -297,9 +293,18 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
 
       assert :ok = perform_send(message, contact, %{}, %{"message" => text})
       assert Messages.get_message!(message.id).bsp_status == :error
+
+      FunWithFlags.disable(:is_gupshup_v3_session_message_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
     end
 
-    test "stay on V1 when the flag is off", %{contact: contact} do
+    test "stay on V1 when the flag is off",
+         %{organization_id: organization_id, contact: contact} do
+      FunWithFlags.disable(:is_gupshup_v3_session_message_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
       Req.Test.stub(V3.ApiClient, fn _conn -> flunk("no V3 request should be sent") end)
 
       Tesla.Mock.mock(fn %{method: :post, url: url} ->
