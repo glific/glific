@@ -1,7 +1,7 @@
 defmodule Glific.Scripts.RotateKaapiApiKeys do
   @moduledoc """
-  Creates a new Kaapi API key for each organization with active Kaapi credentials and stores it
-  in the organization's `kaapi` credential.
+  Creates a new Kaapi API key for each organization with Kaapi credentials and stores it in the
+  organization's `kaapi` credential.
 
       iex> Glific.Scripts.RotateKaapiApiKeys.run(2)
       iex> Glific.Scripts.RotateKaapiApiKeys.run_all(except: [2])
@@ -13,17 +13,15 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
   alias Glific.{
     Partners,
     Partners.Credential,
-    Partners.Organization,
     Partners.Provider,
     Repo,
-    ThirdParty.Kaapi,
     ThirdParty.Kaapi.ApiClient
   }
 
   @type result :: {:ok, map()} | {:error, String.t()}
 
   @doc """
-  Rotates the Kaapi API key of every organization with active Kaapi credentials.
+  Rotates the Kaapi API key of every organization with Kaapi credentials.
   """
   @spec run_all(Keyword.t()) :: %{
           rotated: non_neg_integer(),
@@ -50,9 +48,10 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     Repo.put_organization_id(organization_id)
 
     result =
-      with {:ok, secrets} <- Kaapi.fetch_kaapi_creds(organization_id),
-           {:ok, project_user} <- verify_api_key(secrets["api_key"]) do
-        rotate_api_key(organization_id, project_user)
+      with {:ok, credential} <-
+             Partners.get_credential(%{organization_id: organization_id, shortcode: "kaapi"}),
+           {:ok, project_user} <- verify_api_key(credential.secrets["api_key"]) do
+        rotate_api_key(credential, project_user)
       end
       |> format_result()
 
@@ -61,32 +60,28 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
   end
 
   @doc """
-  Returns ids of active organizations with active Kaapi credentials.
+  Returns ids of organizations with Kaapi credentials.
   """
   @spec organization_ids() :: [non_neg_integer()]
   def organization_ids do
     from(credential in Credential,
       join: provider in Provider,
       on: provider.id == credential.provider_id,
-      join: organization in Organization,
-      on: organization.id == credential.organization_id,
       where: provider.shortcode == "kaapi",
-      where: credential.is_active == true,
-      where: organization.is_active == true,
       order_by: credential.organization_id,
       select: credential.organization_id
     )
     |> Repo.all(skip_organization_id: true)
   end
 
-  @spec rotate_api_key(non_neg_integer(), map()) :: result()
-  defp rotate_api_key(
-         organization_id,
-         %{project_id: project_id, user_id: user_id} = project_user
-       ) do
+  @spec rotate_api_key(Credential.t(), map()) :: result()
+  defp rotate_api_key(credential, %{project_id: project_id, user_id: user_id} = project_user) do
     with {:ok, api_key} <- create_api_key(project_id, user_id),
          {:ok, ^project_user} <- verify_api_key(api_key),
-         {:ok, _credential} <- save_api_key(organization_id, api_key) do
+         {:ok, _credential} <-
+           Partners.update_credential(credential, %{
+             secrets: Map.put(credential.secrets, "api_key", api_key)
+           }) do
       {:ok, project_user}
     else
       {:ok, %{project_id: _, user_id: _}} -> {:error, "new key belongs to a different project"}
@@ -100,8 +95,8 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
       {:ok, %{data: %{project_id: project_id, user_id: user_id}}} ->
         {:ok, %{project_id: project_id, user_id: user_id}}
 
-      {:ok, _body} ->
-        {:error, "unexpected verify response"}
+      {:ok, body} ->
+        {:error, "unexpected verify response: #{Glific.SafeLog.safe_inspect(body)}"}
 
       error ->
         error
@@ -114,29 +109,28 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
           {:ok, String.t()} | {:error, any()}
   defp create_api_key(project_id, user_id) do
     case ApiClient.create_api_key(project_id, user_id) do
-      {:ok, %{data: %{key: api_key}}} -> {:ok, api_key}
-      {:ok, _body} -> {:error, "unexpected create response"}
-      error -> error
+      {:ok, %{data: %{key: api_key}}} ->
+        {:ok, api_key}
+
+      {:ok, body} ->
+        {:error, "unexpected create response, fields: #{inspect(response_fields(body))}"}
+
+      error ->
+        error
     end
   end
 
-  @spec save_api_key(non_neg_integer(), String.t()) :: {:ok, Credential.t()} | {:error, any()}
-  defp save_api_key(organization_id, api_key) do
-    with {:ok, credential} <-
-           Partners.get_credential(%{organization_id: organization_id, shortcode: "kaapi"}),
-         {:ok, credential} <-
-           credential
-           |> Credential.changeset(%{secrets: Map.put(credential.secrets, "api_key", api_key)})
-           |> Repo.update() do
-      organization = Partners.get_organization!(organization_id)
-      Partners.remove_organization_cache(organization.id, organization.shortcode)
-      {:ok, credential}
-    end
-  end
+  @spec response_fields(any()) :: any()
+  defp response_fields(%{data: data}) when is_map(data), do: %{data: Map.keys(data)}
+  defp response_fields(body) when is_map(body), do: Map.keys(body)
+  defp response_fields(_body), do: :not_a_map
 
   @spec format_result(any()) :: result()
   defp format_result({:ok, project_user}), do: {:ok, project_user}
-  defp format_result({:error, %{status: status}}), do: {:error, "Kaapi HTTP #{status}"}
+
+  defp format_result({:error, %{status: status, body: body}}),
+    do: {:error, "Kaapi HTTP #{status}: #{Glific.SafeLog.safe_inspect(body)}"}
+
   defp format_result({:error, reason}) when is_binary(reason), do: {:error, reason}
   defp format_result(other), do: {:error, Glific.SafeLog.safe_inspect(other)}
 
