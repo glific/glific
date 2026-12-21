@@ -90,6 +90,27 @@ defmodule GlificWeb.Schema.Api.WaMessageTest do
     :ok
   end
 
+  defp wait_for_bsp_error(poll_id, attempts \\ 50)
+
+  defp wait_for_bsp_error(poll_id, 0), do: poll_message(poll_id)
+
+  defp wait_for_bsp_error(poll_id, attempts) do
+    case poll_message(poll_id) do
+      %WAMessage{bsp_status: :error} = message ->
+        message
+
+      _ ->
+        Process.sleep(50)
+        wait_for_bsp_error(poll_id, attempts - 1)
+    end
+  end
+
+  defp poll_message(poll_id) do
+    WAMessage
+    |> where([wa], wa.poll_id == ^poll_id)
+    |> Repo.one()
+  end
+
   defp mock_maytapi_response(status, body) do
     Tesla.Mock.mock(fn
       %Tesla.Env{
@@ -425,10 +446,7 @@ defmodule GlificWeb.Schema.Api.WaMessageTest do
 
     assert %Plug.Conn{} = post(conn, "/maytapi", @error_event)
 
-    assert %WAMessage{errors: _err, bsp_status: :error} =
-             WAMessage
-             |> where([wa], wa.poll_id == ^wa_poll.id)
-             |> Repo.one()
+    assert %WAMessage{errors: _err, bsp_status: :error} = wait_for_bsp_error(wa_poll.id)
   end
 
   test "returns a user-facing error when the group has no active managed phones",
