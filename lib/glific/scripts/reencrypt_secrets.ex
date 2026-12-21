@@ -38,6 +38,9 @@ defmodule Glific.Scripts.ReencryptSecrets do
          iex> Glific.Scripts.ReencryptSecrets.verify(organization_id: 2)
          %{credentials: [], organizations: []}
 
+         # a few organizations at once
+         iex> Glific.Scripts.ReencryptSecrets.run(organization_id: [3, 4, 5])
+
          # everything, including the platform-wide Gupshup universal token in `saas`
          iex> Glific.Scripts.ReencryptSecrets.run()
          %{
@@ -65,8 +68,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   Options for `run/1` and `verify/1`:
 
-    * `organization_id` - only that organization's rows. `saas` belongs to no organization, so
-      the result leaves it out.
+    * `organization_id` - an id or a list of ids: only those organizations' rows. `saas`
+      belongs to no organization, so the result leaves it out.
     * `dry_run` (`run/1` only) - decrypt and re-encrypt in memory and report the same counts,
       writing nothing.
 
@@ -100,21 +103,21 @@ defmodule Glific.Scripts.ReencryptSecrets do
         }
   def run(opts \\ []) do
     opts = Keyword.validate!(opts, organization_id: nil, dry_run: false)
-    organization_id = opts[:organization_id]
+    organization_ids = opts[:organization_id] |> organization_ids()
     dry_run? = opts[:dry_run]
 
     tables = %{
-      credentials: reencrypt_column("credentials", :secrets, organization_id, dry_run?),
+      credentials: reencrypt_column("credentials", :secrets, organization_ids, dry_run?),
       organizations:
-        reencrypt_column("organizations", :signature_phrase, organization_id, dry_run?)
+        reencrypt_column("organizations", :signature_phrase, organization_ids, dry_run?)
     }
 
-    case organization_id do
+    case organization_ids do
       nil ->
         saas = reencrypt_universal_tokens(dry_run?)
         Map.put(tables, :saas, saas)
 
-      _organization_id ->
+      _organization_ids ->
         tables
     end
   end
@@ -127,29 +130,29 @@ defmodule Glific.Scripts.ReencryptSecrets do
         }
   def verify(opts \\ []) do
     opts = Keyword.validate!(opts, organization_id: nil)
-    organization_id = opts[:organization_id]
+    organization_ids = opts[:organization_id] |> organization_ids()
 
     tables = %{
-      credentials: "credentials" |> column_values(:secrets, organization_id) |> stale_ids(),
+      credentials: "credentials" |> column_values(:secrets, organization_ids) |> stale_ids(),
       organizations:
-        "organizations" |> column_values(:signature_phrase, organization_id) |> stale_ids()
+        "organizations" |> column_values(:signature_phrase, organization_ids) |> stale_ids()
     }
 
-    case organization_id do
+    case organization_ids do
       nil ->
         saas = universal_tokens() |> decode_tokens() |> stale_ids()
         Map.put(tables, :saas, saas)
 
-      _organization_id ->
+      _organization_ids ->
         tables
     end
   end
 
-  @spec reencrypt_column(String.t(), atom(), non_neg_integer() | nil, boolean()) ::
+  @spec reencrypt_column(String.t(), atom(), [non_neg_integer()] | nil, boolean()) ::
           table_result()
-  defp reencrypt_column(table, column, organization_id, dry_run?) do
+  defp reencrypt_column(table, column, organization_ids, dry_run?) do
     table
-    |> column_values(column, organization_id)
+    |> column_values(column, organization_ids)
     |> Enum.map(fn {id, ciphertext} ->
       outcome =
         with {:ok, new_ciphertext} <- reencrypt(ciphertext) do
@@ -224,23 +227,30 @@ defmodule Glific.Scripts.ReencryptSecrets do
   defp persist(true = _dry_run?, _write), do: :reencrypted
   defp persist(false = _dry_run?, write), do: write.() |> written()
 
-  @spec column_values(String.t(), atom(), non_neg_integer() | nil) ::
+  @spec organization_ids(non_neg_integer() | [non_neg_integer()] | nil) ::
+          [non_neg_integer()] | nil
+  defp organization_ids(nil), do: nil
+  defp organization_ids(organization_ids) when is_list(organization_ids), do: organization_ids
+  defp organization_ids(organization_id), do: [organization_id]
+
+  @spec column_values(String.t(), atom(), [non_neg_integer()] | nil) ::
           [{non_neg_integer(), binary()}]
-  defp column_values(table, column, organization_id) do
+  defp column_values(table, column, organization_ids) do
     table
     |> where([row], not is_nil(field(row, ^column)))
-    |> for_organization(table, organization_id)
+    |> for_organizations(table, organization_ids)
     |> order_by([row], row.id)
     |> select([row], {row.id, field(row, ^column)})
     |> Repo.all(skip_organization_id: true)
   end
 
-  @spec for_organization(Ecto.Query.t(), String.t(), non_neg_integer() | nil) :: Ecto.Query.t()
-  defp for_organization(query, _table, nil), do: query
+  @spec for_organizations(Ecto.Query.t(), String.t(), [non_neg_integer()] | nil) ::
+          Ecto.Query.t()
+  defp for_organizations(query, _table, nil), do: query
 
-  defp for_organization(query, table, organization_id) do
+  defp for_organizations(query, table, organization_ids) do
     organization_column = Map.fetch!(@organization_column, table)
-    where(query, [row], field(row, ^organization_column) == ^organization_id)
+    where(query, [row], field(row, ^organization_column) in ^organization_ids)
   end
 
   @spec universal_tokens() :: [{non_neg_integer(), String.t()}]

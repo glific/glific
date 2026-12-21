@@ -141,6 +141,27 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert other_credential.id in ReencryptSecrets.verify().credentials
   end
 
+  test "run/1 accepts a list of organization ids", %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, credential.id)
+    organization = Fixtures.organization_fixture()
+
+    "organizations"
+    |> where([organization_row], organization_row.id == ^organization.id)
+    |> Repo.update_all(
+      [set: [signature_phrase: encrypt_with_old_key("signature phrase")]],
+      skip_organization_id: true
+    )
+
+    organization_ids = [organization_id, organization.id]
+
+    assert %{credentials: %{failed: []}, organizations: %{failed: []}} =
+             ReencryptSecrets.run(organization_id: organization_ids)
+
+    assert %{credentials: [], organizations: []} =
+             ReencryptSecrets.verify(organization_id: organization_ids)
+  end
+
   test "run/1 rejects an unknown option" do
     assert_raise ArgumentError, fn -> ReencryptSecrets.run(org_id: 1) end
   end
