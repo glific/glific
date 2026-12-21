@@ -27,7 +27,6 @@ defmodule Glific.Fixtures do
     Contacts.Contact,
     Contacts.ContactIdentity,
     Contacts.ContactsField,
-    Extensions.Extension,
     Flows,
     Flows.ContactField,
     Flows.Flow,
@@ -965,31 +964,6 @@ defmodule Glific.Fixtures do
       |> ContactField.create_contact_field()
 
     contacts_field
-  end
-
-  @doc false
-  @spec extension_fixture(map()) :: Extension.t()
-  def extension_fixture(attrs) do
-    valid_attrs = %{
-      code: """
-      defmodule Glific.Test.ExtensionFixture do
-        def default_phone() do
-          %{phone: 9876543210}
-        end
-      end
-      """,
-      is_active: true,
-      module: "Glific.Test.Extension",
-      name: "Test extension",
-      organization_id: attrs.organization_id
-    }
-
-    {:ok, extension} =
-      valid_attrs
-      |> Map.merge(attrs)
-      |> Extension.create_extension()
-
-    extension
   end
 
   @doc false
