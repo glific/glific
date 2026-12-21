@@ -956,7 +956,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             started_at: BigQuery.format_date(row.started_at, organization_id),
             completed_at: BigQuery.format_date(row.completed_at, organization_id),
             inserted_at: BigQuery.format_date(row.inserted_at, organization_id),
-            updated_at: BigQuery.format_date(row.updated_at, organization_id)
+            updated_at: BigQuery.format_date(row.updated_at, organization_id),
+            channel: row.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1215,7 +1216,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             keywords: BigQuery.format_json(row.flow.keywords),
             status: row.status,
             revision: BigQuery.format_json(row.definition),
-            tag: if(!is_nil(row.flow.tag), do: row.flow.tag.label)
+            tag: if(!is_nil(row.flow.tag), do: row.flow.tag.label),
+            channel: row.flow.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1346,7 +1348,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             inserted_at: BigQuery.format_date(row.inserted_at, organization_id),
             updated_at: BigQuery.format_date(row.updated_at, organization_id),
             reason: row.reason,
-            flow_name: row.flow.name
+            flow_name: row.flow.name,
+            channel: row.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1805,7 +1808,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
         started_at: mb.started_at,
         completed_at: mb.completed_at,
         inserted_at: mb.inserted_at,
-        updated_at: mb.updated_at
+        updated_at: mb.updated_at,
+        channel: mb.channel
       })
       |> where([mb], mb.organization_id == ^organization_id)
       |> apply_action_clause(attrs)

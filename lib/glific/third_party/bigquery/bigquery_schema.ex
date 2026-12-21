@@ -1321,6 +1321,12 @@ defmodule Glific.BigQuery.Schema do
         name: "tag",
         type: "STRING",
         mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the flow runs on, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
+        mode: "NULLABLE"
       }
     ]
   end
@@ -1498,6 +1504,12 @@ defmodule Glific.BigQuery.Schema do
       %{
         description: "Reason behind the flow killed",
         name: "reason",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the flow run went through, e.g. whatsapp or web",
+        name: "channel",
         type: "STRING",
         mode: "NULLABLE"
       }
@@ -2460,6 +2472,12 @@ defmodule Glific.BigQuery.Schema do
         description: "Time when the record entry was made on bigquery",
         name: "bq_inserted_at",
         type: "DATETIME",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the broadcast runs on, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
         mode: "NULLABLE"
       }
     ]
