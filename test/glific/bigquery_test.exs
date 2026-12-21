@@ -13,6 +13,7 @@ defmodule Glific.BigQueryTest do
     Communications.WebMessage,
     Contacts.Contact,
     Contacts.ContactHistory,
+    Contacts.ContactIdentity,
     Flows.Flow,
     Flows.FlowResult,
     Flows.FlowRevision,
@@ -1140,6 +1141,65 @@ defmodule Glific.BigQueryTest do
       assert %{"json" => exported} = Enum.find(rows, &(&1["json"]["id"] == exported_id))
       assert exported["channel"] == "web"
     end
+  end
+
+  test "contact_identities is exported from ContactIdentity with its own schema" do
+    assert BigQuery.get_table_struct("contact_identities") == ContactIdentity
+
+    names = Enum.map(Schema.contact_identity_schema(), & &1.name)
+    assert ["id", "contact_id", "phone", "channel", "identifier"] -- names == []
+  end
+
+  test "queue_table_data/3 exports contact identities with their channel and consent",
+       %{organization_id: organization_id} do
+    optin_time = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    identity =
+      contact_identity_fixture(%{
+        identifier: "ravi_web",
+        optin_status: true,
+        optin_time: optin_time,
+        optin_method: "web"
+      })
+
+    BigQuery.insert_bigquery_jobs(organization_id)
+    test_pid = self()
+
+    Tesla.Mock.mock(fn
+      %Tesla.Env{method: :post, url: url} = env ->
+        table = url |> String.split("/tables/") |> List.last() |> String.split("/") |> hd()
+        send(test_pid, {:insert_body, table, Jason.decode!(env.body)})
+
+        %Tesla.Env{
+          status: 200,
+          body:
+            Poison.encode!(%GoogleApi.BigQuery.V2.Model.TableDataInsertAllResponse{
+              kind: "bigquery#tableDataInsertAllResponse",
+              insertErrors: nil
+            })
+        }
+    end)
+
+    assert :ok =
+             BigQueryWorker.queue_table_data("contact_identities", organization_id, %{
+               action: :insert,
+               min_id: identity.id - 1,
+               max_id: identity.id
+             })
+
+    assert_receive {:insert_body, "contact_identities", %{"rows" => rows}}
+    assert %{"json" => exported} = Enum.find(rows, &(&1["json"]["id"] == identity.id))
+
+    assert %{
+             "contact_id" => contact_id,
+             "channel" => "web",
+             "identifier" => "ravi_web",
+             "optin_status" => true,
+             "optin_method" => "web"
+           } = exported
+
+    assert contact_id == identity.contact_id
+    assert exported["optin_time"] != nil
   end
 
   test "queue_table_data/3 JSON-encodes list and map profile field values", %{

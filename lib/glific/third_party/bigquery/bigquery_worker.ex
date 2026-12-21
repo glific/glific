@@ -36,6 +36,7 @@ defmodule Glific.BigQuery.BigQueryWorker do
     Contacts,
     Contacts.Contact,
     Contacts.ContactHistory,
+    Contacts.ContactIdentity,
     Contacts.ContactsField,
     Flows,
     Flows.Flow,
@@ -106,6 +107,7 @@ defmodule Glific.BigQuery.BigQueryWorker do
 
     list_of_table = [
       "contacts",
+      "contact_identities",
       "contacts_fields",
       "contacts_groups",
       "contacts_wa_groups",
@@ -1126,6 +1128,44 @@ defmodule Glific.BigQuery.BigQueryWorker do
     :ok
   end
 
+  defp queue_table_data("contact_identities", organization_id, attrs) do
+    Logger.debug(
+      "fetching contact_identities data for org_id: #{organization_id} to send on bigquery with attrs: #{SafeLog.safe_inspect(attrs)}"
+    )
+
+    fetch_data("contact_identities", organization_id, attrs)
+    |> Enum.reduce(
+      [],
+      fn row, acc ->
+        [
+          %{
+            id: row.id,
+            contact_id: row.contact_id,
+            phone: if(!is_nil(row.contact), do: row.contact.phone),
+            channel: row.channel,
+            identifier: row.identifier,
+            optin_time: BigQuery.format_date(row.optin_time, organization_id),
+            optin_status: row.optin_status,
+            optin_method: row.optin_method,
+            optout_time: BigQuery.format_date(row.optout_time, organization_id),
+            optout_method: row.optout_method,
+            bsp_status: row.bsp_status,
+            last_message_at: BigQuery.format_date(row.last_message_at, organization_id),
+            inserted_at: BigQuery.format_date(row.inserted_at, organization_id),
+            updated_at: BigQuery.format_date(row.updated_at, organization_id)
+          }
+          |> Map.merge(bq_fields(organization_id))
+          |> then(&%{json: &1})
+          | acc
+        ]
+      end
+    )
+    |> Enum.chunk_every(100)
+    |> Enum.each(&make_job(&1, :contact_identities, organization_id, attrs))
+
+    :ok
+  end
+
   defp queue_table_data("organizations", organization_id, attrs) do
     Logger.debug(
       "fetching organizations data for org_id: #{organization_id} to send on bigquery with attrs: #{SafeLog.safe_inspect(attrs)}"
@@ -1901,6 +1941,14 @@ defmodule Glific.BigQuery.BigQueryWorker do
   defp get_query("contact_histories", organization_id, attrs),
     do:
       ContactHistory
+      |> where([c], c.organization_id == ^organization_id)
+      |> apply_action_clause(attrs)
+      |> order_by([c], [c.inserted_at, c.id])
+      |> preload([:contact])
+
+  defp get_query("contact_identities", organization_id, attrs),
+    do:
+      ContactIdentity
       |> where([c], c.organization_id == ^organization_id)
       |> apply_action_clause(attrs)
       |> order_by([c], [c.inserted_at, c.id])

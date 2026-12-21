@@ -35,6 +35,7 @@ defmodule Glific.BigQuery do
     Certificates.IssuedCertificate,
     Contacts.Contact,
     Contacts.ContactHistory,
+    Contacts.ContactIdentity,
     Contacts.ContactsField,
     Flows,
     Flows.FlowCount,
@@ -84,6 +85,7 @@ defmodule Glific.BigQuery do
   @bigquery_tables %{
     "contacts" => :contact_schema,
     "contact_histories" => :contact_history_schema,
+    "contact_identities" => :contact_identity_schema,
     "contacts_fields" => :contact_fields_schema,
     "contacts_groups" => :contact_groups_schema,
     "contacts_wa_groups" => :contacts_wa_group_schema,
@@ -151,6 +153,7 @@ defmodule Glific.BigQuery do
     "whatsapp_forms_responses" => ["inserted_at", "contact_phone"],
     "issued_certificates" => ["inserted_at", "phone"],
     "contacts" => ["phone"],
+    "contact_identities" => ["contact_id", "channel"],
     "contacts_groups" => ["group_id", "contact_id"],
     "contacts_wa_groups" => ["group_id", "phone"],
     "wa_groups_phones" => ["wa_group_id"],
@@ -286,6 +289,7 @@ defmodule Glific.BigQuery do
 
   @table_lookup %{
     "contact_histories" => ContactHistory,
+    "contact_identities" => ContactIdentity,
     "contacts" => Contact,
     "contacts_fields" => ContactsField,
     "contacts_groups" => ContactGroup,
