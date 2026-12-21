@@ -34,8 +34,9 @@ docs: |
   Validation returns two kinds of problem:
 
   - **Blocking** (`blocking: true`): the flow uses something its channel can't run, such as a
-    WhatsApp template, a WhatsApp group action or a split by collection in a `WEB` flow, or a
-    sub-flow on another channel. Nothing is published.
+    WhatsApp template, a WhatsApp group action or a split by collection in a `WEB` flow.
+    Nothing is published. Entering a sub-flow of another channel is allowed: the sub-flow runs
+    on the channel of the flow that entered it.
   - **Non-blocking** (`blocking: false`), with `category` `Warning` or `Critical`: for example
     dangling nodes, missing translations, an empty flow, or contacts waiting on a node that
     was deleted. **The flow is still published**, but the result has `success: false` and

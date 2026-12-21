@@ -29,21 +29,6 @@ defmodule Glific.Flows.Channels.Web do
     |> validate_router(node.router, node.uuid)
   end
 
-  @doc """
-  Refuses a sub-flow that does not itself run on the web channel.
-  """
-  @impl true
-  @spec validate_sub_flow(map(), list(), Ecto.UUID.t() | nil) :: list()
-  def validate_sub_flow(%{channel: :web}, errors, _node_uuid), do: errors
-
-  def validate_sub_flow(sub_flow, errors, node_uuid),
-    do:
-      refuse(
-        errors,
-        ~s(Entering the sub-flow "#{sub_flow.name}", which runs on WhatsApp),
-        node_uuid
-      )
-
   @spec validate_router(list(), map() | nil, Ecto.UUID.t() | nil) :: list()
   defp validate_router(errors, nil, _node_uuid), do: errors
 

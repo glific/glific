@@ -522,7 +522,7 @@ defmodule Glific.FLowsTest do
       end
     end
 
-    test "publish_flow/2 refuses a web flow that enters a whatsapp sub-flow",
+    test "publish_flow/2 publishes a web flow that enters a whatsapp sub-flow",
          %{organization_id: organization_id} = _attrs do
       user = Repo.get_current_user()
 
@@ -556,16 +556,6 @@ defmodule Glific.FLowsTest do
 
       {:ok, _revision} =
         revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
-
-      assert {:errors, errors} = Flows.publish_flow(parent, user.id)
-
-      assert Enum.any?(errors, fn error ->
-               error.blocking and
-                 String.contains?(error.message, "Entering the sub-flow")
-             end)
-
-      set_channel(sub_flow, :web)
-      Glific.Caches.remove(organization_id, [parent.uuid, sub_flow.uuid])
 
       assert {:ok, %Flow{}} = Flows.publish_flow(parent, user.id)
     end
@@ -991,12 +981,12 @@ defmodule Glific.FLowsTest do
 
       assert Enum.all?(warnings, fn warning ->
                warning.category == "Warning" and
-                 (warning.message in [
-                    "Sending a WhatsApp template (HSM)",
-                    "Sending a WhatsApp group poll",
-                    "Updating a WhatsApp group field",
-                    "Splitting by collection"
-                  ] or String.starts_with?(warning.message, "Entering the sub-flow"))
+                 warning.message in [
+                   "Sending a WhatsApp template (HSM)",
+                   "Sending a WhatsApp group poll",
+                   "Updating a WhatsApp group field",
+                   "Splitting by collection"
+                 ]
              end)
     end
 
@@ -1053,8 +1043,9 @@ defmodule Glific.FLowsTest do
       from_loaded_flow = Channels.validate_nodes(:web, loaded_flow.nodes)
       from_definition = Channels.validate_definition(:web, definition)
 
-      assert length(from_definition) == 5
+      assert length(from_definition) == 4
       assert Enum.sort(from_definition) == Enum.sort(from_loaded_flow)
+      refute Enum.any?(from_definition, &String.starts_with?(elem(&1, 2), "Entering"))
     end
 
     test "channel_warnings/2 records no notification for a template that no longer exists" do
