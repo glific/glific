@@ -61,6 +61,7 @@ defmodule GlificWeb.Schema do
   import_types(__MODULE__.WaGroupTypes)
   import_types(__MODULE__.AssistantTypes)
   import_types(__MODULE__.AssistantChatTypes)
+  import_types(__MODULE__.LlmCallTypes)
   import_types(__MODULE__.PromptGeneratorTypes)
   import_types(__MODULE__.AIEvaluationTypes)
   import_types(__MODULE__.GuardrailTypes)
@@ -70,6 +71,7 @@ defmodule GlificWeb.Schema do
   import_types(__MODULE__.WhatsappFormResponseTypes)
   import_types(__MODULE__.WhatsappFormsRevisionTypes)
   import_types(__MODULE__.AskGlificTypes)
+  import_types(__MODULE__.WrappedTypes)
 
   query do
     import_fields(:profile_queries)
@@ -139,6 +141,8 @@ defmodule GlificWeb.Schema do
 
     import_fields(:assistant_queries)
 
+    import_fields(:llm_call_queries)
+
     import_fields(:wa_poll_queries)
 
     import_fields(:certificate_queries)
@@ -154,6 +158,8 @@ defmodule GlificWeb.Schema do
     import_fields(:ask_glific_queries)
 
     import_fields(:prompt_generator_queries)
+
+    import_fields(:glific_wrapped_queries)
   end
 
   mutation do

@@ -14,4 +14,7 @@ docs:
 
     Needs the `superset_enabled` feature flag for the organization, set by a Glific admin. Any
     logged-in user can call it.
+
+    **Get the year in review** returns an organization's yearly totals and top flows,
+    templates, contact and staff member, for a year-in-review page.
   type: text/markdown

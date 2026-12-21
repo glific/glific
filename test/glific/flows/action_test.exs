@@ -2534,19 +2534,15 @@ defmodule Glific.Flows.ActionTest do
     end
   end
 
-  describe "validate_expressions/3 — action expression guard" do
-    setup %{organization_id: organization_id} do
-      %{flow: %{organization_id: organization_id}}
-    end
-
-    test "flags disallowed code in a set_run_result value", %{flow: flow} do
+  describe "validate_expressions/2 — action expression guard" do
+    test "flags disallowed code in a set_run_result value" do
       action = %Action{type: "set_run_result", value: ~s|<%= System.cmd("id", []) %>|}
 
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Action value has an unsupported expression"
     end
 
-    test "flags disallowed code in enter_flow / interactive / template expressions", %{flow: flow} do
+    test "flags disallowed code in enter_flow / interactive / template expressions" do
       payload = ~s|<%= System.cmd("id", []) %>|
 
       for {field, label} <- [
@@ -2554,31 +2550,25 @@ defmodule Glific.Flows.ActionTest do
             {:interactive_template_expression, "Interactive template expression"}
           ] do
         action = struct(Action, [{:type, "some_type"}, {field, payload}])
-        assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+        assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
         assert message =~ label
       end
 
       templating = %Glific.Flows.Templating{expression: payload}
       action = %Action{type: "send_msg", templating: templating}
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Message template expression has an unsupported expression"
     end
 
     test "surfaces the specific interpreter reason to the author" do
-      # Fresh org so the ETS-cached flag never leaks into the shared org-1 tests;
-      # the DB write rolls back with the SQL sandbox (mirrors glific_test.exs).
-      organization = Fixtures.organization_fixture()
-      FunWithFlags.enable(:safe_expressions, for_actor: %{organization_id: organization.id})
-
-      flow = %{organization_id: organization.id}
       action = %Action{type: "set_run_result", value: ~s|<%= System.cmd("id", []) %>|}
 
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Action value has an unsupported expression:"
       assert message =~ "System.cmd/2"
     end
 
-    test "ignores non-string values (set_contact_profile stores a map)", %{flow: flow} do
+    test "ignores non-string values (set_contact_profile stores a map)" do
       # action.value is not always a string: set_contact_profile holds a map. It is
       # never evaluated as an expression, so validating it must not flag the flow.
       action = %Action{
@@ -2586,21 +2576,21 @@ defmodule Glific.Flows.ActionTest do
         value: %{"name" => "@results.name", "type" => "@results.role"}
       }
 
-      assert Action.validate_expressions(action, [], flow) == []
+      assert Action.validate_expressions(action, []) == []
     end
 
-    test "allows safe expressions and blank fields", %{flow: flow} do
+    test "allows safe expressions and blank fields" do
       safe = %Action{type: "set_run_result", value: "<%= 5 * 60 %>"}
-      assert Action.validate_expressions(safe, [], flow) == []
+      assert Action.validate_expressions(safe, []) == []
 
       blank = %Action{type: "set_run_result", value: nil}
-      assert Action.validate_expressions(blank, [], flow) == []
+      assert Action.validate_expressions(blank, []) == []
 
       plain = %Action{type: "set_run_result", value: "just some text"}
-      assert Action.validate_expressions(plain, [], flow) == []
+      assert Action.validate_expressions(plain, []) == []
     end
 
-    test "flags disallowed code in a set_run_results row value", %{flow: flow} do
+    test "flags disallowed code in a set_run_results row value" do
       action = %Action{
         type: "set_run_results",
         run_results: [
@@ -2609,7 +2599,7 @@ defmodule Glific.Flows.ActionTest do
         ]
       }
 
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Result value for video_code has an unsupported expression"
     end
   end

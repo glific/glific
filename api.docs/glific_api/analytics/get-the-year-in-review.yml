@@ -1,0 +1,117 @@
+info:
+  name: Get the year in review
+  type: graphql
+  seq: 2
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      query wrapped($year: Int) {
+        wrapped(year: $year) {
+          year
+          source
+          complete
+          messages
+          inbound
+          outbound
+          hsm
+          newContacts
+          flowsStarted
+          flowsCompleted
+          messagesPercentile
+          busiestMonth
+          busiestMonthMessages
+          busiestDay
+          busiestDayMessages
+          busiestHour
+          contactsReached
+          contactsResponded
+          topFlows {
+            id
+            name
+            contacts
+            messages
+          }
+          topTemplates {
+            label
+            sends
+          }
+          topContact {
+            name
+            phone
+            messages
+          }
+          topStaff {
+            name
+            messages
+          }
+        }
+      }
+    variables: |-
+      {
+        "year": 2026
+      }
+  auth: inherit
+
+docs: |
+  Returns the organization's stored year in review (1 January to 30 November), or `null` if it
+  hasn't been generated. The rankings (`contactsReached`, `contactsResponded`, `topFlows`,
+  `topTemplates`, `topContact`, `topStaff`) are `null` for organizations without BigQuery.
+
+  **Role:** staff
+
+  ## Arguments
+
+  | Argument | Type  | Required | Description                                                   |
+  | -------- | ----- | -------- | ------------------------------------------------------------- |
+  | `year`   | `Int` | No       | From 2020 to the current year. Defaults to the current year.   |
+
+  `source` is `bigquery`, `stats` (no BigQuery or no messages) or `bigquery_error` (`complete`
+  is `false`).
+  `busiestHour` is 0–23 in the organization's timezone.
+  `messagesPercentile` is the share of organizations that sent fewer messages that year.
+  `topContact.phone` is masked.
+
+  ## Example response
+
+  ```json
+  {
+    "data": {
+      "wrapped": {
+        "year": 2026,
+        "source": "bigquery",
+        "complete": true,
+        "messages": 184230,
+        "inbound": 61200,
+        "outbound": 123030,
+        "hsm": 20450,
+        "newContacts": 5320,
+        "flowsStarted": 41200,
+        "flowsCompleted": 28700,
+        "messagesPercentile": 87,
+        "busiestMonth": "2026-07-01",
+        "busiestMonthMessages": 24310,
+        "busiestDay": "2026-07-14",
+        "busiestDayMessages": 3120,
+        "busiestHour": 19,
+        "contactsReached": 9100,
+        "contactsResponded": 6400,
+        "topFlows": [
+          { "id": "12", "name": "Registration", "contacts": 4200, "messages": 38100 }
+        ],
+        "topTemplates": [
+          { "label": "Weekly reminder", "sends": 9800 }
+        ],
+        "topContact": { "name": "Asha", "phone": "9198765*****", "messages": 412 },
+        "topStaff": { "name": "Ravi", "messages": 2300 }
+      }
+    }
+  }
+  ```
+
+  ## Errors
+
+  A user without the staff role gets a top-level `Unauthorized` error. A `year` outside the
+  allowed range gets a top-level `Year must be between 2020 and <current year>` error.

@@ -71,7 +71,7 @@ defmodule Glific.PartnersTest do
 
     test "list_providers/0 returns all providers" do
       _provider = provider_fixture()
-      assert length(Partners.list_providers()) >= 1
+      assert [_ | _] = Partners.list_providers()
     end
 
     test "list_providers/1 with multiple provider filteres" do
@@ -483,7 +483,7 @@ defmodule Glific.PartnersTest do
 
     test "list_organizations/0 returns all organizations" do
       _organization = Fixtures.organization_fixture()
-      assert length(Partners.list_organizations()) >= 1
+      assert [_ | _] = Partners.list_organizations()
     end
 
     test "count_organizations/0 returns count of all organizations" do
@@ -2709,7 +2709,7 @@ defmodule Glific.PartnersTest do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
 
       assert {:ok, %{partner_app_token: "new-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "update_credential/2 keeps the stored app token when the app id is unchanged",

@@ -72,7 +72,7 @@ defmodule Glific.Flows.Wait do
   """
   @spec validate(Wait.t(), Keyword.t(), map()) :: Keyword.t()
   def validate(wait, errors, flow) do
-    errors = validate_expression(wait, errors, flow.organization_id)
+    errors = validate_expression(wait, errors)
 
     cond do
       is_nil(wait.seconds) ->
@@ -93,9 +93,9 @@ defmodule Glific.Flows.Wait do
   # The wait timeout expression is evaluated at runtime, so it must clear the same
   # publish-time guard as every other flow expression. Runs regardless of
   # `seconds` because a dynamic wait carries an expression with `seconds` nil.
-  @spec validate_expression(Wait.t(), Keyword.t(), non_neg_integer()) :: Keyword.t()
-  defp validate_expression(%{expression: expression}, errors, organization_id) do
-    case Glific.validate_flow_expression(expression, organization_id) do
+  @spec validate_expression(Wait.t(), Keyword.t()) :: Keyword.t()
+  defp validate_expression(%{expression: expression}, errors) do
+    case Glific.validate_flow_expression(expression) do
       :ok ->
         errors
 

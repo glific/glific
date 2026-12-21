@@ -27,7 +27,7 @@ defmodule GlificWeb.Schema.TicketTest do
     assert {:ok, query_data} = result
 
     tickets = get_in(query_data, [:data, "tickets"])
-    assert length(tickets) > 0
+    assert [_ | _] = tickets
 
     res =
       tickets

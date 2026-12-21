@@ -112,7 +112,7 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
         get_auth_token(conn, token)
         |> get("/flow-editor/fields", %{})
 
-      assert length(json_response(conn, 200)["results"]) > 0
+      assert [_ | _] = json_response(conn, 200)["results"]
     end
 
     test "fields with scope group", %{conn: conn, access_token: token} do
