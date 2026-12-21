@@ -283,6 +283,23 @@ defmodule Glific.Flows.ContactField do
     end
   end
 
+  @doc """
+  Create or update contact field
+  """
+  @spec maybe_create_contact_field(map()) ::
+          {:ok, ContactsField.t()} | {:error, Ecto.Changeset.t()}
+  def maybe_create_contact_field(attrs) do
+    case Repo.get_by(ContactsField, %{shortcode: attrs.shortcode, scope: attrs.scope},
+           organization_id: attrs.organization_id
+         ) do
+      nil ->
+        create_contact_field(attrs)
+
+      contact_field ->
+        update_contacts_field(contact_field, attrs)
+    end
+  end
+
   # Flow runs only register a missing field. A label change on an existing field is an
   # admin rename (update_contacts_field/2), which rewrites the label on every record.
   @spec insert_contacts_field_if_missing(map()) :: :ok

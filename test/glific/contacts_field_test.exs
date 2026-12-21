@@ -270,6 +270,23 @@ defmodule Glific.ContactsFieldTest do
     assert WAGroups.get_wa_group!(wa_group.id).fields["old"] == nil
   end
 
+  test "maybe_create_contact_field/1 creates and updates the same field", %{
+    organization_id: organization_id
+  } do
+    attrs = %{
+      name: "District",
+      shortcode: "district",
+      scope: :contact,
+      organization_id: organization_id
+    }
+
+    assert {:ok, %ContactsField{id: id, name: "District"}} =
+             ContactField.maybe_create_contact_field(attrs)
+
+    assert {:ok, %ContactsField{id: ^id, name: "School District"}} =
+             ContactField.maybe_create_contact_field(%{attrs | name: "School District"})
+  end
+
   test "do_add_contact_field/6 registers a field that does not exist yet", %{
     organization_id: organization_id
   } do
