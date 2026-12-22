@@ -23,8 +23,6 @@ defmodule Glific.GCS do
     WAGroup.WAMessage
   }
 
-  @endpoint "https://storage.googleapis.com/storage/v1/b"
-
   # Distinctive marker stored in message_media.gcs_error for a *permanent* provider
   # failure (invalid/expired media id). base_query/1 skips only rows whose gcs_error
   # matches this — other (transient) errors are recorded on the row for visibility
@@ -215,35 +213,6 @@ defmodule Glific.GCS do
   end
 
   @doc """
-  Enabling bucket logging for the specified organization
-  """
-  @spec enable_bucket_logs(non_neg_integer()) :: {:ok, String.t()} | {:error, String.t()}
-  def enable_bucket_logs(org_id) do
-    case bucket_name(org_id) do
-      nil ->
-        Logger.error("Bucket name not found for organization ID: #{org_id}")
-        {:error, "Bucket name not found"}
-
-      bucket_name ->
-        log_bucket = "#{bucket_name}-logs"
-        log_object_prefix = "log_object_prefix"
-
-        case do_enable_bucket_logs(bucket_name, log_bucket, log_object_prefix) do
-          {:ok, _result} ->
-            Logger.info("Bucket logging enabled successfully for bucket: #{bucket_name}")
-            {:ok, "Bucket logging enabled successfully"}
-
-          {:error, error} ->
-            Logger.error(
-              "Failed to enable bucket logging for bucket: #{bucket_name}. Error: #{Glific.SafeLog.safe_inspect(error)}"
-            )
-
-            {:error, error}
-        end
-    end
-  end
-
-  @doc """
   Sending a weekly gcs media sync report
 
   We take the data from the last week.
@@ -264,37 +233,6 @@ defmodule Glific.GCS do
     end
 
     :ok
-  end
-
-  @spec do_enable_bucket_logs(String.t(), String.t(), String.t()) ::
-          {:ok, any()} | {:error, any()}
-  defp do_enable_bucket_logs(bucket_name, log_bucket, log_object_prefix) do
-    url = "#{@endpoint}/#{bucket_name}"
-
-    body = %{
-      "logging" => %{
-        "logBucket" => log_bucket,
-        "logObjectPrefix" => log_object_prefix
-      }
-    }
-
-    middleware = [
-      Tesla.Middleware.JSON,
-      {Tesla.Middleware.Headers, [{"Content-Type", "application/json"}]}
-    ]
-
-    client = Tesla.client(middleware)
-
-    case Tesla.patch(client, url, body) do
-      {:ok, %Tesla.Env{status: 200, body: response_body}} ->
-        {:ok, response_body}
-
-      {:ok, %Tesla.Env{status: status_code, body: response_body}} ->
-        {:error, %{status_code: status_code, body: response_body}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
   end
 
   @spec generate_media_sync_data :: list(map())
