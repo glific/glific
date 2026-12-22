@@ -36,6 +36,7 @@ defmodule Glific.BigQuery.BigQueryWorker do
     Contacts,
     Contacts.Contact,
     Contacts.ContactHistory,
+    Contacts.ContactIdentity,
     Contacts.ContactsField,
     Flows,
     Flows.Flow,
@@ -106,6 +107,7 @@ defmodule Glific.BigQuery.BigQueryWorker do
 
     list_of_table = [
       "contacts",
+      "contact_identities",
       "contacts_fields",
       "contacts_groups",
       "contacts_wa_groups",
@@ -956,7 +958,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             started_at: BigQuery.format_date(row.started_at, organization_id),
             completed_at: BigQuery.format_date(row.completed_at, organization_id),
             inserted_at: BigQuery.format_date(row.inserted_at, organization_id),
-            updated_at: BigQuery.format_date(row.updated_at, organization_id)
+            updated_at: BigQuery.format_date(row.updated_at, organization_id),
+            channel: row.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1110,7 +1113,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             updated_at: BigQuery.format_date(row.updated_at, organization_id),
             event_datetime: BigQuery.format_date(row.event_datetime, organization_id),
             phone: row.contact.phone,
-            profile_id: row.profile_id
+            profile_id: row.profile_id,
+            channel: row.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1120,6 +1124,44 @@ defmodule Glific.BigQuery.BigQueryWorker do
     )
     |> Enum.chunk_every(100)
     |> Enum.each(&make_job(&1, :contact_histories, organization_id, attrs))
+
+    :ok
+  end
+
+  defp queue_table_data("contact_identities", organization_id, attrs) do
+    Logger.debug(
+      "fetching contact_identities data for org_id: #{organization_id} to send on bigquery with attrs: #{SafeLog.safe_inspect(attrs)}"
+    )
+
+    fetch_data("contact_identities", organization_id, attrs)
+    |> Enum.reduce(
+      [],
+      fn row, acc ->
+        [
+          %{
+            id: row.id,
+            contact_id: row.contact_id,
+            phone: if(!is_nil(row.contact), do: row.contact.phone),
+            channel: row.channel,
+            identifier: row.identifier,
+            optin_time: BigQuery.format_date(row.optin_time, organization_id),
+            optin_status: row.optin_status,
+            optin_method: row.optin_method,
+            optout_time: BigQuery.format_date(row.optout_time, organization_id),
+            optout_method: row.optout_method,
+            bsp_status: row.bsp_status,
+            last_message_at: BigQuery.format_date(row.last_message_at, organization_id),
+            inserted_at: BigQuery.format_date(row.inserted_at, organization_id),
+            updated_at: BigQuery.format_date(row.updated_at, organization_id)
+          }
+          |> Map.merge(bq_fields(organization_id))
+          |> then(&%{json: &1})
+          | acc
+        ]
+      end
+    )
+    |> Enum.chunk_every(100)
+    |> Enum.each(&make_job(&1, :contact_identities, organization_id, attrs))
 
     :ok
   end
@@ -1214,7 +1256,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             keywords: BigQuery.format_json(row.flow.keywords),
             status: row.status,
             revision: BigQuery.format_json(row.definition),
-            tag: if(!is_nil(row.flow.tag), do: row.flow.tag.label)
+            tag: if(!is_nil(row.flow.tag), do: row.flow.tag.label),
+            channel: row.flow.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1345,7 +1388,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
             inserted_at: BigQuery.format_date(row.inserted_at, organization_id),
             updated_at: BigQuery.format_date(row.updated_at, organization_id),
             reason: row.reason,
-            flow_name: row.flow.name
+            flow_name: row.flow.name,
+            channel: row.channel
           }
           |> Map.merge(bq_fields(organization_id))
           |> then(&%{json: &1})
@@ -1622,7 +1666,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
         message_broadcast_id: row.message_broadcast_id,
         bsp_status: row.bsp_status,
         group_id: row.group_id,
-        group_name: if(!is_nil(row.group), do: row.group.label)
+        group_name: if(!is_nil(row.group), do: row.group.label),
+        channel: row.channel
       }
       |> Map.merge(message_media_info(row.media))
       |> Map.merge(message_template_info(row))
@@ -1803,7 +1848,8 @@ defmodule Glific.BigQuery.BigQueryWorker do
         started_at: mb.started_at,
         completed_at: mb.completed_at,
         inserted_at: mb.inserted_at,
-        updated_at: mb.updated_at
+        updated_at: mb.updated_at,
+        channel: mb.channel
       })
       |> where([mb], mb.organization_id == ^organization_id)
       |> apply_action_clause(attrs)
@@ -1895,6 +1941,14 @@ defmodule Glific.BigQuery.BigQueryWorker do
   defp get_query("contact_histories", organization_id, attrs),
     do:
       ContactHistory
+      |> where([c], c.organization_id == ^organization_id)
+      |> apply_action_clause(attrs)
+      |> order_by([c], [c.inserted_at, c.id])
+      |> preload([:contact])
+
+  defp get_query("contact_identities", organization_id, attrs),
+    do:
+      ContactIdentity
       |> where([c], c.organization_id == ^organization_id)
       |> apply_action_clause(attrs)
       |> order_by([c], [c.inserted_at, c.id])

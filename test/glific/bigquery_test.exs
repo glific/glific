@@ -12,7 +12,12 @@ defmodule Glific.BigQueryTest do
     BigQuery.Schema,
     Communications.WebMessage,
     Contacts.Contact,
+    Contacts.ContactHistory,
+    Contacts.ContactIdentity,
+    Flows.Flow,
     Flows.FlowResult,
+    Flows.FlowRevision,
+    Flows.MessageBroadcast,
     Partners,
     Partners.Saas,
     Repo,
@@ -1005,6 +1010,196 @@ defmodule Glific.BigQueryTest do
     assert %{"json" => message_row} = Enum.find(message_rows, &(&1["json"]["id"] == message.id))
     assert message_row["contact_phone"] == nil
     assert message_row["sender_phone"] == nil
+  end
+
+  test "schemas of the tables with a channel include the channel column" do
+    for schema <- [
+          Schema.message_schema(),
+          Schema.contact_history_schema(),
+          Schema.flow_schema(),
+          Schema.flow_context_schema(),
+          Schema.message_broadcasts_schema()
+        ] do
+      assert %{type: "STRING", mode: "NULLABLE"} = Enum.find(schema, &(&1.name == "channel"))
+    end
+  end
+
+  test "queue_table_data/3 exports the channel of messages and contact histories",
+       %{organization_id: organization_id} do
+    contact = contact_without_phone_fixture(%{organization_id: organization_id})
+    {:ok, message} = WebMessage.receive_message(contact, %{body: "hello"}, :text)
+
+    {:ok, history} =
+      %ContactHistory{}
+      |> ContactHistory.changeset(%{
+        contact_id: contact.id,
+        event_type: "contact_flow_started",
+        event_label: "Flow Started",
+        event_datetime: DateTime.utc_now(),
+        channel: :web,
+        organization_id: organization_id
+      })
+      |> Repo.insert()
+
+    BigQuery.insert_bigquery_jobs(organization_id)
+    test_pid = self()
+
+    Tesla.Mock.mock(fn
+      %Tesla.Env{method: :post, url: url} = env ->
+        table = url |> String.split("/tables/") |> List.last() |> String.split("/") |> hd()
+        send(test_pid, {:insert_body, table, Jason.decode!(env.body)})
+
+        %Tesla.Env{
+          status: 200,
+          body:
+            Poison.encode!(%GoogleApi.BigQuery.V2.Model.TableDataInsertAllResponse{
+              kind: "bigquery#tableDataInsertAllResponse",
+              insertErrors: nil
+            })
+        }
+    end)
+
+    assert :ok =
+             BigQueryWorker.queue_table_data("messages", organization_id, %{
+               action: :insert,
+               min_id: message.id - 1,
+               max_id: message.id
+             })
+
+    assert :ok =
+             BigQueryWorker.queue_table_data("contact_histories", organization_id, %{
+               action: :insert,
+               min_id: history.id - 1,
+               max_id: history.id
+             })
+
+    assert_receive {:insert_body, "messages", %{"rows" => message_rows}}
+    assert %{"json" => message_row} = Enum.find(message_rows, &(&1["json"]["id"] == message.id))
+    assert message_row["channel"] == "web"
+
+    assert_receive {:insert_body, "contact_histories", %{"rows" => history_rows}}
+    assert %{"json" => history_row} = Enum.find(history_rows, &(&1["json"]["id"] == history.id))
+    assert history_row["channel"] == "web"
+  end
+
+  test "queue_table_data/3 exports the channel of flows, flow contexts and message broadcasts",
+       %{organization_id: organization_id} do
+    flow_context = flow_context_fixture(%{channel: :web})
+
+    {:ok, message_broadcast} =
+      %MessageBroadcast{channel: :web}
+      |> MessageBroadcast.changeset(%{
+        group_id: group_fixture().id,
+        message_id: message_fixture().id,
+        started_at: DateTime.utc_now(),
+        organization_id: organization_id
+      })
+      |> Repo.insert()
+
+    revision =
+      FlowRevision
+      |> where([revision], revision.status == "published")
+      |> first()
+      |> Repo.one!()
+
+    Flow
+    |> where([flow], flow.id == ^revision.flow_id)
+    |> Repo.update_all(set: [channel: :web])
+
+    BigQuery.insert_bigquery_jobs(organization_id)
+    test_pid = self()
+
+    Tesla.Mock.mock(fn
+      %Tesla.Env{method: :post, url: url} = env ->
+        table = url |> String.split("/tables/") |> List.last() |> String.split("/") |> hd()
+        send(test_pid, {:insert_body, table, Jason.decode!(env.body)})
+
+        %Tesla.Env{
+          status: 200,
+          body:
+            Poison.encode!(%GoogleApi.BigQuery.V2.Model.TableDataInsertAllResponse{
+              kind: "bigquery#tableDataInsertAllResponse",
+              insertErrors: nil
+            })
+        }
+    end)
+
+    for {table, row} <- [
+          {"flow_contexts", flow_context},
+          {"message_broadcasts", message_broadcast},
+          {"flows", revision}
+        ] do
+      assert :ok =
+               BigQueryWorker.queue_table_data(table, organization_id, %{
+                 action: :insert,
+                 min_id: row.id - 1,
+                 max_id: row.id
+               })
+
+      assert_receive {:insert_body, ^table, %{"rows" => rows}}
+      exported_id = if table == "flows", do: revision.flow_id, else: row.id
+      assert %{"json" => exported} = Enum.find(rows, &(&1["json"]["id"] == exported_id))
+      assert exported["channel"] == "web"
+    end
+  end
+
+  test "contact_identities is exported from ContactIdentity with its own schema" do
+    assert BigQuery.get_table_struct("contact_identities") == ContactIdentity
+
+    names = Enum.map(Schema.contact_identity_schema(), & &1.name)
+    assert ["id", "contact_id", "phone", "channel", "identifier"] -- names == []
+  end
+
+  test "queue_table_data/3 exports contact identities with their channel and consent",
+       %{organization_id: organization_id} do
+    optin_time = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    identity =
+      contact_identity_fixture(%{
+        identifier: "ravi_web",
+        optin_status: true,
+        optin_time: optin_time,
+        optin_method: "web"
+      })
+
+    BigQuery.insert_bigquery_jobs(organization_id)
+    test_pid = self()
+
+    Tesla.Mock.mock(fn
+      %Tesla.Env{method: :post, url: url} = env ->
+        table = url |> String.split("/tables/") |> List.last() |> String.split("/") |> hd()
+        send(test_pid, {:insert_body, table, Jason.decode!(env.body)})
+
+        %Tesla.Env{
+          status: 200,
+          body:
+            Poison.encode!(%GoogleApi.BigQuery.V2.Model.TableDataInsertAllResponse{
+              kind: "bigquery#tableDataInsertAllResponse",
+              insertErrors: nil
+            })
+        }
+    end)
+
+    assert :ok =
+             BigQueryWorker.queue_table_data("contact_identities", organization_id, %{
+               action: :insert,
+               min_id: identity.id - 1,
+               max_id: identity.id
+             })
+
+    assert_receive {:insert_body, "contact_identities", %{"rows" => rows}}
+    assert %{"json" => exported} = Enum.find(rows, &(&1["json"]["id"] == identity.id))
+
+    assert %{
+             "contact_id" => contact_id,
+             "channel" => "web",
+             "identifier" => "ravi_web",
+             "optin_status" => true,
+             "optin_method" => "web"
+           } = exported
+
+    assert contact_id == identity.contact_id
+    assert exported["optin_time"] != nil
   end
 
   test "queue_table_data/3 JSON-encodes list and map profile field values", %{

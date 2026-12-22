@@ -490,6 +490,12 @@ defmodule Glific.BigQuery.Schema do
         name: "group_name",
         type: "STRING",
         mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the message went through, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
+        mode: "NULLABLE"
       }
     ]
   end
@@ -1315,6 +1321,12 @@ defmodule Glific.BigQuery.Schema do
         name: "tag",
         type: "STRING",
         mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the flow runs on, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
+        mode: "NULLABLE"
       }
     ]
   end
@@ -1492,6 +1504,12 @@ defmodule Glific.BigQuery.Schema do
       %{
         description: "Reason behind the flow killed",
         name: "reason",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the flow run went through, e.g. whatsapp or web",
+        name: "channel",
         type: "STRING",
         mode: "NULLABLE"
       }
@@ -2091,6 +2109,117 @@ defmodule Glific.BigQuery.Schema do
         name: "profile_id",
         type: "INTEGER",
         mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the event went through, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
+        mode: "NULLABLE"
+      }
+    ]
+  end
+
+  @doc """
+  Schema for the contact_identities table
+  """
+  @spec contact_identity_schema :: list()
+  def contact_identity_schema do
+    [
+      %{
+        description: "Unique ID for the contact identity",
+        name: "id",
+        type: "INTEGER",
+        mode: "REQUIRED"
+      },
+      %{
+        description: "Reference for the contact (the person) this identity belongs to",
+        name: "contact_id",
+        type: "INTEGER",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Phone of the contact, if it has one",
+        name: "phone",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Channel this identity is used on, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Identifier on the channel: the phone on WhatsApp, the username on web",
+        name: "identifier",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Time when the contact opted in on this channel",
+        name: "optin_time",
+        type: "DATETIME",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Whether the contact is opted in on this channel",
+        name: "optin_status",
+        type: "BOOLEAN",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "How the contact opted in on this channel",
+        name: "optin_method",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Time when the contact opted out on this channel",
+        name: "optout_time",
+        type: "DATETIME",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "How the contact opted out on this channel",
+        name: "optout_method",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Provider status of the contact on this channel",
+        name: "bsp_status",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Time of the contact's last message on this channel",
+        name: "last_message_at",
+        type: "DATETIME",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Time when the identity was created",
+        name: "inserted_at",
+        type: "DATETIME",
+        mode: "REQUIRED"
+      },
+      %{
+        description: "Time when the identity was last updated",
+        name: "updated_at",
+        type: "DATETIME",
+        mode: "REQUIRED"
+      },
+      %{
+        description: "Unique UUID for the row (allows us to delete duplicates)",
+        name: "bq_uuid",
+        type: "STRING",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Time when the record entry was made on bigquery",
+        name: "bq_inserted_at",
+        type: "DATETIME",
+        mode: "NULLABLE"
       }
     ]
   end
@@ -2448,6 +2577,12 @@ defmodule Glific.BigQuery.Schema do
         description: "Time when the record entry was made on bigquery",
         name: "bq_inserted_at",
         type: "DATETIME",
+        mode: "NULLABLE"
+      },
+      %{
+        description: "Channel the broadcast runs on, e.g. whatsapp or web",
+        name: "channel",
+        type: "STRING",
         mode: "NULLABLE"
       }
     ]

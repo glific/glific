@@ -11,6 +11,7 @@ defmodule Glific.Flows.MessageBroadcast do
   require Logger
 
   alias Glific.{
+    Enums.MessageChannel,
     Flows.Flow,
     Groups.Group,
     Messages.Message,
@@ -50,7 +51,8 @@ defmodule Glific.Flows.MessageBroadcast do
           default_results: map() | nil,
           inserted_at: :utc_datetime | nil,
           updated_at: :utc_datetime | nil,
-          group_ids: list() | nil
+          group_ids: list() | nil,
+          channel: MessageChannel.t() | nil
         }
 
   schema "message_broadcasts" do
@@ -60,6 +62,7 @@ defmodule Glific.Flows.MessageBroadcast do
     field(:message_params, :map, default: %{})
     field(:default_results, :map, default: %{})
     field :group_ids, {:array, :integer}, default: []
+    field :channel, MessageChannel, default: :whatsapp
 
     belongs_to(:flow, Flow)
     belongs_to(:group, Group)
