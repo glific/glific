@@ -2133,8 +2133,11 @@ defmodule Glific.MessagesTest do
       assert request["src.name"] == "Glific42"
       assert request["source"] == Partners.organization(attrs.organization_id).contact.phone
 
-      assert Jason.decode!(request["message"])["text"] ==
-               "112233 is your verification code. For your security, do not share this code."
+      assert Jason.decode!(request["message"]) == %{
+               "type" => "text",
+               "text" =>
+                 "112233 is your verification code. For your security, do not share this code."
+             }
 
       assert Repo.aggregate(Message, :count) == stored
       refute Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)

@@ -113,7 +113,7 @@ defmodule Glific.Providers.Gupshup.Message do
   @spec post_text(Contact.t(), String.t()) :: {:ok, any()} | {:error, any()}
   def post_text(contact, text) do
     with {:ok, params} <- post_params(contact) do
-      message = Jason.encode!(%{type: :text, text: text, isHSM: false, previewUrl: true})
+      message = Jason.encode!(%{type: :text, text: text})
 
       contact.organization_id
       |> ApiClient.send_message(Map.merge(params, %{"channel" => @channel, "message" => message}))
