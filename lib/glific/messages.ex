@@ -503,14 +503,21 @@ defmodule Glific.Messages do
         organization_id: contact.organization_id
       })
 
-    with {:ok, _} <- Contacts.can_send_message_to?(contact, true, opts) do
-      {_is_translated, template} = fetch_language_specific_template(session_template, contact.id)
+    {_is_translated, template} = fetch_language_specific_template(session_template, contact.id)
 
+    with {:ok, _} <- Contacts.can_send_message_to?(contact, true, opts),
+         %{type: :text, number_parameters: 1} <- template do
       Communications.provider_handler(contact.organization_id).post_template(
         contact,
         template,
         [code]
       )
+    else
+      {:error, reason} ->
+        {:error, reason}
+
+      _template ->
+        {:error, "The verify_otp template must be a text template with exactly one parameter."}
     end
   end
 

@@ -14,6 +14,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     Partners.Saas,
     Repo,
     Seeds.SeedsDev,
+    Templates.SessionTemplate,
     Users
   }
 
@@ -279,6 +280,22 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json = json_response(conn, 200)
 
       assert get_in(json, ["data", "message"]) ==
+               "If you have an account, you will receive an OTP to confirm"
+    end
+
+    test "a send that raises gives the same reset response as an unknown phone", %{conn: conn} do
+      contact = Fixtures.contact_fixture(%{bsp_status: :hsm})
+      Fixtures.user_fixture(%{phone: contact.phone})
+
+      # The send raises when the organization has no verify_otp template.
+      SessionTemplate
+      |> Repo.get_by!(shortcode: "verify_otp", organization_id: 1)
+      |> Repo.delete!()
+
+      params = %{"user" => %{"phone" => contact.phone, "registration" => "false"}}
+      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+      assert json_response(conn, 200)["data"]["message"] ==
                "If you have an account, you will receive an OTP to confirm"
     end
 

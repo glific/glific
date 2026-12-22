@@ -2112,14 +2112,14 @@ defmodule Glific.MessagesTest do
       end)
     end
 
-    defp verify_otp_template(attrs) do
+    defp verify_otp_template(attrs, number_parameters \\ 1) do
       Fixtures.otp_hsm_fixture()
       mock_provider(202)
 
-      Repo.get_by!(SessionTemplate,
-        shortcode: "verify_otp",
-        organization_id: attrs.organization_id
-      )
+      SessionTemplate
+      |> Repo.get_by!(shortcode: "verify_otp", organization_id: attrs.organization_id)
+      |> Ecto.Changeset.change(number_parameters: number_parameters)
+      |> Repo.update!()
     end
 
     test "sends a session text inside the 24 hour window without storing a message", attrs do
@@ -2155,6 +2155,14 @@ defmodule Glific.MessagesTest do
 
       assert Repo.aggregate(Message, :count) == stored
       refute Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
+    end
+
+    test "does not send a template that has no place for the code", attrs do
+      verify_otp_template(attrs, 0)
+      contact = Fixtures.contact_fixture(Map.put(attrs, :bsp_status, :hsm))
+
+      assert {:error, _reason} = Messages.send_verification_code(contact, @code)
+      refute_received {:provider_request, _url, _request}
     end
 
     test "returns an error when the provider refuses the send", attrs do

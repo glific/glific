@@ -241,6 +241,11 @@ defmodule GlificWeb.API.V1.RegistrationController do
     code = OTP.generate_code(:auth, organization_id, contact.phone)
 
     with {:ok, _response} <- Messages.send_verification_code(contact, code), do: {:ok, code}
+  rescue
+    # A crash here would answer differently for a phone that has an account.
+    exception ->
+      Glific.log_exception(exception)
+      {:error, "Could not send the verification code"}
   end
 
   # see if we can send an hsm or session message to this contact
