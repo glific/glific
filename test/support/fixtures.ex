@@ -1459,6 +1459,24 @@ defmodule Glific.Fixtures do
     :ok
   end
 
+  @doc """
+  Caches a partner universal token so V1 session sends can authorize without minting one.
+  """
+  @spec set_universal_token(String.t()) :: :ok
+  def set_universal_token(token \\ "test-universal-token") do
+    Glific.Caches.set(0, "universal_token", token)
+    :ok
+  end
+
+  @doc """
+  Removes the cached partner universal token.
+  """
+  @spec clear_universal_token() :: :ok
+  def clear_universal_token do
+    Glific.Caches.remove(0, ["universal_token"])
+    :ok
+  end
+
   @doc false
   @spec wa_poll_fixture(map()) :: Glific.WAGroup.WaPoll.t()
   def wa_poll_fixture(attrs \\ %{}) do

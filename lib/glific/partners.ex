@@ -1001,7 +1001,6 @@ defmodule Glific.Partners do
   defp validate_secrets?(secrets, "gupshup"),
     do:
       non_nil_string(secrets["app_name"]) &&
-        non_nil_string(secrets["api_key"]) &&
         non_nil_string(secrets["app_id"])
 
   defp validate_secrets?(secrets, "gupshup_enterprise"),
