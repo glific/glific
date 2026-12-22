@@ -1658,13 +1658,15 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "the response does not wait for the provider", %{conn: conn} do
       test_pid = self()
 
+      # The send blocks until released; the long timeout is only for cleanup. A response that
+      # returns while it is held proves the request did not wait on the provider.
       Tesla.Mock.mock_global(fn %{method: :post} ->
         send(test_pid, {:sending, self()})
 
         receive do
-          :continue -> :ok
+          :release -> :ok
         after
-          1_000 -> :ok
+          30_000 -> :ok
         end
 
         %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
@@ -1674,13 +1676,14 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         path =
           Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => @reachable_phone})
 
-        assert conn |> post(path) |> json_response(200)
+        responder = Task.async(fn -> conn |> post(path) |> json_response(200) end)
 
-        assert_receive {:sending, sender}
-        ref = Process.monitor(sender)
-        send(sender, :continue)
-
+        assert_receive {:sending, sender}, 1_000
         refute sender == test_pid
+        assert {:ok, _body} = Task.yield(responder, 1_000)
+
+        ref = Process.monitor(sender)
+        send(sender, :release)
         assert_receive {:DOWN, ^ref, :process, ^sender, :normal}
       end)
     end

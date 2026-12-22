@@ -370,13 +370,15 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       Fixtures.user_fixture(%{phone: contact.phone})
       test_pid = self()
 
+      # Each provider call blocks until released; the long timeout is only for cleanup. A
+      # response that returns while a call is held proves the request did not wait on it.
       Tesla.Mock.mock_global(fn _request ->
         send(test_pid, {:provider_called, self()})
 
         receive do
-          :continue -> :ok
+          :release -> :ok
         after
-          1_000 -> :ok
+          30_000 -> :ok
         end
 
         %Tesla.Env{
@@ -387,17 +389,18 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       params = %{"user" => %{"phone" => contact.phone, "registration" => "false"}}
 
-      await_tasks(fn ->
-        conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
-        assert json_response(conn, 200)
+      responder =
+        Task.async(fn ->
+          conn
+          |> post(Routes.api_v1_registration_path(conn, :send_otp), params)
+          |> json_response(200)
+        end)
 
-        # The balance check, then the code itself.
-        for _call <- 1..2 do
-          assert_receive {:provider_called, sender}, 1_000
-          refute sender == test_pid
-          send(sender, :continue)
-        end
-      end)
+      assert_receive {:provider_called, first_call}, 1_000
+      refute first_call == test_pid
+      assert {:ok, _body} = Task.yield(responder, 1_000)
+
+      release_provider_calls(first_call)
     end
 
     test "a send that raises gives the same reset response as an unknown phone", %{conn: conn} do
@@ -893,6 +896,17 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
     defp template_params(request),
       do: Jason.decode!(request["template"])["params"] |> Enum.join(" ")
+
+    # Releases the held provider call and any that follow, so the background task finishes.
+    defp release_provider_calls(call) do
+      send(call, :release)
+
+      receive do
+        {:provider_called, next_call} -> release_provider_calls(next_call)
+      after
+        500 -> :ok
+      end
+    end
 
     defp reset_password(conn, organization_id, phone, otp) do
       params = %{"user" => %{"phone" => phone, "password" => @new_password, "otp" => otp}}
