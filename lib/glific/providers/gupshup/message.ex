@@ -10,6 +10,7 @@ defmodule Glific.Providers.Gupshup.Message do
     Contacts,
     Messages.Message,
     Partners,
+    Providers.Gupshup.V3.SessionPayload,
     Repo
   }
 
@@ -214,7 +215,8 @@ defmodule Glific.Providers.Gupshup.Message do
 
     # The msgId we send as part of payload is received back as `id`, which we
     # later use to determine the next node to run
-    interactive_content = message_payload |> Map.merge(%{"id" => message_payload["id"]})
+    interactive_content =
+      Map.put(message_payload, "id", SessionPayload.msgid_from_reply_id(message_payload["id"]))
 
     %{
       bsp_message_id: payload["id"],
