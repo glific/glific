@@ -296,12 +296,12 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
                "If you have an account, you will receive an OTP to confirm"
     end
 
-    test "a refused registration otp is logged with the provider's reason", %{conn: conn} do
+    test "a refused otp is logged with the provider's reason and a masked phone", %{conn: conn} do
       level = Logger.level()
       Logger.configure(level: :error)
       on_exit(fn -> Logger.configure(level: level) end)
 
-      Tesla.Mock.mock(fn
+      provider = fn
         %{method: :get} ->
           %Tesla.Env{
             status: 200,
@@ -310,17 +310,59 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
         %{method: :post} ->
           %Tesla.Env{status: 400, body: "template not approved"}
-      end)
+      end
 
-      params = %{"user" => %{"phone" => "918456732456", "registration" => "true"}}
+      Tesla.Mock.mock(provider)
+      Tesla.Mock.mock_global(provider)
+
+      existing_phone = "918456732457"
+
+      Fixtures.contact_fixture(%{phone: existing_phone, bsp_status: :hsm})
+      Fixtures.user_fixture(%{phone: existing_phone})
+
+      for {phone, registration, status} <- [
+            {"918456732456", "true", 400},
+            {existing_phone, "false", 200}
+          ] do
+        params = %{"user" => %{"phone" => phone, "registration" => registration}}
+
+        log =
+          capture_log(fn ->
+            conn =
+              await_tasks(fn ->
+                post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+              end)
+
+            assert json_response(conn, status)
+          end)
+
+        assert log =~ "template not approved"
+        assert log =~ "9184567*****"
+        refute log =~ phone
+      end
+    end
+
+    test "a contact that cannot be saved is logged without its phone", %{conn: conn} do
+      level = Logger.level()
+      Logger.configure(level: :error)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      phone = "918456732456"
+      changeset = %Contact{} |> Ecto.Changeset.change(phone: phone)
+      changeset = Ecto.Changeset.add_error(changeset, :phone, "could not be saved")
 
       log =
-        capture_log(fn ->
-          conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
-          assert json_response(conn, 400)
-        end)
+        with_mock Contacts, [:passthrough],
+          contact_opted_in: fn _channel, _phone, _attrs, _opts -> {:error, changeset} end do
+          capture_log(fn ->
+            params = %{"user" => %{"phone" => phone, "registration" => "true"}}
+            conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+            assert json_response(conn, 400)
+          end)
+        end
 
-      assert log =~ "template not approved"
+      assert log =~ "could not be saved"
+      refute log =~ phone
     end
 
     test "the reset response does not wait for the provider", %{conn: conn} do

@@ -187,10 +187,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
           json(conn, %{data: %{phone: phone, message: "OTP sent successfully to #{phone}"}})
         else
           error ->
-            Logger.error(
-              "Failed to send registration OTP to #{phone}: #{SafeLog.safe_inspect(error)}"
-            )
-
+            log_send_failure("registration", phone, error)
             send_otp_error(conn, "Cannot send the otp to #{phone}")
         end
     end
@@ -225,10 +222,20 @@ defmodule GlificWeb.API.V1.RegistrationController do
       :ok
     else
       error ->
-        Logger.error(
-          "Failed to send forgot-password OTP to #{phone}: #{SafeLog.safe_inspect(error)}"
-        )
+        log_send_failure("forgot-password", phone, error)
     end
+  end
+
+  # An inspected changeset would show the phone, so only its errors are logged.
+  @spec log_send_failure(String.t(), String.t() | nil, any()) :: :ok
+  defp log_send_failure(purpose, phone, {:error, %Changeset{errors: errors}}),
+    do: log_send_failure(purpose, phone, errors)
+
+  defp log_send_failure(purpose, phone, error) do
+    Logger.error(
+      "Failed to send #{purpose} OTP to #{Glific.mask_phone_number(phone)}: " <>
+        SafeLog.safe_inspect(error)
+    )
   end
 
   @doc false
