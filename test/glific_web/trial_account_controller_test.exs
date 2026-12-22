@@ -133,6 +133,34 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
                )
     end
 
+    test "allocates one account per applicant even with a valid code from each of two organizations",
+         %{conn: conn, trial_org_2: trial_org_2, valid_otp: valid_otp} do
+      other_org_id = 2
+
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => @password
+      }
+
+      other_params = %{params | "otp" => OTP.generate_code(:trial, other_org_id, @valid_phone)}
+
+      assert conn |> TrialAccountController.trial(params) |> json_response(200)
+
+      assert conn
+             |> assign(:organization_id, other_org_id)
+             |> TrialAccountController.trial(other_params)
+             |> json_response(500)
+
+      assert Repo.get!(Organization, trial_org_2.id, skip_organization_id: true).trial_expiration_date ==
+               nil
+
+      refute Repo.get_by(User, [phone: @valid_phone, organization_id: trial_org_2.id],
+               skip_organization_id: true
+             )
+    end
+
     test "returns error with invalid OTP", %{conn: conn} do
       params = %{
         "phone" => @valid_phone,

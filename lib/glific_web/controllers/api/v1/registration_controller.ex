@@ -186,7 +186,11 @@ defmodule GlificWeb.API.V1.RegistrationController do
              {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
           json(conn, %{data: %{phone: phone, message: "OTP sent successfully to #{phone}"}})
         else
-          _ ->
+          error ->
+            Logger.error(
+              "Failed to send registration OTP to #{phone}: #{SafeLog.safe_inspect(error)}"
+            )
+
             send_otp_error(conn, "Cannot send the otp to #{phone}")
         end
     end
@@ -244,8 +248,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
   rescue
     # A crash here would answer differently for a phone that has an account.
     exception ->
-      Glific.log_exception(exception)
-      {:error, "Could not send the verification code"}
+      Glific.log_error("Could not send a verification code: #{SafeLog.safe_inspect(exception)}")
   end
 
   # see if we can send an hsm or session message to this contact

@@ -198,9 +198,13 @@ defmodule GlificWeb.API.V1.TrialAccountController do
 
   @spec mark_otp_entered(String.t()) :: {:ok, TrialUsers.t()} | {:error, :not_found}
   defp mark_otp_entered(phone) do
+    # Several organizations can each hold a valid code for one applicant, so the claim itself
+    # has to be single use.
     trial_user =
       from(t in TrialUsers,
-        where: t.phone == ^phone
+        where: t.phone == ^phone,
+        where: t.otp_entered == false,
+        lock: "FOR UPDATE"
       )
       |> Repo.one(skip_organization_id: true)
 

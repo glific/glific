@@ -1,7 +1,11 @@
 defmodule GlificWeb.API.V1.RegistrationControllerTest do
   use GlificWeb.ConnCase
 
+  require Logger
+
   import Ecto.Query
+  import ExUnit.CaptureLog
+  import Mock
 
   alias GlificWeb.API.V1.RegistrationController
 
@@ -283,6 +287,33 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
                "If you have an account, you will receive an OTP to confirm"
     end
 
+    test "a refused registration otp is logged with the provider's reason", %{conn: conn} do
+      level = Logger.level()
+      Logger.configure(level: :error)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      Tesla.Mock.mock(fn
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => 1.7}})
+          }
+
+        %{method: :post} ->
+          %Tesla.Env{status: 400, body: "template not approved"}
+      end)
+
+      params = %{"user" => %{"phone" => "918456732456", "registration" => "true"}}
+
+      log =
+        capture_log(fn ->
+          conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+          assert json_response(conn, 400)
+        end)
+
+      assert log =~ "template not approved"
+    end
+
     test "a send that raises gives the same reset response as an unknown phone", %{conn: conn} do
       contact = Fixtures.contact_fixture(%{bsp_status: :hsm})
       Fixtures.user_fixture(%{phone: contact.phone})
@@ -293,10 +324,16 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       |> Repo.delete!()
 
       params = %{"user" => %{"phone" => contact.phone, "registration" => "false"}}
-      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
 
-      assert json_response(conn, 200)["data"]["message"] ==
-               "If you have an account, you will receive an OTP to confirm"
+      with_mock Appsignal, [:passthrough],
+        send_error: fn _kind, _reason, _stacktrace -> :ok end do
+        conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+        assert json_response(conn, 200)["data"]["message"] ==
+                 "If you have an account, you will receive an OTP to confirm"
+
+        assert_called(Appsignal.send_error(:error, :_, :_))
+      end
     end
 
     test "send otp to optout contact will optin the contact again", %{conn: conn} do
@@ -686,10 +723,16 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       phone = "918456732452"
       org = low_balance_organization_with_user(phone)
 
+      Repo.put_organization_id(org.id)
       otp = request_otp(conn, org.id, phone)
 
-      assert {:ok, _contact} =
-               Repo.fetch_by(Contact, %{phone: phone, organization_id: Saas.organization_id()})
+      contact_organization_ids =
+        Contact
+        |> where([c], c.phone == ^phone)
+        |> select([c], c.organization_id)
+        |> Repo.all(skip_organization_id: true)
+
+      assert Enum.sort(contact_organization_ids) == Enum.sort([org.id, Saas.organization_id()])
 
       Repo.put_organization_id(org.id)
       conn = reset_password(conn, org.id, phone, otp)
