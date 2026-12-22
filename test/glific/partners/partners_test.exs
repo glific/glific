@@ -1115,6 +1115,32 @@ defmodule Glific.PartnersTest do
       assert credential.secrets == valid_update_attrs.secrets
     end
 
+    test "update_credential/2 for google_cloud_storage saves without changing bucket settings",
+         %{organization_id: organization_id} = _attrs do
+      {:ok, credential} =
+        Partners.create_credential(%{
+          shortcode: "google_cloud_storage",
+          secrets: %{
+            "bucket" => "old-bucket",
+            "service_account" => Jason.encode!(%{"client_email" => "gcs@example.com"})
+          },
+          is_active: true,
+          organization_id: organization_id
+        })
+
+      Tesla.Mock.mock(fn %{method: :patch} -> flunk("saving GCS settings patched the bucket") end)
+
+      updated_secrets = %{
+        "bucket" => "new-bucket",
+        "service_account" => Jason.encode!(%{"client_email" => "gcs@example.com"})
+      }
+
+      assert {:ok, %Credential{} = updated_credential} =
+               Partners.update_credential(credential, %{secrets: updated_secrets})
+
+      assert updated_credential.secrets == updated_secrets
+    end
+
     test "update_credential/2 for gupshup enterprise should update credentials",
          %{organization_id: organization_id} = _attrs do
       {:ok, provider} = Repo.fetch_by(Provider, %{shortcode: "gupshup_enterprise"})
