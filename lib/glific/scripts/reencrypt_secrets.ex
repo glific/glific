@@ -28,11 +28,9 @@ defmodule Glific.Scripts.ReencryptSecrets do
   3. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
      `CIPHER_KEY_TAG`, then `CIPHER_KEY` to the new key and `CIPHER_KEY_TAG` to a tag not
      used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Only do this once forms sent under
-     today's `OLD_CIPHER_KEY` no longer need answering. Take a manual database backup first,
-     and keep today's `OLD_CIPHER_KEY` with it: values in that backup still under that key
-     decrypt only with it. Deploy, restarting every node at once rather than one at a time:
-     until the last old-config node stops, it cannot read values that new nodes have written
-     under the new tag.
+     today's `OLD_CIPHER_KEY` no longer need answering. Deploy, restarting every node at once
+     rather than one at a time: until the last old-config node stops, it cannot read values
+     that new nodes have written under the new tag.
   4. Once no node or job still runs the old config, re-encrypt and check from IEx
      (`gigalixir remote_console`). Run it any earlier and an old-config node can still write
      under the retiring key after `verify/1` came back empty. Start with a dry run, then one
