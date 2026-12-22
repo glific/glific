@@ -1,6 +1,8 @@
 defmodule Glific.Scripts.ReencryptSecretsTest do
   use Glific.DataCase
 
+  import ExUnit.CaptureIO
+
   alias Cloak.Ciphers.AES.GCM
   alias Glific.Fixtures
   alias Glific.Partners.Credential
@@ -16,7 +18,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
 
     assert credential.id in ReencryptSecrets.verify().credentials
 
-    assert %{credentials: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
+    assert %{credentials: %{reencrypted: 1, failed: []}} = run_quietly()
 
     assert "credentials"
            |> stored_value(:secrets, credential.id)
@@ -25,7 +27,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert Repo.get!(Credential, credential.id).secrets == credential.secrets
     assert ReencryptSecrets.verify().credentials == []
 
-    assert %{credentials: %{reencrypted: 0, failed: []}} = ReencryptSecrets.run()
+    assert %{credentials: %{reencrypted: 0, failed: []}} = run_quietly()
   end
 
   test "run/1 re-encrypts the signature phrase of a soft-deleted organization" do
@@ -43,7 +45,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
       skip_organization_id: true
     )
 
-    assert %{organizations: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
+    assert %{organizations: %{reencrypted: 1, failed: []}} = run_quietly()
 
     ciphertext = stored_value("organizations", :signature_phrase, organization.id)
     assert Vault.decrypts_with_default?(ciphertext)
@@ -59,7 +61,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
         "universal_token_expires_at" => 1_900_000_000_000
       })
 
-    assert %{saas: %{reencrypted: 1, failed: []}} = ReencryptSecrets.run()
+    assert %{saas: %{reencrypted: 1, failed: []}} = run_quietly()
 
     isv_credentials = Saas.isv_credentials()
     ciphertext = Base.decode64!(isv_credentials["universal_token"])
@@ -74,7 +76,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     credential = credential_with_secrets(organization_id)
     set_stored_value("credentials", :secrets, credential.id, "not ciphertext")
 
-    assert %{credentials: %{failed: [failed_id]}} = ReencryptSecrets.run()
+    assert %{credentials: %{failed: [failed_id]}} = run_quietly()
     assert failed_id == credential.id
     assert stored_value("credentials", :secrets, credential.id) == "not ciphertext"
     assert credential.id in ReencryptSecrets.verify().credentials
@@ -89,7 +91,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     tampered_ciphertext = <<body::binary, Bitwise.bxor(last_byte, 1)>>
     set_stored_value("credentials", :secrets, credential.id, tampered_ciphertext)
 
-    assert %{credentials: %{failed: [failed_id]}} = ReencryptSecrets.run()
+    assert %{credentials: %{failed: [failed_id]}} = run_quietly()
     assert failed_id == credential.id
     assert stored_value("credentials", :secrets, credential.id) == tampered_ciphertext
     assert credential.id in ReencryptSecrets.verify().credentials
@@ -108,7 +110,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     old_ciphertext = stored_value("credentials", :secrets, credential.id)
 
     assert %{credentials: %{reencrypted: reencrypted, failed: []}} =
-             ReencryptSecrets.run(dry_run: true)
+             run_quietly(dry_run: true)
 
     assert reencrypted >= 1
     assert stored_value("credentials", :secrets, credential.id) == old_ciphertext
@@ -133,7 +135,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
 
     assert stale_id == organization.id
 
-    result = ReencryptSecrets.run(organization_id: organization.id)
+    result = run_quietly(organization_id: organization.id)
 
     assert %{organizations: %{reencrypted: 1, failed: []}} = result
     refute Map.has_key?(result, :saas)
@@ -156,7 +158,7 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     organization_ids = [organization_id, organization.id]
 
     assert %{credentials: %{failed: []}, organizations: %{failed: []}} =
-             ReencryptSecrets.run(organization_id: organization_ids)
+             run_quietly(organization_id: organization_ids)
 
     assert %{credentials: [], organizations: []} =
              ReencryptSecrets.verify(organization_id: organization_ids)
@@ -199,8 +201,30 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert credential.id in ReencryptSecrets.by_cipher(organization_id: [organization_id]).credentials.old_key
   end
 
+  test "run/1 prints the outcome of each value", %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, credential.id)
+
+    dry_run_output = capture_io(fn -> ReencryptSecrets.run(dry_run: true) end)
+
+    assert dry_run_output =~
+             "credentials id=#{credential.id} organization_id=#{organization_id}: would reencrypt"
+
+    output = capture_io(fn -> ReencryptSecrets.run() end)
+
+    assert output =~
+             "credentials id=#{credential.id} organization_id=#{organization_id}: reencrypted"
+
+    assert output =~ "organizations id=#{organization_id}: "
+  end
+
   test "run/1 rejects an unknown option" do
     assert_raise ArgumentError, fn -> ReencryptSecrets.run(org_id: 1) end
+  end
+
+  defp run_quietly(opts \\ []) do
+    {result, _output} = with_io(fn -> ReencryptSecrets.run(opts) end)
+    result
   end
 
   defp credential_with_secrets(organization_id) do

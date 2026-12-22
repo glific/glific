@@ -27,8 +27,7 @@ defmodule Glific.Scripts.ReencryptSecrets do
   2. Generate a key: `32 |> :crypto.strong_rand_bytes() |> Base.encode64()`.
   3. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
      `CIPHER_KEY_TAG`, then `CIPHER_KEY` to the new key and `CIPHER_KEY_TAG` to a tag not
-     used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Only do this once forms sent under
-     today's `OLD_CIPHER_KEY` no longer need answering. Deploy, restarting every node at once
+     used before (e.g. `AES.GCM.V3` → `AES.GCM.V4`). Deploy, restarting every node at once
      rather than one at a time: until the last old-config node stops, it cannot read values
      that new nodes have written under the new tag.
   4. Once no node or job still runs the old config, re-encrypt and check from IEx
@@ -107,8 +106,6 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   @type cipher_report :: %{atom() => non_neg_integer() | [non_neg_integer()]}
 
-  @organization_column %{"credentials" => :organization_id, "organizations" => :id}
-
   @doc "Re-encrypts every stored value not yet under the default cipher."
   @spec run(Keyword.t()) :: %{
           required(:credentials) => table_result(),
@@ -121,9 +118,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
     dry_run? = opts[:dry_run]
 
     tables = %{
-      credentials: reencrypt_column("credentials", :secrets, organization_ids, dry_run?),
-      organizations:
-        reencrypt_column("organizations", :signature_phrase, organization_ids, dry_run?)
+      credentials: reencrypt_credentials(organization_ids, dry_run?),
+      organizations: reencrypt_organizations(organization_ids, dry_run?)
     }
 
     case organization_ids do
@@ -147,9 +143,9 @@ defmodule Glific.Scripts.ReencryptSecrets do
     organization_ids = opts[:organization_id] |> organization_ids()
 
     tables = %{
-      credentials: "credentials" |> column_values(:secrets, organization_ids) |> stale_ids(),
-      organizations:
-        "organizations" |> column_values(:signature_phrase, organization_ids) |> stale_ids()
+      credentials:
+        organization_ids |> credential_secrets() |> drop_organization_ids() |> stale_ids(),
+      organizations: organization_ids |> signature_phrases() |> stale_ids()
     }
 
     case organization_ids do
@@ -177,11 +173,11 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
     tables = %{
       credentials:
-        "credentials" |> column_values(:secrets, organization_ids) |> group_by_cipher(),
-      organizations:
-        "organizations"
-        |> column_values(:signature_phrase, organization_ids)
-        |> group_by_cipher()
+        organization_ids
+        |> credential_secrets()
+        |> drop_organization_ids()
+        |> group_by_cipher(),
+      organizations: organization_ids |> signature_phrases() |> group_by_cipher()
     }
 
     case organization_ids do
@@ -217,24 +213,70 @@ defmodule Glific.Scripts.ReencryptSecrets do
     end)
   end
 
-  @spec reencrypt_column(String.t(), atom(), [non_neg_integer()] | nil, boolean()) ::
-          table_result()
-  defp reencrypt_column(table, column, organization_ids, dry_run?) do
-    table
-    |> column_values(column, organization_ids)
-    |> Enum.map(fn {id, ciphertext} ->
+  @spec reencrypt_credentials([non_neg_integer()] | nil, boolean()) :: table_result()
+  defp reencrypt_credentials(organization_ids, dry_run?) do
+    organization_ids
+    |> credential_secrets()
+    |> Enum.map(fn {id, organization_id, ciphertext} ->
       outcome =
-        with {:ok, new_ciphertext} <- reencrypt(ciphertext) do
-          persist(dry_run?, fn ->
-            table
-            |> where([row], row.id == ^id and field(row, ^column) == type(^ciphertext, :binary))
-            |> Repo.update_all([set: [{column, new_ciphertext}]], skip_organization_id: true)
-          end)
+        with {:ok, new_ciphertext} <- reencrypt(ciphertext),
+             false <- dry_run?,
+             {1, _rows} <- update_credential_secrets(id, ciphertext, new_ciphertext) do
+          :reencrypted
+        else
+          true -> :reencrypted
+          {0, _rows} -> :failed
+          outcome -> outcome
         end
 
-      log_failure(table, id, outcome)
+      IO.puts(
+        "credentials id=#{id} organization_id=#{organization_id}: " <>
+          outcome_label(outcome, dry_run?)
+      )
+
+      log_failure("credentials", id, outcome)
     end)
     |> tally()
+  end
+
+  @spec reencrypt_organizations([non_neg_integer()] | nil, boolean()) :: table_result()
+  defp reencrypt_organizations(organization_ids, dry_run?) do
+    organization_ids
+    |> signature_phrases()
+    |> Enum.map(fn {id, ciphertext} ->
+      outcome =
+        with {:ok, new_ciphertext} <- reencrypt(ciphertext),
+             false <- dry_run?,
+             {1, _rows} <- update_signature_phrase(id, ciphertext, new_ciphertext) do
+          :reencrypted
+        else
+          true -> :reencrypted
+          {0, _rows} -> :failed
+          outcome -> outcome
+        end
+
+      IO.puts("organizations id=#{id}: " <> outcome_label(outcome, dry_run?))
+      log_failure("organizations", id, outcome)
+    end)
+    |> tally()
+  end
+
+  @spec update_credential_secrets(non_neg_integer(), binary(), binary()) ::
+          {non_neg_integer(), nil}
+  defp update_credential_secrets(id, ciphertext, new_ciphertext) do
+    "credentials"
+    |> where([credential], credential.id == ^id)
+    |> where([credential], credential.secrets == type(^ciphertext, :binary))
+    |> Repo.update_all([set: [secrets: new_ciphertext]], skip_organization_id: true)
+  end
+
+  @spec update_signature_phrase(non_neg_integer(), binary(), binary()) ::
+          {non_neg_integer(), nil}
+  defp update_signature_phrase(id, ciphertext, new_ciphertext) do
+    "organizations"
+    |> where([organization], organization.id == ^id)
+    |> where([organization], organization.signature_phrase == type(^ciphertext, :binary))
+    |> Repo.update_all([set: [signature_phrase: new_ciphertext]], skip_organization_id: true)
   end
 
   @spec reencrypt_universal_tokens(boolean()) :: table_result()
@@ -243,36 +285,40 @@ defmodule Glific.Scripts.ReencryptSecrets do
     |> Enum.map(fn {id, encoded_token} ->
       outcome =
         with {:ok, ciphertext} <- Base.decode64(encoded_token),
-             {:ok, new_ciphertext} <- reencrypt(ciphertext) do
-          new_encoded_token = Base.encode64(new_ciphertext)
-
-          persist(dry_run?, fn ->
-            "saas"
-            |> where(
-              [saas],
-              saas.id == ^id and
-                fragment("?->>'universal_token' = ?", saas.isv_credentials, ^encoded_token)
-            )
-            |> update([saas],
-              set: [
-                isv_credentials:
-                  fragment(
-                    "jsonb_set(?, '{universal_token}', to_jsonb(?::text))",
-                    saas.isv_credentials,
-                    ^new_encoded_token
-                  )
-              ]
-            )
-            |> Repo.update_all([], skip_organization_id: true)
-          end)
+             {:ok, new_ciphertext} <- reencrypt(ciphertext),
+             false <- dry_run?,
+             new_encoded_token = Base.encode64(new_ciphertext),
+             {1, _rows} <- update_universal_token(id, encoded_token, new_encoded_token) do
+          :reencrypted
         else
+          true -> :reencrypted
           :current -> :current
           _error -> :failed
         end
 
+      IO.puts("saas id=#{id}: " <> outcome_label(outcome, dry_run?))
       log_failure("saas", id, outcome)
     end)
     |> tally()
+  end
+
+  @spec update_universal_token(non_neg_integer(), String.t(), String.t()) ::
+          {non_neg_integer(), nil}
+  defp update_universal_token(id, encoded_token, new_encoded_token) do
+    "saas"
+    |> where([saas], saas.id == ^id)
+    |> where([saas], fragment("?->>'universal_token' = ?", saas.isv_credentials, ^encoded_token))
+    |> update([saas],
+      set: [
+        isv_credentials:
+          fragment(
+            "jsonb_set(?, '{universal_token}', to_jsonb(?::text))",
+            saas.isv_credentials,
+            ^new_encoded_token
+          )
+      ]
+    )
+    |> Repo.update_all([], skip_organization_id: true)
   end
 
   @spec reencrypt(binary()) :: {:ok, binary()} | :current | :failed
@@ -292,34 +338,54 @@ defmodule Glific.Scripts.ReencryptSecrets do
     _error -> :failed
   end
 
-  @spec persist(boolean(), (-> {non_neg_integer(), any()})) :: :reencrypted | :failed
-  defp persist(true = _dry_run?, _write), do: :reencrypted
-  defp persist(false = _dry_run?, write), do: write.() |> written()
-
   @spec organization_ids(non_neg_integer() | [non_neg_integer()] | nil) ::
           [non_neg_integer()] | nil
   defp organization_ids(nil), do: nil
   defp organization_ids(organization_ids) when is_list(organization_ids), do: organization_ids
   defp organization_ids(organization_id), do: [organization_id]
 
-  @spec column_values(String.t(), atom(), [non_neg_integer()] | nil) ::
-          [{non_neg_integer(), binary()}]
-  defp column_values(table, column, organization_ids) do
-    table
-    |> where([row], not is_nil(field(row, ^column)))
-    |> for_organizations(table, organization_ids)
-    |> order_by([row], row.id)
-    |> select([row], {row.id, field(row, ^column)})
-    |> Repo.all(skip_organization_id: true)
+  @spec credential_secrets([non_neg_integer()] | nil) ::
+          [{non_neg_integer(), non_neg_integer(), binary()}]
+  defp credential_secrets(organization_ids) do
+    query =
+      "credentials"
+      |> where([credential], not is_nil(credential.secrets))
+      |> order_by([credential], [credential.organization_id, credential.id])
+      |> select([credential], {credential.id, credential.organization_id, credential.secrets})
+
+    query =
+      case organization_ids do
+        nil ->
+          query
+
+        organization_ids ->
+          where(query, [credential], credential.organization_id in ^organization_ids)
+      end
+
+    Repo.all(query, skip_organization_id: true)
   end
 
-  @spec for_organizations(Ecto.Query.t(), String.t(), [non_neg_integer()] | nil) ::
-          Ecto.Query.t()
-  defp for_organizations(query, _table, nil), do: query
+  @spec drop_organization_ids([{non_neg_integer(), non_neg_integer(), binary()}]) ::
+          [{non_neg_integer(), binary()}]
+  defp drop_organization_ids(values) do
+    Enum.map(values, fn {id, _organization_id, ciphertext} -> {id, ciphertext} end)
+  end
 
-  defp for_organizations(query, table, organization_ids) do
-    organization_column = Map.fetch!(@organization_column, table)
-    where(query, [row], field(row, ^organization_column) in ^organization_ids)
+  @spec signature_phrases([non_neg_integer()] | nil) :: [{non_neg_integer(), binary()}]
+  defp signature_phrases(organization_ids) do
+    query =
+      "organizations"
+      |> where([organization], not is_nil(organization.signature_phrase))
+      |> order_by([organization], organization.id)
+      |> select([organization], {organization.id, organization.signature_phrase})
+
+    query =
+      case organization_ids do
+        nil -> query
+        organization_ids -> where(query, [organization], organization.id in ^organization_ids)
+      end
+
+    Repo.all(query, skip_organization_id: true)
   end
 
   @spec universal_tokens() :: [{non_neg_integer(), String.t()}]
@@ -346,9 +412,9 @@ defmodule Glific.Scripts.ReencryptSecrets do
     for {id, ciphertext} <- values, not Vault.decrypts_with_default?(ciphertext), do: id
   end
 
-  @spec written({non_neg_integer(), any()}) :: :reencrypted | :failed
-  defp written({1, _rows}), do: :reencrypted
-  defp written({0, _rows}), do: :failed
+  @spec outcome_label(outcome(), boolean()) :: String.t()
+  defp outcome_label(:reencrypted, true = _dry_run?), do: "would reencrypt"
+  defp outcome_label(outcome, _dry_run?), do: Atom.to_string(outcome)
 
   @spec log_failure(String.t(), non_neg_integer(), outcome()) :: {non_neg_integer(), outcome()}
   defp log_failure(table, id, :failed) do
