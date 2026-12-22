@@ -2120,8 +2120,8 @@ defmodule Glific.MessagesTest do
       |> Repo.get_by!(shortcode: "verify_otp", organization_id: attrs.organization_id)
     end
 
-    # A queued job would hold the code in its arguments.
-    defp job_queued?, do: Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
+    # Any job, not one worker's: whichever job sent the code would hold it in its arguments.
+    defp any_job_queued?, do: Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
 
     test "sends a session text inside the 24 hour window without storing a message", attrs do
       contact = Fixtures.contact_fixture(attrs)
@@ -2141,7 +2141,7 @@ defmodule Glific.MessagesTest do
              }
 
       assert Repo.aggregate(Message, :count) == stored
-      refute job_queued?()
+      refute any_job_queued?()
     end
 
     test "sends the verify_otp template outside the window without storing a message", attrs do
@@ -2158,7 +2158,7 @@ defmodule Glific.MessagesTest do
       assert Jason.decode!(request["template"]) == %{"id" => template.uuid, "params" => [@code]}
 
       assert Repo.aggregate(Message, :count) == stored
-      refute job_queued?()
+      refute any_job_queued?()
     end
 
     test "does not send a verify_otp template with the wrong number of parameters", attrs do
