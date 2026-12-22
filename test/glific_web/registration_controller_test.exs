@@ -897,14 +897,24 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     defp template_params(request),
       do: Jason.decode!(request["template"])["params"] |> Enum.join(" ")
 
-    # Releases the held provider call and any that follow, so the background task finishes.
+    # Releases the held provider call and any that follow, then waits for the background task to
+    # exit, so the test does not drop its sandbox and mock while the task is still running.
     defp release_provider_calls(call) do
+      ref = Process.monitor(call)
       send(call, :release)
+      drain_provider_calls(ref)
+    end
 
+    defp drain_provider_calls(ref) do
       receive do
-        {:provider_called, next_call} -> release_provider_calls(next_call)
+        {:provider_called, next_call} ->
+          send(next_call, :release)
+          drain_provider_calls(ref)
+
+        {:DOWN, ^ref, :process, _pid, _reason} ->
+          :ok
       after
-        500 -> :ok
+        5_000 -> flunk("background send task did not finish")
       end
     end
 
