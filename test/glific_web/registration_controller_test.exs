@@ -161,7 +161,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
   describe "send_otp/2" do
     setup do
-      Tesla.Mock.mock(fn
+      provider = fn
         %{method: :post} ->
           %Tesla.Env{
             body:
@@ -175,7 +175,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
             body:
               "{\"status\":\"success\",\"walletResponse\":{\"currency\":\"USD\",\"currentBalance\":1.787,\"overDraftLimit\":-20.0}}"
           }
-      end)
+      end
+
+      Tesla.Mock.mock(provider)
+      Tesla.Mock.mock_global(provider)
 
       :ok
     end
@@ -254,7 +257,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         "user" => %{"phone" => phone, "registration" => "false"}
       }
 
-      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), invalid_params)
+      conn =
+        await_tasks(fn ->
+          post(conn, Routes.api_v1_registration_path(conn, :send_otp), invalid_params)
+        end)
 
       assert json = json_response(conn, 200)
 
@@ -277,7 +283,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         "user" => %{"phone" => receiver.phone, "registration" => "false"}
       }
 
-      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), invalid_params)
+      conn =
+        await_tasks(fn ->
+          post(conn, Routes.api_v1_registration_path(conn, :send_otp), invalid_params)
+        end)
 
       # Even when delivery fails for an existing account, the response must match the
       # account-missing case so account existence cannot be enumerated.
@@ -314,6 +323,41 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert log =~ "template not approved"
     end
 
+    test "the reset response does not wait for the provider", %{conn: conn} do
+      contact = Fixtures.contact_fixture(%{bsp_status: :hsm})
+      Fixtures.user_fixture(%{phone: contact.phone})
+      test_pid = self()
+
+      Tesla.Mock.mock_global(fn _request ->
+        send(test_pid, {:provider_called, self()})
+
+        receive do
+          :continue -> :ok
+        after
+          1_000 -> :ok
+        end
+
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => 1.7}})
+        }
+      end)
+
+      params = %{"user" => %{"phone" => contact.phone, "registration" => "false"}}
+
+      await_tasks(fn ->
+        conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+        assert json_response(conn, 200)
+
+        # The balance check, then the code itself.
+        for _call <- 1..2 do
+          assert_receive {:provider_called, sender}, 1_000
+          refute sender == test_pid
+          send(sender, :continue)
+        end
+      end)
+    end
+
     test "a send that raises gives the same reset response as an unknown phone", %{conn: conn} do
       contact = Fixtures.contact_fixture(%{bsp_status: :hsm})
       Fixtures.user_fixture(%{phone: contact.phone})
@@ -327,7 +371,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       with_mock Appsignal, [:passthrough],
         send_error: fn _kind, _reason, _stacktrace -> :ok end do
-        conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+        conn =
+          await_tasks(fn ->
+            post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+          end)
 
         assert json_response(conn, 200)["data"]["message"] ==
                  "If you have an account, you will receive an OTP to confirm"
@@ -437,7 +484,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       glific_org_id = Saas.organization_id()
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{
           method: :post
         } ->
@@ -460,19 +507,19 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       end)
 
       conn =
-        post(conn, Routes.api_v1_registration_path(conn, :send_otp, valid_params))
+        await_tasks(fn ->
+          post(conn, Routes.api_v1_registration_path(conn, :send_otp, valid_params))
+        end)
 
       assert json = json_response(conn, 200)
       assert get_in(json, ["data", "phone"]) == valid_params["user"]["phone"]
 
-      contact =
-        Repo.get_by!(Contacts.Contact,
-          phone: valid_params["user"]["phone"]
-        )
-
       # it used the fallback org
-      assert contact.organization_id == glific_org_id
-      assert contact.organization_id != org.id
+      assert Repo.get_by(
+               Contact,
+               [phone: valid_params["user"]["phone"], organization_id: glific_org_id],
+               skip_organization_id: true
+             )
     end
 
     test "forget-password falls back to Glific when NGO contact is not deliverable and balance is low",
@@ -509,7 +556,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       glific_org_id = Saas.organization_id()
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post} ->
           %Tesla.Env{
             body:
@@ -533,7 +580,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         "user" => %{"phone" => receiver.phone, "registration" => "false", "token" => "some_token"}
       }
 
-      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp, valid_params))
+      conn =
+        await_tasks(fn ->
+          post(conn, Routes.api_v1_registration_path(conn, :send_otp, valid_params))
+        end)
 
       assert json = json_response(conn, 200)
       assert get_in(json, ["data", "phone"]) == receiver.phone
@@ -541,11 +591,12 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       # the fallback opts the contact into the Glific org and sends from there,
       # so a contact for this phone now exists under the Glific org (scope the
       # lookup explicitly since a separate NGO-org contact also exists)
-      assert {:ok, contact} =
-               Repo.fetch_by(Contacts.Contact, %{
-                 phone: receiver.phone,
-                 organization_id: glific_org_id
-               })
+      assert contact =
+               Repo.get_by(
+                 Contact,
+                 [phone: receiver.phone, organization_id: glific_org_id],
+                 skip_organization_id: true
+               )
 
       assert contact.organization_id == glific_org_id
     end
@@ -578,7 +629,9 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       }
 
       conn =
-        post(conn, Routes.api_v1_registration_path(conn, :send_otp, valid_params))
+        await_tasks(fn ->
+          post(conn, Routes.api_v1_registration_path(conn, :send_otp, valid_params))
+        end)
 
       assert json = json_response(conn, 200)
 
@@ -772,7 +825,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     defp request_otp(conn, organization_id, phone) do
       test_pid = self()
 
-      Tesla.Mock.mock(fn
+      Tesla.Mock.mock_global(fn
         %{method: :post, body: body} ->
           send(test_pid, {:provider_request, URI.decode_query(body)})
           %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
@@ -786,10 +839,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       params = %{"user" => %{"phone" => phone, "registration" => "false"}}
 
-      assert conn
-             |> assign(:organization_id, organization_id)
-             |> post(Routes.api_v1_registration_path(conn, :send_otp, params))
-             |> json_response(200)
+      conn = assign(conn, :organization_id, organization_id)
+      path = Routes.api_v1_registration_path(conn, :send_otp, params)
+
+      assert await_tasks(fn -> post(conn, path) end) |> json_response(200)
 
       assert_received {:provider_request, %{"destination" => ^phone} = request}
       [code] = Regex.run(~r/\d{6}/, request["message"] || template_params(request))

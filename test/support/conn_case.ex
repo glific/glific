@@ -84,6 +84,20 @@ defmodule GlificWeb.ConnCase do
     }
   end
 
+  @doc "Runs `fun` and waits for the supervised tasks it started, so a test can look at their effects."
+  @spec await_tasks((-> result)) :: result when result: any()
+  def await_tasks(fun) do
+    running = Task.Supervisor.children(Glific.TaskSupervisor)
+    result = fun.()
+
+    for pid <- Task.Supervisor.children(Glific.TaskSupervisor) -- running do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
+    end
+
+    result
+  end
+
   @doc """
   Setup helper that registers and logs in users.
 

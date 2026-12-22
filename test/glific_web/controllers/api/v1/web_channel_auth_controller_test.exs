@@ -70,19 +70,8 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     end)
   end
 
-  # The code is sent from a background task, which has to end before a test can look at its effects.
   @spec post_and_await_send(Plug.Conn.t(), String.t()) :: Plug.Conn.t()
-  defp post_and_await_send(conn, path) do
-    running = Task.Supervisor.children(Glific.TaskSupervisor)
-    conn = post(conn, path)
-
-    for pid <- Task.Supervisor.children(Glific.TaskSupervisor) -- running do
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
-    end
-
-    conn
-  end
+  defp post_and_await_send(conn, path), do: await_tasks(fn -> post(conn, path) end)
 
   @spec with_web_channel_enabled((-> any())) :: any()
   defp with_web_channel_enabled(fun), do: WebChannelFlagHelpers.with_web_channel_enabled(1, fun)

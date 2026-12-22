@@ -196,33 +196,39 @@ defmodule GlificWeb.API.V1.RegistrationController do
     end
   end
 
+  # Only the background task looks the account up, so neither the response nor the time it takes
+  # tells a caller whether an account exists for the phone.
+  @spec handle_non_registration_otp(Conn.t(), non_neg_integer(), String.t()) :: Conn.t()
   defp handle_non_registration_otp(conn, organization_id, phone) do
-    existing_user = Repo.fetch_by(User, %{phone: phone})
+    Glific.Task.Supervisor.start_child(fn ->
+      build_context(organization_id)
+      send_reset_otp(organization_id, phone)
+    end)
 
-    case existing_user do
-      {:ok, _user} ->
-        with {:ok, contact} <- Contacts.fetch_by_identity(:whatsapp, phone),
-             {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
-             true <- can_send_message_to?(otp_contact),
-             {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
-          :ok
-        else
-          error ->
-            # Do not surface delivery failures to the client either; a distinguishable response
-            # here would still let a caller enumerate accounts. Log internally instead.
-            Logger.error(
-              "Failed to send forgot-password OTP to #{phone}: #{SafeLog.safe_inspect(error)}"
-            )
-        end
-
-      {:error, _} ->
-        # Account does not exist; fall through to the same neutral response.
-        :ok
-    end
-
-    # Always return the same neutral response regardless of the branch above so the API never
-    # discloses whether an account exists for the given phone number.
     json(conn, %{data: %{phone: phone, message: @otp_neutral_message}})
+  end
+
+  @spec send_reset_otp(non_neg_integer(), String.t()) :: :ok
+  defp send_reset_otp(organization_id, phone) do
+    with {:ok, _user} <- Repo.fetch_by(User, %{phone: phone}),
+         do: send_reset_otp_to_user(organization_id, phone)
+
+    :ok
+  end
+
+  @spec send_reset_otp_to_user(non_neg_integer(), String.t()) :: :ok
+  defp send_reset_otp_to_user(organization_id, phone) do
+    with {:ok, contact} <- Contacts.fetch_by_identity(:whatsapp, phone),
+         {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
+         true <- can_send_message_to?(otp_contact),
+         {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
+      :ok
+    else
+      error ->
+        Logger.error(
+          "Failed to send forgot-password OTP to #{phone}: #{SafeLog.safe_inspect(error)}"
+        )
+    end
   end
 
   @doc false
@@ -246,7 +252,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
 
     with {:ok, _response} <- Messages.send_verification_code(contact, code), do: {:ok, code}
   rescue
-    # A crash here would answer differently for a phone that has an account.
+    # The send raises when the organization has no verify_otp template.
     exception ->
       Glific.log_error("Could not send a verification code: #{SafeLog.safe_inspect(exception)}")
   end
