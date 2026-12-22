@@ -1460,6 +1460,16 @@ defmodule Glific.Fixtures do
     :ok
   end
 
+  @doc """
+  Caches a partner universal token for the test and removes it when the test exits.
+  """
+  @spec set_universal_token(String.t()) :: :ok
+  def set_universal_token(token \\ "test-universal-token") do
+    Glific.Caches.set(0, "universal_token", token)
+    ExUnit.Callbacks.on_exit(fn -> Glific.Caches.remove(0, ["universal_token"]) end)
+    :ok
+  end
+
   @doc false
   @spec wa_poll_fixture(map()) :: Glific.WAGroup.WaPoll.t()
   def wa_poll_fixture(attrs \\ %{}) do

@@ -14,6 +14,7 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
   setup %{organization_id: organization_id} = attrs do
     Application.put_env(:glific, :gupshup_v3_req_plug, {Req.Test, V3.ApiClient})
     Caches.set(organization_id, "partner_app_token", "cached-app-token")
+    Fixtures.set_universal_token()
 
     on_exit(fn -> Application.delete_env(:glific, :gupshup_v3_req_plug) end)
 
@@ -191,8 +192,10 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
 
   test "an HSM message without a template is sent as a plain message", %{contact: contact} do
     Tesla.Mock.mock(fn
-      %{method: :post, url: url} ->
+      %{method: :post, url: url, headers: headers} ->
         refute url =~ "/template/msg"
+        assert {"authorization", "Bearer test-universal-token"} in headers
+        refute List.keymember?(headers, "apikey", 0)
 
         %Tesla.Env{
           status: 200,
