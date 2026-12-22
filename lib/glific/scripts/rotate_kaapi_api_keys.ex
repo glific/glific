@@ -15,6 +15,7 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     Partners.Credential,
     Partners.Provider,
     Repo,
+    SafeLog,
     ThirdParty.Kaapi.ApiClient
   }
 
@@ -99,7 +100,7 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
         {:ok, %{project_id: project_id, user_id: user_id}}
 
       {:ok, body} ->
-        {:error, "unexpected verify response: #{Glific.SafeLog.safe_inspect(body)}"}
+        {:error, "unexpected verify response: #{SafeLog.safe_inspect(body)}"}
 
       error ->
         error
@@ -116,7 +117,8 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
         {:ok, %{id: key_id, key: api_key}}
 
       {:ok, body} ->
-        {:error, "unexpected create response, fields: #{inspect(response_fields(body))}"}
+        {:error,
+         "unexpected create response, fields: #{SafeLog.safe_inspect(response_fields(body))}"}
 
       error ->
         error
@@ -136,7 +138,8 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
         {:error, "new key saved, old key not found in project keys"}
 
       {:ok, body} ->
-        {:error, "new key saved, unexpected list response: #{inspect(response_fields(body))}"}
+        {:error,
+         "new key saved, unexpected list response: #{SafeLog.safe_inspect(response_fields(body))}"}
 
       error ->
         {:error, "new key saved, old key not revoked: #{format_error(error)}"}
@@ -151,23 +154,21 @@ defmodule Glific.Scripts.RotateKaapiApiKeys do
     end)
   end
 
-  @spec response_fields(any()) :: any()
+  @spec response_fields(map()) :: map() | list()
   defp response_fields(%{data: data}) when is_map(data), do: %{data: Map.keys(data)}
   defp response_fields(body) when is_map(body), do: Map.keys(body)
-  defp response_fields(_body), do: :not_a_map
 
   @spec format_result(any()) :: result()
   defp format_result({:ok, project_user}), do: {:ok, project_user}
 
   defp format_result({:error, _reason} = error), do: {:error, format_error(error)}
-  defp format_result(other), do: {:error, Glific.SafeLog.safe_inspect(other)}
 
   @spec format_error(any()) :: String.t()
   defp format_error({:error, %{status: status, body: body}}),
-    do: "Kaapi HTTP #{status}: #{Glific.SafeLog.safe_inspect(body)}"
+    do: "Kaapi HTTP #{status}: #{SafeLog.safe_inspect(body)}"
 
   defp format_error({:error, reason}) when is_binary(reason), do: reason
-  defp format_error(other), do: Glific.SafeLog.safe_inspect(other)
+  defp format_error(other), do: SafeLog.safe_inspect(other)
 
   @spec run_safely(non_neg_integer()) :: result()
   defp run_safely(organization_id) do
