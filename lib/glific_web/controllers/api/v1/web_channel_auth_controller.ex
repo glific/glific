@@ -77,7 +77,11 @@ defmodule GlificWeb.API.V1.WebChannelAuthController do
   defp request_otp_for(conn, organization_id, normalized) do
     case check_rate_limit(conn, normalized) do
       :ok ->
-        send_web_channel_otp(organization_id, normalized)
+        # In the background, so the response time does not depend on whether the phone can be sent to.
+        Glific.Task.Supervisor.start_child(fn ->
+          send_web_channel_otp(organization_id, normalized)
+        end)
+
         json(conn, %{data: %{phone: normalized, message: @request_otp_message}})
 
       {:error, message} ->

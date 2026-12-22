@@ -100,6 +100,9 @@ defmodule GlificWeb.API.V1.TrialAccountController do
           {:ok, map()} | {:error, atom(), any(), map()}
   defp allocate_trial_account(phone, params) do
     Multi.new()
+    |> Multi.run(:update_trial_user, fn _repo, _changes ->
+      mark_otp_entered(phone)
+    end)
     |> Multi.run(:organization, fn _repo, _changes ->
       get_and_lock_trial_org()
     end)
@@ -111,9 +114,6 @@ defmodule GlificWeb.API.V1.TrialAccountController do
     end)
     |> Multi.run(:user, fn _repo, %{update_organization: org, contact: contact} ->
       create_user(org, contact, phone, params)
-    end)
-    |> Multi.run(:update_trial_user, fn _repo, _changes ->
-      mark_otp_entered(phone)
     end)
     |> Repo.transaction()
   end
