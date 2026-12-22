@@ -979,17 +979,16 @@ defmodule Glific.Fixtures do
       end
       """,
       is_active: true,
-      module: "Glific.Test.Extension",
-      name: "Test extension",
-      organization_id: attrs.organization_id
+      is_valid: true,
+      module: "Elixir.Glific.Test.ExtensionFixture",
+      name: "Test extension"
     }
 
-    {:ok, extension} =
-      valid_attrs
-      |> Map.merge(attrs)
-      |> Extension.create_extension()
+    extension_attrs = Map.merge(valid_attrs, attrs)
 
-    extension
+    Extension
+    |> struct(extension_attrs)
+    |> Repo.insert!()
   end
 
   @doc false
@@ -1457,6 +1456,24 @@ defmodule Glific.Fixtures do
   def set_bsp_partner_tokens(org_id \\ 1) do
     Glific.Caches.set(org_id, "partner_app_token", "Some_random_token", ttl: :timer.hours(22))
     Glific.Caches.set(org_id, "partner_token", "Some_random_token", ttl: :timer.hours(22))
+    :ok
+  end
+
+  @doc """
+  Caches a partner universal token so V1 session sends can authorize without minting one.
+  """
+  @spec set_universal_token(String.t()) :: :ok
+  def set_universal_token(token \\ "test-universal-token") do
+    Glific.Caches.set(0, "universal_token", token)
+    :ok
+  end
+
+  @doc """
+  Removes the cached partner universal token.
+  """
+  @spec clear_universal_token() :: :ok
+  def clear_universal_token do
+    Glific.Caches.remove(0, ["universal_token"])
     :ok
   end
 
