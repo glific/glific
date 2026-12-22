@@ -2112,15 +2112,16 @@ defmodule Glific.MessagesTest do
       end)
     end
 
-    defp verify_otp_template(attrs, number_parameters \\ 1) do
+    defp verify_otp_template(attrs) do
       Fixtures.otp_hsm_fixture()
       mock_provider(202)
 
       SessionTemplate
       |> Repo.get_by!(shortcode: "verify_otp", organization_id: attrs.organization_id)
-      |> Ecto.Changeset.change(number_parameters: number_parameters)
-      |> Repo.update!()
     end
+
+    # A queued job would hold the code in its arguments.
+    defp job_queued?, do: Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
 
     test "sends a session text inside the 24 hour window without storing a message", attrs do
       contact = Fixtures.contact_fixture(attrs)
@@ -2140,7 +2141,7 @@ defmodule Glific.MessagesTest do
              }
 
       assert Repo.aggregate(Message, :count) == stored
-      refute Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
+      refute job_queued?()
     end
 
     test "sends the verify_otp template outside the window without storing a message", attrs do
@@ -2157,15 +2158,21 @@ defmodule Glific.MessagesTest do
       assert Jason.decode!(request["template"]) == %{"id" => template.uuid, "params" => [@code]}
 
       assert Repo.aggregate(Message, :count) == stored
-      refute Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
+      refute job_queued?()
     end
 
-    test "does not send a template that has no place for the code", attrs do
-      verify_otp_template(attrs, 0)
+    test "does not send a verify_otp template with the wrong number of parameters", attrs do
+      template = verify_otp_template(attrs)
       contact = Fixtures.contact_fixture(Map.put(attrs, :bsp_status, :hsm))
 
-      assert {:error, _reason} = Messages.send_verification_code(contact, @code)
-      refute_received {:provider_request, _url, _request}
+      for number_parameters <- [0, 2] do
+        template
+        |> Ecto.Changeset.change(number_parameters: number_parameters)
+        |> Repo.update!()
+
+        assert {:error, _reason} = Messages.send_verification_code(contact, @code)
+        refute_received {:provider_request, _url, _request}
+      end
     end
 
     test "returns an error when the provider refuses the send", attrs do
