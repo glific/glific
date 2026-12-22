@@ -1100,8 +1100,6 @@ defmodule Glific.Partners do
   end
 
   defp credential_update_callback(organization, credential, "google_cloud_storage") do
-    Caches.remove(organization.id, [{:provider_token, "google_cloud_storage"}])
-
     with true <- credential.is_active,
          {:ok, _} <- GCS.refresh_gcs_setup(organization.id) do
       {:ok, credential}
