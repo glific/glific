@@ -10,9 +10,20 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   ## Rotating the cipher key
 
-  1. With today's keys still configured, run `run/1` and `verify/1` (as in step 4). Every list
-     from `verify/1` must be empty: step 3 drops today's `OLD_CIPHER_KEY`, after which values
-     still under it can no longer be decrypted.
+  1. With today's keys still configured, see which values are still under the old key and
+     which no configured key decrypts:
+
+         iex> Glific.Scripts.ReencryptSecrets.by_cipher()
+         %{
+           credentials: %{default: 803, old_key: [14, 87], undecryptable: []},
+           organizations: %{default: 95, old_key: [], undecryptable: []},
+           saas: %{default: 1, old_key: [], undecryptable: []}
+         }
+
+     `run/1` moves every `old_key` id to the default cipher. It cannot recover an
+     `undecryptable` id, so look into those before going on. Then run `run/1` and `verify/1`
+     (as in step 4). Every list from `verify/1` must be empty: step 3 drops today's
+     `OLD_CIPHER_KEY`, after which values still under it can no longer be decrypted.
   2. Generate a key: `32 |> :crypto.strong_rand_bytes() |> Base.encode64()`.
   3. Set `OLD_CIPHER_KEY` / `OLD_CIPHER_KEY_TAG` to the current `CIPHER_KEY` /
      `CIPHER_KEY_TAG`, then `CIPHER_KEY` to the new key and `CIPHER_KEY_TAG` to a tag not
@@ -66,7 +77,7 @@ defmodule Glific.Scripts.ReencryptSecrets do
   does not know that tag and key. Roll back only to a release that still has both, never by
   restoring the previous env vars or an older release alone.
 
-  Options for `run/1` and `verify/1`:
+  Options for `run/1`, `verify/1` and `by_cipher/1`:
 
     * `organization_id` - an id or a list of ids: only those organizations' rows. `saas`
       belongs to no organization, so the result leaves it out.
@@ -92,6 +103,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
         }
 
   @type outcome :: :reencrypted | :current | :failed
+
+  @type cipher_report :: %{atom() => non_neg_integer() | [non_neg_integer()]}
 
   @organization_column %{"credentials" => :organization_id, "organizations" => :id}
 
@@ -146,6 +159,61 @@ defmodule Glific.Scripts.ReencryptSecrets do
       _organization_ids ->
         tables
     end
+  end
+
+  @doc """
+  Groups each stored value by the configured cipher that decrypts it: a count for the default
+  cipher, ids for every other cipher and for values no cipher decrypts.
+  """
+  @spec by_cipher(Keyword.t()) :: %{
+          required(:credentials) => cipher_report(),
+          required(:organizations) => cipher_report(),
+          optional(:saas) => cipher_report()
+        }
+  def by_cipher(opts \\ []) do
+    opts = Keyword.validate!(opts, organization_id: nil)
+    organization_ids = opts[:organization_id] |> organization_ids()
+
+    tables = %{
+      credentials:
+        "credentials" |> column_values(:secrets, organization_ids) |> group_by_cipher(),
+      organizations:
+        "organizations"
+        |> column_values(:signature_phrase, organization_ids)
+        |> group_by_cipher()
+    }
+
+    case organization_ids do
+      nil ->
+        saas = universal_tokens() |> decode_tokens() |> group_by_cipher()
+        Map.put(tables, :saas, saas)
+
+      _organization_ids ->
+        tables
+    end
+  end
+
+  @spec group_by_cipher([{non_neg_integer(), binary()}]) :: cipher_report()
+  defp group_by_cipher(values) do
+    [default_cipher | other_ciphers] = Vault.cipher_names()
+
+    report =
+      other_ciphers
+      |> Map.new(&{&1, []})
+      |> Map.merge(%{default_cipher => 0, undecryptable: []})
+
+    values
+    |> Enum.reduce(report, fn {id, ciphertext}, report ->
+      case Vault.decrypting_cipher(ciphertext) do
+        ^default_cipher -> Map.update!(report, default_cipher, &(&1 + 1))
+        nil -> Map.update!(report, :undecryptable, &[id | &1])
+        cipher -> Map.update!(report, cipher, &[id | &1])
+      end
+    end)
+    |> Map.new(fn
+      {cipher, ids} when is_list(ids) -> {cipher, Enum.reverse(ids)}
+      count -> count
+    end)
   end
 
   @spec reencrypt_column(String.t(), atom(), [non_neg_integer()] | nil, boolean()) ::

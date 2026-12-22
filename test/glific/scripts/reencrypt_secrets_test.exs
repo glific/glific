@@ -162,6 +162,43 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
              ReencryptSecrets.verify(organization_id: organization_ids)
   end
 
+  test "by_cipher/1 groups values by the cipher that decrypts them",
+       %{organization_id: organization_id} do
+    [old_key_credential, broken_credential | _rest] = credentials_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, old_key_credential.id)
+    set_stored_value("credentials", :secrets, broken_credential.id, "not ciphertext")
+
+    organization = Fixtures.organization_fixture()
+    {:ok, signature_phrase} = Vault.encrypt("signature phrase")
+    set_stored_value("organizations", :signature_phrase, organization.id, signature_phrase)
+
+    report = ReencryptSecrets.by_cipher()
+
+    assert %{credentials: %{old_key: old_key_ids, undecryptable: broken_ids}} = report
+    assert old_key_credential.id in old_key_ids
+    assert broken_credential.id in broken_ids
+
+    assert %{organizations: %{default: default_count, old_key: [], undecryptable: []}} =
+             ReencryptSecrets.by_cipher(organization_id: organization.id)
+
+    assert default_count == 1
+    assert %{saas: %{}} = report
+  end
+
+  test "by_cipher/1 with organization_id reports only those organizations and skips saas",
+       %{organization_id: organization_id} do
+    credential = credential_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, credential.id)
+    organization = Fixtures.organization_fixture()
+
+    report = ReencryptSecrets.by_cipher(organization_id: organization.id)
+
+    refute Map.has_key?(report, :saas)
+    assert %{credentials: %{old_key: []}} = report
+
+    assert credential.id in ReencryptSecrets.by_cipher(organization_id: [organization_id]).credentials.old_key
+  end
+
   test "run/1 rejects an unknown option" do
     assert_raise ArgumentError, fn -> ReencryptSecrets.run(org_id: 1) end
   end
@@ -172,6 +209,14 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     |> where([credential], not is_nil(credential.secrets))
     |> first(:id)
     |> Repo.one!()
+  end
+
+  defp credentials_with_secrets(organization_id) do
+    Credential
+    |> where([credential], credential.organization_id == ^organization_id)
+    |> where([credential], not is_nil(credential.secrets))
+    |> order_by([credential], credential.id)
+    |> Repo.all()
   end
 
   defp move_to_old_key(table, column, id) do

@@ -102,4 +102,36 @@ defmodule Glific.VaultTest do
       refute Vault.decrypts_with_default?(tampered_ciphertext)
     end
   end
+
+  describe "cipher_names/0" do
+    test "lists the default cipher first" do
+      assert [:default | _other_ciphers] = Vault.cipher_names()
+    end
+  end
+
+  describe "decrypting_cipher/1" do
+    test "names the default cipher for ciphertext from the vault" do
+      {:ok, ciphertext} = Vault.encrypt("secret")
+
+      assert :default == Vault.decrypting_cipher(ciphertext)
+    end
+
+    test "names the old key for ciphertext under it" do
+      {_module, old_key_options} = Application.fetch_env!(:glific, Vault)[:ciphers][:old_key]
+      {:ok, ciphertext} = GCM.encrypt("secret", old_key_options)
+
+      assert :old_key == Vault.decrypting_cipher(ciphertext)
+    end
+
+    test "is nil for ciphertext that fails authentication" do
+      {:ok, ciphertext} = Vault.encrypt("secret")
+
+      assert nil == ciphertext |> tamper() |> Vault.decrypting_cipher()
+    end
+
+    test "is nil for bytes that are not ciphertext" do
+      assert nil == Vault.decrypting_cipher("not ciphertext")
+      assert nil == Vault.decrypting_cipher("")
+    end
+  end
 end

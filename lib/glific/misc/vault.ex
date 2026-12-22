@@ -34,6 +34,28 @@ defmodule Glific.Vault do
     MatchError -> false
   end
 
+  @doc "The configured cipher names, the one the vault encrypts with first."
+  @spec cipher_names() :: [atom()]
+  def cipher_names do
+    {:ok, config} = Cloak.Vault.read_config(@table_name)
+    Keyword.keys(config[:ciphers])
+  end
+
+  @doc "The name of the first configured cipher that decrypts `ciphertext`, or nil if none does."
+  @spec decrypting_cipher(binary()) :: atom() | nil
+  def decrypting_cipher(ciphertext) do
+    {:ok, config} = Cloak.Vault.read_config(@table_name)
+
+    Enum.find_value(config[:ciphers], fn {name, {module, opts}} ->
+      case module.decrypt(ciphertext, opts) do
+        {:ok, plaintext} when is_binary(plaintext) -> name
+        _error -> nil
+      end
+    end)
+  rescue
+    MatchError -> nil
+  end
+
   @doc "Checks that every cipher key is #{@key_bytes} bytes and that no tag is shared by two keys."
   @spec validate_ciphers(Keyword.t()) :: :ok | {:error, String.t()}
   def validate_ciphers(ciphers) do
