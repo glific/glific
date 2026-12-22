@@ -218,6 +218,25 @@ defmodule Glific.Scripts.ReencryptSecretsTest do
     assert output =~ "organizations id=#{organization_id}: "
   end
 
+  test "run/1 sets updated_at on re-encrypted rows only", %{organization_id: organization_id} do
+    [old_key_credential, current_credential | _rest] = credentials_with_secrets(organization_id)
+    move_to_old_key("credentials", :secrets, old_key_credential.id)
+    long_ago = ~N[2020-01-01 00:00:00]
+
+    "credentials"
+    |> where([credential], credential.id in ^[old_key_credential.id, current_credential.id])
+    |> Repo.update_all([set: [updated_at: long_ago]], skip_organization_id: true)
+
+    run_quietly()
+
+    assert NaiveDateTime.compare(
+             stored_value("credentials", :updated_at, old_key_credential.id),
+             long_ago
+           ) == :gt
+
+    assert stored_value("credentials", :updated_at, current_credential.id) == long_ago
+  end
+
   test "run/1 rejects an unknown option" do
     assert_raise ArgumentError, fn -> ReencryptSecrets.run(org_id: 1) end
   end

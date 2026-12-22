@@ -86,8 +86,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
 
   Idempotent: values already under the default cipher are skipped. Each value is written only
   if it is still the ciphertext that was read, so a concurrent edit is never overwritten; its
-  id lands in `failed` and a rerun picks it up. Writes go straight to the column, bypassing
-  changesets, the audit log and `updated_at`, since the plaintext does not change.
+  id lands in `failed` and a rerun picks it up. Writes go straight to the column and set
+  `updated_at`, bypassing changesets and the audit log, since the plaintext does not change.
   """
 
   import Ecto.Query
@@ -267,7 +267,10 @@ defmodule Glific.Scripts.ReencryptSecrets do
     "credentials"
     |> where([credential], credential.id == ^id)
     |> where([credential], credential.secrets == type(^ciphertext, :binary))
-    |> Repo.update_all([set: [secrets: new_ciphertext]], skip_organization_id: true)
+    |> Repo.update_all(
+      [set: [secrets: new_ciphertext, updated_at: NaiveDateTime.utc_now(:second)]],
+      skip_organization_id: true
+    )
   end
 
   @spec update_signature_phrase(non_neg_integer(), binary(), binary()) ::
@@ -276,7 +279,10 @@ defmodule Glific.Scripts.ReencryptSecrets do
     "organizations"
     |> where([organization], organization.id == ^id)
     |> where([organization], organization.signature_phrase == type(^ciphertext, :binary))
-    |> Repo.update_all([set: [signature_phrase: new_ciphertext]], skip_organization_id: true)
+    |> Repo.update_all(
+      [set: [signature_phrase: new_ciphertext, updated_at: NaiveDateTime.utc_now(:second)]],
+      skip_organization_id: true
+    )
   end
 
   @spec reencrypt_universal_tokens(boolean()) :: table_result()
@@ -315,7 +321,8 @@ defmodule Glific.Scripts.ReencryptSecrets do
             "jsonb_set(?, '{universal_token}', to_jsonb(?::text))",
             saas.isv_credentials,
             ^new_encoded_token
-          )
+          ),
+        updated_at: ^NaiveDateTime.utc_now(:second)
       ]
     )
     |> Repo.update_all([], skip_organization_id: true)
