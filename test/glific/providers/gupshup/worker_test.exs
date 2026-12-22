@@ -212,6 +212,24 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
     assert Messages.get_message!(message.id).bsp_message_id == "gupshup-message-id"
   end
 
+  test "a plain message is marked errored without a send when the universal token can't be loaded",
+       %{contact: contact} do
+    Fixtures.clear_universal_token()
+    partner_id = Application.get_env(:glific, :gupshup_partner_id)
+    Application.put_env(:glific, :gupshup_partner_id, nil)
+    on_exit(fn -> Application.put_env(:glific, :gupshup_partner_id, partner_id) end)
+
+    Tesla.Mock.mock(fn request -> flunk("unexpected request to #{request.url}") end)
+
+    message = Fixtures.message_fixture(%{flow: :outbound, receiver_id: contact.id})
+
+    assert :ok = perform_send(message, contact, %{"is_hsm" => true})
+
+    errored_message = Messages.get_message!(message.id)
+    assert errored_message.bsp_status == :error
+    assert Glific.SafeLog.safe_inspect(errored_message.errors) =~ "universal_token_not_configured"
+  end
+
   test "a WhatsApp form template stays on V2 when the flag is off",
        %{organization_id: organization_id, template: template, contact: contact} do
     FunWithFlags.disable(:is_gupshup_v3_template_enabled,
