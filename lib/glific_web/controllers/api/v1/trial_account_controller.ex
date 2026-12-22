@@ -99,6 +99,8 @@ defmodule GlificWeb.API.V1.TrialAccountController do
   @spec allocate_trial_account(String.t(), map()) ::
           {:ok, map()} | {:error, atom(), any(), map()}
   defp allocate_trial_account(phone, params) do
+    # The claim comes first, so a repeat claim is refused as one even when no trial organization is
+    # free, instead of emailing sales that the accounts have run out.
     Multi.new()
     |> Multi.run(:update_trial_user, fn _repo, _changes ->
       mark_otp_entered(phone)
@@ -198,8 +200,8 @@ defmodule GlificWeb.API.V1.TrialAccountController do
 
   @spec mark_otp_entered(String.t()) :: {:ok, TrialUsers.t()} | {:error, :not_found}
   defp mark_otp_entered(phone) do
-    # Several organizations can each hold a valid code for one applicant, so the claim itself
-    # has to be single use.
+    # Signup works on every organization's host and each host issues its own code, so an applicant
+    # who signed up on two hosts has two valid codes. The lock lets only one of them claim.
     trial_user =
       from(t in TrialUsers,
         where: t.phone == ^phone,
