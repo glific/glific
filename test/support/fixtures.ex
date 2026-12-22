@@ -979,17 +979,16 @@ defmodule Glific.Fixtures do
       end
       """,
       is_active: true,
-      module: "Glific.Test.Extension",
-      name: "Test extension",
-      organization_id: attrs.organization_id
+      is_valid: true,
+      module: "Elixir.Glific.Test.ExtensionFixture",
+      name: "Test extension"
     }
 
-    {:ok, extension} =
-      valid_attrs
-      |> Map.merge(attrs)
-      |> Extension.create_extension()
+    extension_attrs = Map.merge(valid_attrs, attrs)
 
-    extension
+    Extension
+    |> struct(extension_attrs)
+    |> Repo.insert!()
   end
 
   @doc false

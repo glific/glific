@@ -214,8 +214,6 @@ defmodule GlificWeb.Schema do
 
     import_fields(:contacts_field_mutations)
 
-    import_fields(:extensions_mutations)
-
     import_fields(:interactive_template_mutations)
 
     import_fields(:access_role_mutations)
