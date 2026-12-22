@@ -13,7 +13,7 @@ defmodule Glific.MixProject do
   def project do
     [
       app: :glific,
-      version: "9.1.0",
+      version: "9.1.1",
       elixir: "~> 1.19.7",
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
