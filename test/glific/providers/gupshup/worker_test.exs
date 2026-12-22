@@ -16,7 +16,10 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
     Caches.set(organization_id, "partner_app_token", "cached-app-token")
     Fixtures.set_universal_token()
 
-    on_exit(fn -> Application.delete_env(:glific, :gupshup_v3_req_plug) end)
+    on_exit(fn ->
+      Application.delete_env(:glific, :gupshup_v3_req_plug)
+      Fixtures.clear_universal_token()
+    end)
 
     {:ok, template} =
       %SessionTemplate{}

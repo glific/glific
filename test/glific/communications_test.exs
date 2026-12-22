@@ -24,6 +24,7 @@ defmodule Glific.CommunicationsTest do
   describe "gupshup_messages" do
     setup do
       Fixtures.set_universal_token()
+      on_exit(&Fixtures.clear_universal_token/0)
 
       Tesla.Mock.mock(fn
         %{method: :post} ->
