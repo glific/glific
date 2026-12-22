@@ -26,8 +26,8 @@ defmodule Glific.Providers.Gupshup.ApiClient do
   @doc """
   Sends a session message through the V1 message API, authorized with the partner universal token.
   """
-  @spec send_message(map()) :: Tesla.Env.result() | {:error, any()}
-  def send_message(payload) do
+  @spec send_message(non_neg_integer(), map()) :: Tesla.Env.result() | {:error, any()}
+  def send_message(_org_id, payload) do
     with {:ok, universal_token} <- PartnerAPI.get_universal_token() do
       post(@gupshup_msg_url <> "/msg", payload,
         headers: [{"authorization", "Bearer " <> universal_token}]

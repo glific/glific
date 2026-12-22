@@ -97,12 +97,12 @@ defmodule Glific.Providers.Gupshup.Worker do
 
       # is_hsm alone also marks a plain message sent as HSM; only template sends carry template_uuid.
       true ->
-        send_message(payload, message)
+        send_message(org_id, payload, message)
     end
   end
 
-  defp process_gupshup(_org_id, payload, message, _attrs),
-    do: send_message(payload, message)
+  defp process_gupshup(org_id, payload, message, _attrs),
+    do: send_message(org_id, payload, message)
 
   @spec v3_template_enabled?(non_neg_integer()) :: boolean()
   defp v3_template_enabled?(org_id) do
@@ -110,10 +110,10 @@ defmodule Glific.Providers.Gupshup.Worker do
     Flags.get_flag_enabled(:is_gupshup_v3_template_enabled, organization)
   end
 
-  @spec send_message(map(), map()) :: :ok | {:error, String.t()}
-  defp send_message(payload, message) do
-    payload
-    |> ApiClient.send_message()
+  @spec send_message(non_neg_integer(), map(), map()) :: :ok | {:error, String.t()}
+  defp send_message(org_id, payload, message) do
+    org_id
+    |> ApiClient.send_message(payload)
     |> ResponseHandler.handle_response(message)
   end
 
