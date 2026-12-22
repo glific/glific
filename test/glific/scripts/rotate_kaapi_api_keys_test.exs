@@ -93,6 +93,53 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
       assert stored_api_key(organization_id) == @new_key
       refute_received {:deleted, _key_id, _api_key}
     end
+
+    test "keeps the new key and reports an unexpected list response",
+         %{organization_id: organization_id} do
+      mock_kaapi(list: %Tesla.Env{status: 200, body: %{data: nil}})
+
+      assert {:error, "new key saved, unexpected list response: [:data]"} =
+               RotateKaapiApiKeys.run(organization_id)
+
+      assert stored_api_key(organization_id) == @new_key
+    end
+
+    test "keeps the old key when the verify response is unexpected",
+         %{organization_id: organization_id} do
+      mock_kaapi(verify: %Tesla.Env{status: 200, body: %{data: %{}}})
+
+      assert {:error, reason} = RotateKaapiApiKeys.run(organization_id)
+      assert reason =~ "unexpected verify response"
+      refute_received {:created, _api_key}
+      assert stored_api_key(organization_id) == @old_key
+    end
+
+    test "keeps the old key and lists only field names when the create response is unexpected",
+         %{organization_id: organization_id} do
+      mock_kaapi(create: %Tesla.Env{status: 201, body: %{data: %{id: @new_key_id}}})
+
+      assert {:error, "unexpected create response, fields: %{data: [:id]}"} =
+               RotateKaapiApiKeys.run(organization_id)
+
+      assert stored_api_key(organization_id) == @old_key
+    end
+
+    test "returns the transport error when Kaapi is unreachable",
+         %{organization_id: organization_id} do
+      mock_kaapi(verify: {:error, :closed})
+
+      assert {:error, reason} = RotateKaapiApiKeys.run(organization_id)
+      assert reason =~ ":closed"
+      assert stored_api_key(organization_id) == @old_key
+    end
+  end
+
+  test "run/1 returns an error when the stored Kaapi key is empty",
+       %{organization_id: organization_id} do
+    Fixtures.kaapi_credential_fixture(%{organization_id: organization_id, api_key: ""})
+    mock(fn env -> flunk("unexpected Kaapi request #{env.url}") end)
+
+    assert {:error, "no Kaapi api_key stored"} = RotateKaapiApiKeys.run(organization_id)
   end
 
   test "run/1 returns an error for an organization without Kaapi credentials",
@@ -122,6 +169,30 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
                RotateKaapiApiKeys.run_all(except: other_organization_ids, sleep_ms: 0)
 
       assert stored_api_key(organization_id) == @new_key
+    end
+
+    test "lists an organization whose rotation fails",
+         %{organization_id: organization_id} do
+      mock_kaapi(verify: %Tesla.Env{status: 401, body: %{error: "invalid key"}})
+      other_organization_ids = RotateKaapiApiKeys.organization_ids() -- [organization_id]
+
+      assert %{rotated: 0, failed: [%{organization_id: ^organization_id, reason: reason}]} =
+               RotateKaapiApiKeys.run_all(except: other_organization_ids, sleep_ms: 0)
+
+      assert reason =~ "Kaapi HTTP 401"
+    end
+
+    test "lists an organization whose rotation raises",
+         %{organization_id: organization_id} do
+      mock(fn _env -> raise "kaapi unreachable" end)
+      other_organization_ids = RotateKaapiApiKeys.organization_ids() -- [organization_id]
+
+      assert %{
+               rotated: 0,
+               failed: [%{organization_id: ^organization_id, reason: "kaapi unreachable"}]
+             } = RotateKaapiApiKeys.run_all(except: other_organization_ids, sleep_ms: 0)
+
+      assert stored_api_key(organization_id) == @old_key
     end
 
     test "skips organizations listed in except", %{organization_id: organization_id} do
@@ -161,7 +232,7 @@ defmodule Glific.Scripts.RotateKaapiApiKeysTest do
 
           String.ends_with?(url, "/api/v1/apikeys") ->
             assert api_key_header(env) == @new_key
-            %Tesla.Env{status: 200, body: %{data: api_keys}}
+            Keyword.get(opts, :list, %Tesla.Env{status: 200, body: %{data: api_keys}})
         end
 
       %{method: :post, url: url, query: query} = env ->
