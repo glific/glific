@@ -159,13 +159,17 @@ config :appsignal, :config,
   instrument_oban: false,
   log_level: env!("APPSIGNAL_LOG_LEVEL", :string!, "info")
 
+# Each key needs its own tag: Cloak picks the decrypting key by the tag stored in the ciphertext.
 config :glific, Glific.Vault,
   ciphers: [
     default:
-      {Cloak.Ciphers.AES.GCM, tag: "AES.GCM.V3", key: Base.decode64!(env!("CIPHER_KEY", :string))},
+      {Cloak.Ciphers.AES.GCM,
+       tag: env!("CIPHER_KEY_TAG", :string!, "AES.GCM.V3"),
+       key: Base.decode64!(env!("CIPHER_KEY", :string))},
     old_key:
       {Cloak.Ciphers.AES.GCM,
-       tag: "AES.GCM.V2", key: Base.decode64!(env!("OLD_CIPHER_KEY", :string))}
+       tag: env!("OLD_CIPHER_KEY_TAG", :string!, "AES.GCM.V2"),
+       key: Base.decode64!(env!("OLD_CIPHER_KEY", :string))}
   ]
 
 config :stripity_stripe,
