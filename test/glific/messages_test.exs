@@ -34,8 +34,6 @@ defmodule Glific.MessagesTest do
     SeedsDev.hsm_templates(organization)
     SeedsDev.seed_users(organization)
     SeedsDev.seed_interactives(organization)
-    Fixtures.set_universal_token()
-    on_exit(&Fixtures.clear_universal_token/0)
     :ok
   end
 

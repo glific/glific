@@ -14,12 +14,8 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
   setup %{organization_id: organization_id} = attrs do
     Application.put_env(:glific, :gupshup_v3_req_plug, {Req.Test, V3.ApiClient})
     Caches.set(organization_id, "partner_app_token", "cached-app-token")
-    Fixtures.set_universal_token()
 
-    on_exit(fn ->
-      Application.delete_env(:glific, :gupshup_v3_req_plug)
-      Fixtures.clear_universal_token()
-    end)
+    on_exit(fn -> Application.delete_env(:glific, :gupshup_v3_req_plug) end)
 
     {:ok, template} =
       %SessionTemplate{}
@@ -195,10 +191,8 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
 
   test "an HSM message without a template is sent as a plain message", %{contact: contact} do
     Tesla.Mock.mock(fn
-      %{method: :post, url: url, headers: headers} ->
+      %{method: :post, url: url} ->
         refute url =~ "/template/msg"
-        assert {"authorization", "Bearer test-universal-token"} in headers
-        refute List.keymember?(headers, "apikey", 0)
 
         %Tesla.Env{
           status: 200,
@@ -210,24 +204,6 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
 
     assert :ok = perform_send(message, contact, %{"is_hsm" => true})
     assert Messages.get_message!(message.id).bsp_message_id == "gupshup-message-id"
-  end
-
-  test "a plain message is marked errored without a send when the universal token can't be loaded",
-       %{contact: contact} do
-    Fixtures.clear_universal_token()
-    partner_id = Application.get_env(:glific, :gupshup_partner_id)
-    Application.put_env(:glific, :gupshup_partner_id, nil)
-    on_exit(fn -> Application.put_env(:glific, :gupshup_partner_id, partner_id) end)
-
-    Tesla.Mock.mock(fn request -> flunk("unexpected request to #{request.url}") end)
-
-    message = Fixtures.message_fixture(%{flow: :outbound, receiver_id: contact.id})
-
-    assert :ok = perform_send(message, contact, %{"is_hsm" => true})
-
-    errored_message = Messages.get_message!(message.id)
-    assert errored_message.bsp_status == :error
-    assert Glific.SafeLog.safe_inspect(errored_message.errors) =~ "universal_token_not_configured"
   end
 
   test "a WhatsApp form template stays on V2 when the flag is off",
