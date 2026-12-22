@@ -80,6 +80,28 @@ defmodule Glific.Scripts.UpdateKaapiProviderKeysTest do
                UpdateKaapiProviderKeys.run_all(except: other_organization_ids, sleep_ms: 0)
     end
 
+    test "lists an organization whose update fails",
+         %{organization_id: organization_id} do
+      mock_kaapi(fail_provider: "google")
+      other_organization_ids = UpdateKaapiProviderKeys.organization_ids() -- [organization_id]
+
+      assert %{updated: 0, failed: [%{organization_id: ^organization_id, reason: reason}]} =
+               UpdateKaapiProviderKeys.run_all(except: other_organization_ids, sleep_ms: 0)
+
+      assert reason =~ "google"
+    end
+
+    test "lists an organization whose update raises",
+         %{organization_id: organization_id} do
+      mock(fn _env -> raise "kaapi unreachable" end)
+      other_organization_ids = UpdateKaapiProviderKeys.organization_ids() -- [organization_id]
+
+      assert %{
+               updated: 0,
+               failed: [%{organization_id: ^organization_id, reason: "kaapi unreachable"}]
+             } = UpdateKaapiProviderKeys.run_all(except: other_organization_ids, sleep_ms: 0)
+    end
+
     test "skips organizations listed in except" do
       mock(fn env -> flunk("unexpected Kaapi request #{env.url}") end)
 
