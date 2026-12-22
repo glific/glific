@@ -35,7 +35,7 @@ defmodule GlificWeb.API.V1.TrialAccountController do
   def trial(conn, params) do
     phone = params["phone"]
 
-    with :ok <- OTP.verify_code(:trial, phone, params["otp"]),
+    with :ok <- OTP.verify_code(:trial, conn.assigns[:organization_id], phone, params["otp"]),
          {:ok, result} <- allocate_trial_account(phone, params) do
       organization = result.update_organization
 

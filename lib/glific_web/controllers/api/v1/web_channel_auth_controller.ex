@@ -126,7 +126,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthController do
   @spec verify_otp_for(Conn.t(), non_neg_integer(), String.t(), String.t(), boolean()) ::
           Conn.t()
   defp verify_otp_for(conn, organization_id, normalized, otp, optin?) do
-    case OTP.verify_code(:web_channel, normalized, otp) do
+    case OTP.verify_code(:web_channel, organization_id, normalized, otp) do
       :ok ->
         build_context(organization_id)
         resolve_contact_and_sign_in(conn, organization_id, normalized, optin?)
@@ -301,8 +301,8 @@ defmodule GlificWeb.API.V1.WebChannelAuthController do
     Repo.put_current_user(organization.root_user)
   end
 
-  # The rescue is load-bearing. `Messages.create_and_send_otp_template_message/2` hard-matches on
-  # the "verify_otp" HSM template, so an organization without it *raises* rather than returning
+  # The rescue is load-bearing. `Messages.send_verification_code/3` hard-matches on the
+  # "verify_otp" HSM template, so an organization without it *raises* rather than returning
   # {:error, _} — a 500 here would turn a missing-template misconfiguration into an enumeration
   # oracle.
   @spec send_web_channel_otp(non_neg_integer(), String.t()) :: :ok
@@ -312,9 +312,8 @@ defmodule GlificWeb.API.V1.WebChannelAuthController do
     with {:ok, contact} <- ensure_contact(organization_id, phone),
          :ok <- record_history(contact, :web_login_code_requested, "Web login code requested"),
          true <- can_send_message_to?(contact),
-         code = mint_code(phone),
-         {:ok, _message} <-
-           Messages.create_and_send_otp_verification_message(contact, code, @otp_exemption) do
+         code = mint_code(organization_id, phone),
+         {:ok, _response} <- Messages.send_verification_code(contact, code, @otp_exemption) do
       Instrumentation.track_event("otp_sent", organization_id)
       Instrumentation.track_action("otp_send", :success, organization_id)
     else
@@ -349,10 +348,10 @@ defmodule GlificWeb.API.V1.WebChannelAuthController do
 
   # Local development has no BSP, so the HSM never arrives and there is no way to read the code.
   # It is minted here regardless of whether the send succeeds, so logging it is enough — no bypass
-  # in `verify_code/3`, which means dev exercises the same verification path as production.
-  @spec mint_code(String.t()) :: String.t()
-  defp mint_code(phone) do
-    code = OTP.generate_code(:web_channel, phone)
+  # in `verify_code/4`, which means dev exercises the same verification path as production.
+  @spec mint_code(non_neg_integer(), String.t()) :: String.t()
+  defp mint_code(organization_id, phone) do
+    code = OTP.generate_code(:web_channel, organization_id, phone)
     if @log_otp, do: Logger.info("Web channel OTP for #{phone}: #{code}")
     code
   end

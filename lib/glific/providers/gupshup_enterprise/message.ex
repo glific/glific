@@ -8,7 +8,11 @@ defmodule Glific.Providers.Gupshup.Enterprise.Message do
   alias Glific.{
     Communications,
     Contacts,
-    Messages.Message
+    Contacts.Contact,
+    Messages,
+    Messages.Message,
+    Providers.Gupshup.Enterprise.ApiClient,
+    Templates.SessionTemplate
   }
 
   require Logger
@@ -100,6 +104,45 @@ defmodule Glific.Providers.Gupshup.Enterprise.Message do
     }
     |> send_message(message, attrs)
   end
+
+  @doc "Sends a text to the contact in the calling process, without a message or a job."
+  @spec post_text(Contact.t(), String.t()) :: {:ok, any()} | {:error, any()}
+  def post_text(contact, text) do
+    with {:ok, send_to} <- Contacts.whatsapp_phone(contact) do
+      message = Jason.encode!(%{msg_type: :DATA_TEXT, msg: text})
+
+      contact.organization_id
+      |> ApiClient.send_message(%{"send_to" => send_to, "message" => message})
+      |> handle_post()
+    end
+  end
+
+  @doc "Sends a template to the contact in the calling process, without a message or a job."
+  @spec post_template(Contact.t(), SessionTemplate.t() | map(), [String.t()]) ::
+          {:ok, any()} | {:error, any()}
+  def post_template(contact, template, params) do
+    with {:ok, send_to} <- Contacts.whatsapp_phone(contact) do
+      contact.organization_id
+      |> ApiClient.send_template(%{
+        "send_to" => send_to,
+        "msg" => Messages.parse_template_vars(template, params).body,
+        "has_buttons" => template.has_buttons
+      })
+      |> handle_post()
+    end
+  end
+
+  # Gupshup Enterprise reports a refused send inside a 200 response.
+  @spec handle_post(Tesla.Env.result() | {:error, any()}) :: {:ok, any()} | {:error, any()}
+  defp handle_post({:ok, %Tesla.Env{status: status, body: body}}) when status in 200..299 do
+    case Jason.decode(body) do
+      {:ok, %{"response" => %{"status" => "error"}}} -> {:error, body}
+      _ -> {:ok, body}
+    end
+  end
+
+  defp handle_post({:ok, %Tesla.Env{body: body}}), do: {:error, body}
+  defp handle_post({:error, reason}), do: {:error, reason}
 
   @spec parse_interactive_message(map(), atom()) :: map()
   defp parse_interactive_message(interactive_content, :quick_reply),

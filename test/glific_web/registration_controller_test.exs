@@ -1,12 +1,15 @@
 defmodule GlificWeb.API.V1.RegistrationControllerTest do
   use GlificWeb.ConnCase
 
+  import Ecto.Query
+
   alias GlificWeb.API.V1.RegistrationController
 
   alias Glific.{
     Contacts,
     Contacts.Contact,
     Fixtures,
+    Messages.Message,
     OTP,
     Partners.Saas,
     Repo,
@@ -21,6 +24,8 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     SeedsDev.seed_organizations(default_provider)
     SeedsDev.seed_contacts()
     Fixtures.set_bsp_partner_tokens()
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
     Fixtures.otp_hsm_fixture()
     :ok
   end
@@ -37,7 +42,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
     test "with valid params", %{conn: conn} do
       receiver = Fixtures.contact_fixture()
-      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver)
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver, 1)
 
       valid_params = %{
         "user" => %{
@@ -66,7 +71,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
          %{conn: conn} do
       receiver = Fixtures.contact_fixture()
 
-      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver)
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver, 1)
 
       valid_params = %{
         "user" => %{
@@ -109,7 +114,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     test "with invalid params", %{conn: conn} do
       receiver = Fixtures.contact_fixture()
 
-      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver)
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver, 1)
 
       invalid_params = %{
         "user" => %{
@@ -132,7 +137,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
   describe "create/2 without a matching contact" do
     test "a verified phone with no contact gets an error response, not a crash", %{conn: conn} do
       phone = "919800000123"
-      otp = OTP.generate_code(:auth, phone)
+      otp = OTP.generate_code(:auth, 1, phone)
 
       params = %{
         "user" => %{
@@ -609,7 +614,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       user = user_fixture() |> Repo.preload([:contact])
 
       # reset password of a user
-      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact)
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
 
       valid_params = %{
         "user" => %{
@@ -635,7 +640,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         "user" => %{
           "phone" => user.phone,
           "password" => @new_password,
-          "otp" => OTP.generate_code(:trial, user.phone)
+          "otp" => OTP.generate_code(:trial, 1, user.phone)
         }
       }
 
@@ -644,6 +649,102 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json["error"]["status"] == 500
       assert json["error"]["message"] == "Couldn't update user password"
       assert Repo.get!(Users.User, user.id).password_hash == user.password_hash
+    end
+
+    test "with an otp requested from another organization", %{conn: conn} do
+      user = user_fixture()
+      other_org = low_balance_organization_with_user(user.phone)
+
+      otp = request_otp(conn, other_org.id, user.phone)
+      Repo.put_organization_id(user.organization_id)
+
+      conn = reset_password(conn, user.organization_id, user.phone, otp)
+
+      assert json = json_response(conn, 500)
+      assert json["error"]["message"] == "Couldn't update user password"
+      assert Repo.get!(Users.User, user.id).password_hash == user.password_hash
+    end
+
+    test "with an otp delivered by the SaaS organization for one with no balance", %{conn: conn} do
+      phone = "918456732452"
+      org = low_balance_organization_with_user(phone)
+
+      otp = request_otp(conn, org.id, phone)
+
+      assert {:ok, _contact} =
+               Repo.fetch_by(Contact, %{phone: phone, organization_id: Saas.organization_id()})
+
+      Repo.put_organization_id(org.id)
+      conn = reset_password(conn, org.id, phone, otp)
+
+      assert json_response(conn, 200)["data"]["access_token"]
+    end
+
+    test "never stores the otp as a message", %{conn: conn} do
+      phone = "918456732452"
+      org = low_balance_organization_with_user(phone)
+
+      otp = request_otp(conn, org.id, phone)
+
+      refute Message
+             |> where([m], like(m.body, ^"%#{otp}%"))
+             |> Repo.exists?(skip_organization_id: true)
+    end
+
+    defp low_balance_organization_with_user(phone) do
+      org = Fixtures.organization_fixture(%{shortcode: "low_balance_org"})
+      contact = Fixtures.contact_fixture(%{organization_id: org.id, phone: phone})
+
+      {:ok, _user} =
+        Users.create_user(%{
+          "phone" => phone,
+          "name" => contact.name,
+          "password" => @password,
+          "password_confirmation" => @password,
+          "contact_id" => contact.id,
+          "organization_id" => org.id
+        })
+
+      org
+    end
+
+    # Requests a reset code on the organization's host and reads it off the provider request.
+    defp request_otp(conn, organization_id, phone) do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, body: body} ->
+          send(test_pid, {:provider_request, URI.decode_query(body)})
+          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => -1.7}})
+          }
+      end)
+
+      params = %{"user" => %{"phone" => phone, "registration" => "false"}}
+
+      assert conn
+             |> assign(:organization_id, organization_id)
+             |> post(Routes.api_v1_registration_path(conn, :send_otp, params))
+             |> json_response(200)
+
+      assert_received {:provider_request, %{"destination" => ^phone} = request}
+      [code] = Regex.run(~r/\d{6}/, request["message"] || template_params(request))
+      code
+    end
+
+    defp template_params(request),
+      do: Jason.decode!(request["template"])["params"] |> Enum.join(" ")
+
+    defp reset_password(conn, organization_id, phone, otp) do
+      params = %{"user" => %{"phone" => phone, "password" => @new_password, "otp" => otp}}
+
+      conn
+      |> assign(:organization_id, organization_id)
+      |> post(Routes.api_v1_registration_path(conn, :reset_password, params))
     end
 
     test "with wrong otp", %{conn: conn} do
@@ -666,7 +767,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     test "with incorrect phone number", %{conn: conn} do
       user = user_fixture() |> Repo.preload([:contact])
 
-      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact)
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
 
       invalid_params = %{
         "user" => %{
@@ -686,7 +787,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       user = user_fixture() |> Repo.preload([:contact])
 
       # reset password of user
-      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact)
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
 
       valid_params = %{
         "user" => %{
