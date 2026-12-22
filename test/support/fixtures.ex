@@ -743,19 +743,11 @@ defmodule Glific.Fixtures do
     end)
 
     session_template_fixture(%{
-      body: """
-      Hello {{1}},
-
-      Please find the verification number is {{2}} for resetting your account.
-      """,
+      body: "{{1}} is your verification code. For your security, do not share this code.",
       shortcode: "verify_otp",
       is_hsm: true,
       category: "AUTHENTICATION",
-      example: """
-      Hello [Anil],
-
-      Please find the verification number is [112233] for resetting your account.
-      """,
+      example: "[112233] is your verification code. For your security, do not share this code.",
       language_id: organization_fixture().default_language_id
     })
   end

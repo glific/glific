@@ -8,9 +8,14 @@ defmodule Glific.Providers.Gupshup.Message do
   alias Glific.{
     Communications,
     Contacts,
+    Contacts.Contact,
     Messages.Message,
     Partners,
-    Repo
+    Providers.Gupshup.ApiClient,
+    Providers.Gupshup.Instrumentation,
+    Providers.Gupshup.PartnerAPI,
+    Repo,
+    Templates.SessionTemplate
   }
 
   require Logger
@@ -102,6 +107,62 @@ defmodule Glific.Providers.Gupshup.Message do
     message.interactive_content
     |> Map.merge(%{type: message.type})
     |> send_message(message, attrs)
+  end
+
+  @doc "Sends a text to the contact in the calling process, without a message or a job."
+  @spec post_text(Contact.t(), String.t()) :: {:ok, any()} | {:error, any()}
+  def post_text(contact, text) do
+    with {:ok, params} <- post_params(contact) do
+      message = Jason.encode!(%{type: :text, text: text})
+
+      contact.organization_id
+      |> ApiClient.send_message(Map.merge(params, %{"channel" => @channel, "message" => message}))
+      |> handle_post(contact.organization_id, false)
+    end
+  end
+
+  @doc "Sends a template to the contact in the calling process, without a message or a job."
+  @spec post_template(Contact.t(), SessionTemplate.t() | map(), [String.t()]) ::
+          {:ok, any()} | {:error, any()}
+  def post_template(contact, template, template_params) do
+    with {:ok, params} <- post_params(contact) do
+      template = Jason.encode!(%{"id" => template.uuid, "params" => template_params})
+
+      contact.organization_id
+      |> PartnerAPI.send_template(Map.put(params, "template", template))
+      |> handle_post(contact.organization_id, true)
+    end
+  end
+
+  @spec post_params(Contact.t()) :: {:ok, map()} | {:error, :no_phone}
+  defp post_params(contact) do
+    with {:ok, destination} <- Contacts.whatsapp_phone(contact) do
+      organization = Partners.organization(contact.organization_id)
+
+      {:ok,
+       %{
+         "source" => organization.contact.phone,
+         "src.name" => organization.services["bsp"].secrets["app_name"],
+         "destination" => destination
+       }}
+    end
+  end
+
+  @spec handle_post(Tesla.Env.result() | {:error, any()}, non_neg_integer(), boolean()) ::
+          {:ok, any()} | {:error, any()}
+  defp handle_post({:ok, %Tesla.Env{status: status, body: body}}, organization_id, is_hsm)
+       when status in 200..299 do
+    Instrumentation.track_send(:success, is_hsm: is_hsm, organization_id: organization_id)
+    {:ok, body}
+  end
+
+  defp handle_post(result, organization_id, is_hsm) do
+    Instrumentation.track_send(:error, is_hsm: is_hsm, organization_id: organization_id)
+
+    case result do
+      {:ok, %Tesla.Env{body: body}} -> {:error, body}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   @doc false
