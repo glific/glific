@@ -478,31 +478,33 @@ defmodule Glific.Messages do
     |> then(&Map.merge(attrs, %{interactive_content: &1}))
   end
 
-  @doc false
-  @spec create_and_send_otp_verification_message(Contact.t(), String.t(), map()) ::
-          {:ok, Message.t()}
-  def create_and_send_otp_verification_message(contact, otp, opts \\ %{}) do
+  @doc """
+  Sends a verification code straight through the provider, without creating a message for it.
+  """
+  @spec send_verification_code(Contact.t(), String.t(), map()) :: {:ok, any()} | {:error, any()}
+  def send_verification_code(contact, code, opts \\ %{}) do
+    if Contacts.simulator_contact?(contact.phone),
+      do: {:ok, :simulator},
+      else: post_verification_code(contact, code, opts)
+  end
+
+  @spec post_verification_code(Contact.t(), String.t(), map()) :: {:ok, any()} | {:error, any()}
+  defp post_verification_code(contact, code, opts) do
     case Contacts.can_send_message_to?(contact, false) do
-      {:ok, _} -> create_and_send_otp_session_message(contact, otp)
-      _ -> create_and_send_otp_template_message(contact, otp, opts)
+      {:ok, _} ->
+        Communications.provider_handler(contact.organization_id).post_text(
+          contact,
+          "#{code} is your verification code. For your security, do not share this code."
+        )
+
+      _ ->
+        post_verification_template(contact, code, opts)
     end
   end
 
-  @doc false
-  @spec create_and_send_otp_session_message(Contact.t(), String.t()) ::
-          {:ok, Message.t()}
-  def create_and_send_otp_session_message(contact, otp) do
-    body =
-      "#{otp} is your verification code. For your security, do not share this code."
-
-    send_default_message(contact, body)
-  end
-
-  @doc false
-  @spec create_and_send_otp_template_message(Contact.t(), String.t(), map()) ::
-          {:ok, Message.t()}
-  def create_and_send_otp_template_message(contact, otp, opts \\ %{}) do
-    # fetch session template by shortcode "verification"
+  @spec post_verification_template(Contact.t(), String.t(), map()) ::
+          {:ok, any()} | {:error, any()}
+  defp post_verification_template(contact, code, opts) do
     {:ok, session_template} =
       Repo.fetch_by(SessionTemplate, %{
         shortcode: "verify_otp",
@@ -510,11 +512,22 @@ defmodule Glific.Messages do
         organization_id: contact.organization_id
       })
 
-    parameters = [otp]
+    {_is_translated, template} = fetch_language_specific_template(session_template, contact.id)
 
-    %{template_id: session_template.id, receiver_id: contact.id, parameters: parameters}
-    |> Map.merge(opts)
-    |> create_and_send_hsm_message()
+    with {:ok, _} <- Contacts.can_send_message_to?(contact, true, opts),
+         %{type: :text, number_parameters: 1} <- template do
+      Communications.provider_handler(contact.organization_id).post_template(
+        contact,
+        template,
+        [code]
+      )
+    else
+      {:error, reason} ->
+        {:error, reason}
+
+      _template ->
+        {:error, "The verify_otp template must be a text template with exactly one parameter."}
+    end
   end
 
   @doc """
@@ -1291,13 +1304,13 @@ defmodule Glific.Messages do
       }
   end
 
-  @spec send_default_message(Contact.t(), String.t()) ::
+  @spec send_default_message(Contact.t()) ::
           {:ok, Message.t()} | {:error, atom() | String.t()}
-  defp send_default_message(contact, body \\ "Default message body") do
+  defp send_default_message(contact) do
     org = Partners.organization(contact.organization_id)
 
     attrs = %{
-      body: body,
+      body: "Default message body",
       flow: :outbound,
       media_id: nil,
       organization_id: contact.organization_id,

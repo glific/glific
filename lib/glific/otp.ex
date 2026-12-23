@@ -1,19 +1,25 @@
 defmodule Glific.OTP do
   @moduledoc """
-  Purpose-scoped wrapper around `PasswordlessAuth`.
+  Purpose- and organization-scoped wrapper around `PasswordlessAuth`.
 
   `PasswordlessAuth` keeps one global map keyed by the recipient string alone, so a bare phone
   number lets a code minted by one flow satisfy an unrelated one — the trial signup flow mails a
   code to a self-declared address, which would otherwise be accepted by the password reset flow
-  for the same phone. Storing every code under a `<scope>:<phone>` key confines it to the flow
-  that minted it.
+  for the same phone. The same phone can also belong to users in several organizations. Storing
+  every code under a `<scope>:<org_id>:<phone>` key confines it to the flow that minted it and the
+  organization it was requested from.
+
+  `org_id` is the organization the request was made to, on both sides. That is not always the
+  organization of the contact the code is sent to: an organization that cannot send for itself has
+  its codes delivered by the SaaS organization.
 
   All OTP generation and verification goes through this module; do not call `PasswordlessAuth`
   directly.
   """
 
   @typedoc """
-  The flow an OTP belongs to. A code is only ever verifiable by the scope that generated it.
+  The flow an OTP belongs to. A code is only ever verifiable by the scope and organization that
+  generated it.
 
   * `:auth` — codes delivered over WhatsApp to the contact's own phone (registration, password
     reset, password change).
@@ -25,20 +31,23 @@ defmodule Glific.OTP do
 
   @scopes [:auth, :trial, :web_channel]
 
-  # A nil phone would mint the key "<scope>:", shared by every nil caller.
-  @doc "Generates and stores an OTP for the given phone under the given scope."
-  @spec generate_code(scope(), String.t()) :: String.t()
-  def generate_code(scope, phone) when scope in @scopes and is_binary(phone) and phone != "",
-    do: PasswordlessAuth.generate_code(key(scope, phone))
+  # A nil phone would mint the key "<scope>:<org_id>:", shared by every nil caller.
+  @doc "Generates and stores an OTP for the given phone under the given scope and organization."
+  @spec generate_code(scope(), non_neg_integer(), String.t()) :: String.t()
+  def generate_code(scope, org_id, phone)
+      when scope in @scopes and is_integer(org_id) and is_binary(phone) and phone != "",
+      do: PasswordlessAuth.generate_code(key(scope, org_id, phone))
 
-  @doc "Verifies an OTP against the given scope, consuming the code once it matches."
-  @spec verify_code(scope(), String.t(), String.t()) ::
+  @doc "Verifies an OTP against the given scope and organization, consuming the code once it matches."
+  @spec verify_code(scope(), non_neg_integer(), String.t(), String.t()) ::
           :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
-  def verify_code(scope, phone, _attempt_code) when scope in @scopes and phone in [nil, ""],
-    do: {:error, :does_not_exist}
+  def verify_code(scope, org_id, phone, _attempt_code)
+      when scope in @scopes and is_integer(org_id) and phone in [nil, ""],
+      do: {:error, :does_not_exist}
 
-  def verify_code(scope, phone, attempt_code) when scope in @scopes do
-    key = key(scope, phone)
+  def verify_code(scope, org_id, phone, attempt_code)
+      when scope in @scopes and is_integer(org_id) do
+    key = key(scope, org_id, phone)
 
     with :ok <- PasswordlessAuth.verify_code(key, attempt_code) do
       PasswordlessAuth.remove_code(key)
@@ -46,6 +55,6 @@ defmodule Glific.OTP do
     end
   end
 
-  @spec key(scope(), String.t()) :: String.t()
-  defp key(scope, phone), do: "#{scope}:#{phone}"
+  @spec key(scope(), non_neg_integer(), String.t()) :: String.t()
+  defp key(scope, org_id, phone), do: "#{scope}:#{org_id}:#{phone}"
 end

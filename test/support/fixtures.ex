@@ -743,19 +743,11 @@ defmodule Glific.Fixtures do
     end)
 
     session_template_fixture(%{
-      body: """
-      Hello {{1}},
-
-      Please find the verification number is {{2}} for resetting your account.
-      """,
+      body: "{{1}} is your verification code. For your security, do not share this code.",
       shortcode: "verify_otp",
       is_hsm: true,
       category: "AUTHENTICATION",
-      example: """
-      Hello [Anil],
-
-      Please find the verification number is [112233] for resetting your account.
-      """,
+      example: "[112233] is your verification code. For your security, do not share this code.",
       language_id: organization_fixture().default_language_id
     })
   end
@@ -1456,6 +1448,24 @@ defmodule Glific.Fixtures do
   def set_bsp_partner_tokens(org_id \\ 1) do
     Glific.Caches.set(org_id, "partner_app_token", "Some_random_token", ttl: :timer.hours(22))
     Glific.Caches.set(org_id, "partner_token", "Some_random_token", ttl: :timer.hours(22))
+    :ok
+  end
+
+  @doc """
+  Caches a partner universal token so V1 session sends can authorize without minting one.
+  """
+  @spec set_universal_token(String.t()) :: :ok
+  def set_universal_token(token \\ "test-universal-token") do
+    Glific.Caches.set(0, "universal_token", token)
+    :ok
+  end
+
+  @doc """
+  Removes the cached partner universal token.
+  """
+  @spec clear_universal_token() :: :ok
+  def clear_universal_token do
+    Glific.Caches.remove(0, ["universal_token"])
     :ok
   end
 

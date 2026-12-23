@@ -32,10 +32,12 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     SeedsDev.seed_organizations(default_provider)
     SeedsDev.seed_contacts()
     Fixtures.set_bsp_partner_tokens()
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
     Fixtures.otp_hsm_fixture()
 
     # Catch-all so no OTP dispatch makes a real network call, whichever send path it picks.
-    Tesla.Mock.mock(fn %{method: :post} ->
+    Tesla.Mock.mock_global(fn %{method: :post} ->
       %Tesla.Env{
         status: 200,
         body: Jason.encode!(%{"status" => "submitted", "messageId" => Ecto.UUID.generate()})
@@ -58,6 +60,19 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     "919" <> suffix
   end
 
+  @spec report_provider_requests() :: any()
+  defp report_provider_requests do
+    test_pid = self()
+
+    Tesla.Mock.mock_global(fn %{method: :post, body: body} ->
+      send(test_pid, {:provider_request, URI.decode_query(body)})
+      %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
+    end)
+  end
+
+  @spec post_and_await_send(Plug.Conn.t(), String.t()) :: Plug.Conn.t()
+  defp post_and_await_send(conn, path), do: await_tasks(fn -> post(conn, path) end)
+
   @spec with_web_channel_enabled((-> any())) :: any()
   defp with_web_channel_enabled(fun), do: WebChannelFlagHelpers.with_web_channel_enabled(1, fun)
 
@@ -68,7 +83,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     end
 
     defp sign_in(conn, phone) do
-      code = OTP.generate_code(:web_channel, phone)
+      code = OTP.generate_code(:web_channel, 1, phone)
 
       conn
       |> post(
@@ -134,7 +149,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
     test "rejects an OTP code presented as a token", %{conn: conn, phone: phone} do
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         renew_conn =
           post(
@@ -277,7 +292,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       conn: conn
     } do
       conn =
-        post(
+        post_and_await_send(
           conn,
           Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => @reachable_phone})
         )
@@ -321,7 +336,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert Partners.organization(1).web_channel_enabled == false
 
         conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -341,7 +356,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "both endpoints behave normally once web_channel_enabled is turned on", %{conn: conn} do
       with_web_channel_enabled(fn ->
         request_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -366,11 +381,13 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
   end
 
   describe "request_otp/2" do
-    test "a valid phone for a reachable contact returns the neutral message and sends a message",
+    test "a valid phone for a reachable contact returns the neutral message and sends a code without storing it",
          %{conn: conn} do
+      report_provider_requests()
+
       with_web_channel_enabled(fn ->
         conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -383,9 +400,11 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert get_in(json, ["data", "message"]) ==
                  "If this number is registered on WhatsApp, you will receive a one-time code"
 
+        assert_received {:provider_request, %{"destination" => @reachable_phone}}
+
         contact = Repo.get_by!(Contact, phone: @reachable_phone)
 
-        assert Repo.exists?(
+        refute Repo.exists?(
                  from(m in Glific.Messages.Message, where: m.receiver_id == ^contact.id)
                )
       end)
@@ -394,7 +413,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "a phone that has never been seen returns a byte-identical response", %{conn: conn} do
       with_web_channel_enabled(fn ->
         known_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -406,7 +425,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         never_seen_phone = unique_phone()
 
         unknown_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => never_seen_phone
@@ -427,7 +446,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "an undeliverable contact still returns the identical neutral response", %{conn: conn} do
       with_web_channel_enabled(fn ->
         reachable_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -440,8 +459,10 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         # silently exercise the success path.
         undeliverable = Fixtures.contact_fixture(%{status: :blocked, phone: unique_phone()})
 
+        report_provider_requests()
+
         undeliverable_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => undeliverable.phone
@@ -456,10 +477,8 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert undeliverable_json["data"]["phone"] == undeliverable.phone
 
         # Proves the response above really is the failure branch and not the success path
-        # wearing its clothes: nothing was sent, so no message row exists for this contact.
-        refute Repo.exists?(
-                 from(m in Glific.Messages.Message, where: m.receiver_id == ^undeliverable.id)
-               )
+        # wearing its clothes.
+        refute_received {:provider_request, _request}
       end)
     end
 
@@ -485,8 +504,10 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
           |> Repo.get_by!(shortcode: "verify_otp", organization_id: 1)
           |> Repo.delete()
 
+        report_provider_requests()
+
         conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => hsm_only.phone})
           )
@@ -498,15 +519,14 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert get_in(json, ["data", "message"]) ==
                  "If this number is registered on WhatsApp, you will receive a one-time code"
 
-        refute Repo.exists?(
-                 from(m in Glific.Messages.Message, where: m.receiver_id == ^hsm_only.id)
-               )
+        refute_received {:provider_request, _request}
       end)
     end
 
     test "missing phone returns 422", %{conn: conn} do
       with_web_channel_enabled(fn ->
-        conn = post(conn, Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{}))
+        conn =
+          post_and_await_send(conn, Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{}))
 
         assert json = json_response(conn, 422)
         assert get_in(json, ["error", "message"]) == "Phone number is required"
@@ -516,7 +536,10 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "blank phone returns 422", %{conn: conn} do
       with_web_channel_enabled(fn ->
         conn =
-          post(conn, Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => ""}))
+          post_and_await_send(
+            conn,
+            Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => ""})
+          )
 
         assert json = json_response(conn, 422)
         assert get_in(json, ["error", "message"]) == "Phone number is required"
@@ -541,7 +564,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         end)
 
         not_a_phone_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => "notaphone"})
           )
@@ -550,7 +573,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert get_in(not_a_phone_json, ["error", "message"])
 
         too_short_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => "12345"})
           )
@@ -560,7 +583,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
         # A valid request still succeeds, so validation runs before the rate limiter.
         valid_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -589,7 +612,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         end)
 
         first =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -599,7 +622,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert json_response(first, 200)
 
         second =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -634,7 +657,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         end)
 
         first =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -644,7 +667,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         assert json_response(first, 200)
 
         second =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => other_phone})
           )
@@ -673,7 +696,9 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         responses =
           Enum.map(phones, fn phone ->
             conn
-            |> post(Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => phone}))
+            |> post_and_await_send(
+              Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => phone})
+            )
           end)
 
         assert Enum.map(responses, & &1.status) == [200, 200, 429]
@@ -753,7 +778,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
         # ... a web-channel request from the same IP is unaffected: it does not share the budget.
         web_channel_conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -764,7 +789,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
         # And the converse: exhaust the web-channel budget ...
         web_channel_second =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => @reachable_phone
@@ -795,7 +820,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "normalizes a loosely formatted phone number in the response body", %{conn: conn} do
       with_web_channel_enabled(fn ->
         conn =
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
               "phone" => "+91 98201 98765"
@@ -810,7 +835,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
   describe "a web login never touches the WhatsApp opt-in fields (#5713)" do
     defp sign_in_new_contact(conn, phone) do
-      code = OTP.generate_code(:web_channel, phone)
+      code = OTP.generate_code(:web_channel, 1, phone)
 
       post(
         conn,
@@ -878,7 +903,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
   describe "the OTP the login mints" do
     test "mints a code that verify-otp accepts", %{conn: conn} do
       with_web_channel_enabled(fn ->
-        post(
+        post_and_await_send(
           conn,
           Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => @reachable_phone})
         )
@@ -886,7 +911,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
         %{code: code} =
           Agent.get(
             PasswordlessAuth.Store,
-            &Map.fetch!(&1, "web_channel:#{@reachable_phone}")
+            &Map.fetch!(&1, "web_channel:1:#{@reachable_phone}")
           )
 
         assert %{status: 200} =
@@ -902,7 +927,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
   end
 
   defp verify_otp_login(conn, phone) do
-    code = OTP.generate_code(:web_channel, phone)
+    code = OTP.generate_code(:web_channel, 1, phone)
 
     conn
     |> post(
@@ -915,7 +940,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
   describe "login history on the contact profile (#5877)" do
     test "requesting a code records it on the web channel", %{conn: conn} do
       with_web_channel_enabled(fn ->
-        post(
+        post_and_await_send(
           conn,
           Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => @reachable_phone})
         )
@@ -930,7 +955,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       with_web_channel_enabled(fn ->
         undeliverable = Fixtures.contact_fixture(%{status: :blocked, phone: unique_phone()})
 
-        post(
+        post_and_await_send(
           conn,
           Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{
             "phone" => undeliverable.phone
@@ -945,7 +970,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         post(
           conn,
@@ -965,7 +990,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       contact = Fixtures.contact_fixture(%{phone: unique_phone()})
 
       with_web_channel_enabled(fn ->
-        OTP.generate_code(:web_channel, contact.phone)
+        OTP.generate_code(:web_channel, 1, contact.phone)
 
         conn
         |> post(
@@ -997,7 +1022,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
       with_web_channel_enabled(fn ->
         request = fn ->
-          post(
+          post_and_await_send(
             conn,
             Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => contact.phone})
           )
@@ -1014,7 +1039,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       contact = Fixtures.contact_fixture(%{phone: unique_phone()})
 
       with_web_channel_enabled(fn ->
-        OTP.generate_code(:web_channel, contact.phone)
+        OTP.generate_code(:web_channel, 1, contact.phone)
 
         for _attempt <- 1..8 do
           conn
@@ -1072,7 +1097,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         with_mock(Contacts, [:passthrough],
           capture_history: fn _contact, _event_type, _attrs ->
@@ -1100,7 +1125,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         with_mock(Contacts, [:passthrough],
           capture_history: fn _contact, _event_type, _attrs -> raise "history write failed" end
@@ -1126,7 +1151,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       contact = Fixtures.contact_fixture(%{phone: unique_phone()})
 
       with_web_channel_enabled(fn ->
-        OTP.generate_code(:web_channel, contact.phone)
+        OTP.generate_code(:web_channel, 1, contact.phone)
 
         with_mock(Contacts, [:passthrough],
           fetch_by_identity: fn _channel, _identifier -> raise "lookup failed" end
@@ -1162,7 +1187,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
       with_web_channel_enabled(fn ->
         WebChannelFlagHelpers.remove_web_channel_secret(1)
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1185,7 +1210,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1217,7 +1242,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(conn, Routes.api_v1_web_channel_auth_path(conn, :verify_otp), %{
@@ -1239,7 +1264,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(conn, Routes.api_v1_web_channel_auth_path(conn, :verify_otp), %{
@@ -1308,7 +1333,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
 
       with_web_channel_enabled(fn ->
         {:ok, username_contact} = Contacts.maybe_create_contact(%{}, :web, phone)
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1330,7 +1355,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        OTP.generate_code(:web_channel, phone)
+        OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1354,7 +1379,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       with_web_channel_enabled(fn ->
         # A code minted for the staff/registration `:auth` scope must never authenticate a
         # web-channel contact.
-        auth_code = OTP.generate_code(:auth, phone)
+        auth_code = OTP.generate_code(:auth, 1, phone)
 
         conn =
           post(
@@ -1374,7 +1399,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
          %{conn: conn} do
       # No flag needed: this direction never touches the web_channel controller.
       user = Fixtures.user_fixture()
-      web_channel_code = OTP.generate_code(:web_channel, user.phone)
+      web_channel_code = OTP.generate_code(:web_channel, 1, user.phone)
 
       reset_params = %{
         "user" => %{
@@ -1396,7 +1421,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         first =
           post(
@@ -1429,7 +1454,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        OTP.generate_code(:web_channel, phone)
+        OTP.generate_code(:web_channel, 1, phone)
 
         responses =
           for _ <- 1..6 do
@@ -1489,7 +1514,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     test "an existing WhatsApp contact resolves to that contact, not a new one", %{conn: conn} do
       with_web_channel_enabled(fn ->
         existing_contact = Repo.get_by!(Contact, phone: @reachable_phone)
-        code = OTP.generate_code(:web_channel, @reachable_phone)
+        code = OTP.generate_code(:web_channel, 1, @reachable_phone)
 
         conn =
           post(
@@ -1522,7 +1547,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
             organization_id: organization_id
           })
 
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1551,7 +1576,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
             organization_id: organization_id
           })
 
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1572,7 +1597,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       phone = unique_phone()
 
       with_web_channel_enabled(fn ->
-        code = OTP.generate_code(:web_channel, phone)
+        code = OTP.generate_code(:web_channel, 1, phone)
 
         conn =
           post(
@@ -1617,7 +1642,11 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     end
 
     defp request_otp(conn, phone),
-      do: post(conn, Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => phone}))
+      do:
+        post_and_await_send(
+          conn,
+          Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => phone})
+        )
 
     defp verify_otp(conn, phone, otp),
       do:
@@ -1625,6 +1654,39 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
           conn,
           Routes.api_v1_web_channel_auth_path(conn, :verify_otp, %{"phone" => phone, "otp" => otp})
         )
+
+    test "the response does not wait for the provider", %{conn: conn} do
+      test_pid = self()
+
+      # The send blocks until released; the long timeout is only for cleanup. A response that
+      # returns while it is held proves the request did not wait on the provider.
+      Tesla.Mock.mock_global(fn %{method: :post} ->
+        send(test_pid, {:sending, self()})
+
+        receive do
+          :release -> :ok
+        after
+          30_000 -> :ok
+        end
+
+        %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
+      end)
+
+      with_web_channel_enabled(fn ->
+        path =
+          Routes.api_v1_web_channel_auth_path(conn, :request_otp, %{"phone" => @reachable_phone})
+
+        responder = Task.async(fn -> conn |> post(path) |> json_response(200) end)
+
+        assert_receive {:sending, sender}, 1_000
+        refute sender == test_pid
+        assert {:ok, _body} = Task.yield(responder, 1_000)
+
+        ref = Process.monitor(sender)
+        send(sender, :release)
+        assert_receive {:DOWN, ^ref, :process, ^sender, :normal}
+      end)
+    end
 
     test "a delivered code is requested and sent", %{conn: conn} do
       events =
@@ -1683,7 +1745,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       events =
         counted(fn ->
           with_web_channel_enabled(fn ->
-            code = OTP.generate_code(:web_channel, phone)
+            code = OTP.generate_code(:web_channel, 1, phone)
             conn |> verify_otp(phone, code) |> json_response(200)
           end)
         end)
@@ -1697,7 +1759,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       events =
         counted(fn ->
           with_web_channel_enabled(fn ->
-            OTP.generate_code(:web_channel, phone)
+            OTP.generate_code(:web_channel, 1, phone)
             conn |> verify_otp(phone, "000000") |> json_response(401)
           end)
         end)
@@ -1713,7 +1775,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
           with_mock Token, [:passthrough],
             generate: fn _organization_id, _sub -> {:error, :no_secret} end do
             with_web_channel_enabled(fn ->
-              code = OTP.generate_code(:web_channel, phone)
+              code = OTP.generate_code(:web_channel, 1, phone)
               conn |> verify_otp(phone, code) |> json_response(500)
             end)
           end
@@ -1771,7 +1833,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       counters =
         provider_counted(fn ->
           with_mock Glific.Messages, [:passthrough],
-            create_and_send_otp_verification_message: fn _contact, _code, _exemption ->
+            send_verification_code: fn _contact, _code, _exemption ->
               {:error, "send failed"}
             end do
             with_web_channel_enabled(fn -> request_otp(conn, unique_phone()) end)
@@ -1789,7 +1851,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       signed_in =
         provider_counted(fn ->
           with_web_channel_enabled(fn ->
-            code = OTP.generate_code(:web_channel, phone)
+            code = OTP.generate_code(:web_channel, 1, phone)
             conn |> verify_otp(phone, code) |> json_response(200)
           end)
         end)
@@ -1799,7 +1861,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
           with_mock Token, [:passthrough],
             generate: fn _organization_id, _sub -> {:error, :no_secret} end do
             with_web_channel_enabled(fn ->
-              code = OTP.generate_code(:web_channel, phone)
+              code = OTP.generate_code(:web_channel, 1, phone)
               conn |> verify_otp(phone, code) |> json_response(500)
             end)
           end
@@ -1815,7 +1877,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
       counters =
         provider_counted(fn ->
           with_web_channel_enabled(fn ->
-            OTP.generate_code(:web_channel, phone)
+            OTP.generate_code(:web_channel, 1, phone)
             conn |> verify_otp(phone, "000000") |> json_response(401)
           end)
         end)

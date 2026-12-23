@@ -20,6 +20,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
   alias Glific.{
     Contacts,
     Contacts.Contact,
+    Messages,
     OTP,
     Partners,
     Partners.Saas,
@@ -37,7 +38,10 @@ defmodule GlificWeb.API.V1.RegistrationController do
   @doc false
   @spec create(Conn.t(), map()) :: Conn.t()
   def create(conn, %{"user" => user_params}) do
-    with {:ok, _message} <- verify_otp(user_params["phone"], user_params["otp"]),
+    organization_id = conn.assigns[:organization_id]
+
+    with {:ok, _message} <-
+           verify_otp(organization_id, user_params["phone"], user_params["otp"]),
          {:ok, response_data} <- create_user(conn, user_params) do
       json(conn, response_data)
     else
@@ -48,10 +52,11 @@ defmodule GlificWeb.API.V1.RegistrationController do
     end
   end
 
-  @doc "Verifies an OTP minted by one of the phone-based authentication flows."
-  @spec verify_otp(String.t(), String.t()) :: {:ok, String.t()} | {:error, [String.t()]}
-  def verify_otp(phone, otp) do
-    case OTP.verify_code(:auth, phone, otp) do
+  @doc "Verifies an OTP minted by one of the organization's phone-based authentication flows."
+  @spec verify_otp(non_neg_integer(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, [String.t()]}
+  def verify_otp(organization_id, phone, otp) do
+    case OTP.verify_code(:auth, organization_id, phone, otp) do
       :ok ->
         {:ok, "verified"}
 
@@ -145,7 +150,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
             handle_registration_otp(conn, organization_id, phone)
 
           "false" ->
-            handle_non_registration_otp(conn, phone)
+            handle_non_registration_otp(conn, organization_id, phone)
         end
 
       {:error, message} ->
@@ -178,42 +183,59 @@ defmodule GlificWeb.API.V1.RegistrationController do
         with {:ok, contact} <- optin_contact(organization_id, phone),
              {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
              true <- can_send_message_to?(otp_contact),
-             {:ok, _otp} <- create_and_send_verification_code(otp_contact) do
+             {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
           json(conn, %{data: %{phone: phone, message: "OTP sent successfully to #{phone}"}})
         else
-          _ ->
+          error ->
+            log_send_failure("registration", phone, error)
             send_otp_error(conn, "Cannot send the otp to #{phone}")
         end
     end
   end
 
-  defp handle_non_registration_otp(conn, phone) do
-    existing_user = Repo.fetch_by(User, %{phone: phone})
+  # Only the background task looks the account up, so neither the response nor the time it takes
+  # tells a caller whether an account exists for the phone.
+  @spec handle_non_registration_otp(Conn.t(), non_neg_integer(), String.t()) :: Conn.t()
+  defp handle_non_registration_otp(conn, organization_id, phone) do
+    Glific.Task.Supervisor.start_child(fn ->
+      build_context(organization_id)
+      send_reset_otp(organization_id, phone)
+    end)
 
-    case existing_user do
-      {:ok, _user} ->
-        with {:ok, contact} <- Contacts.fetch_by_identity(:whatsapp, phone),
-             {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
-             true <- can_send_message_to?(otp_contact),
-             {:ok, _otp} <- create_and_send_verification_code(otp_contact) do
-          :ok
-        else
-          error ->
-            # Do not surface delivery failures to the client either; a distinguishable response
-            # here would still let a caller enumerate accounts. Log internally instead.
-            Logger.error(
-              "Failed to send forgot-password OTP to #{phone}: #{SafeLog.safe_inspect(error)}"
-            )
-        end
-
-      {:error, _} ->
-        # Account does not exist; fall through to the same neutral response.
-        :ok
-    end
-
-    # Always return the same neutral response regardless of the branch above so the API never
-    # discloses whether an account exists for the given phone number.
     json(conn, %{data: %{phone: phone, message: @otp_neutral_message}})
+  end
+
+  @spec send_reset_otp(non_neg_integer(), String.t()) :: :ok
+  defp send_reset_otp(organization_id, phone) do
+    with {:ok, _user} <- Repo.fetch_by(User, %{phone: phone}),
+         do: send_reset_otp_to_user(organization_id, phone)
+
+    :ok
+  end
+
+  @spec send_reset_otp_to_user(non_neg_integer(), String.t()) :: :ok
+  defp send_reset_otp_to_user(organization_id, phone) do
+    with {:ok, contact} <- Contacts.fetch_by_identity(:whatsapp, phone),
+         {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
+         true <- can_send_message_to?(otp_contact),
+         {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
+      :ok
+    else
+      error ->
+        log_send_failure("forgot-password", phone, error)
+    end
+  end
+
+  # An inspected changeset would show the phone, so only its errors are logged.
+  @spec log_send_failure(String.t(), String.t() | nil, any()) :: :ok
+  defp log_send_failure(purpose, phone, {:error, %Changeset{errors: errors}}),
+    do: log_send_failure(purpose, phone, errors)
+
+  defp log_send_failure(purpose, phone, error) do
+    Logger.error(
+      "Failed to send #{purpose} OTP to #{Glific.mask_phone_number(phone)}: " <>
+        SafeLog.safe_inspect(error)
+    )
   end
 
   @doc false
@@ -225,13 +247,21 @@ defmodule GlificWeb.API.V1.RegistrationController do
   end
 
   @doc """
-  Function for generating verification code and sending otp verification message
+  Generates a verification code and sends it to the contact.
+
+  `organization_id` is the organization the request was made to. It is not read from the contact,
+  which belongs to the SaaS organization when that is the one delivering the code.
   """
-  @spec create_and_send_verification_code(Contact.t()) :: {:ok, String.t()}
-  def create_and_send_verification_code(contact) do
-    code = OTP.generate_code(:auth, contact.phone)
-    Glific.Messages.create_and_send_otp_verification_message(contact, code)
-    {:ok, code}
+  @spec create_and_send_verification_code(Contact.t(), non_neg_integer()) ::
+          {:ok, String.t()} | {:error, any()}
+  def create_and_send_verification_code(contact, organization_id) do
+    code = OTP.generate_code(:auth, organization_id, contact.phone)
+
+    with {:ok, _response} <- Messages.send_verification_code(contact, code), do: {:ok, code}
+  rescue
+    # The send raises when the organization has no verify_otp template.
+    exception ->
+      Glific.log_error("Could not send a verification code: #{SafeLog.safe_inspect(exception)}")
   end
 
   # see if we can send an hsm or session message to this contact
@@ -250,7 +280,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
   def reset_password(conn, %{"user" => user_params}) do
     %{"phone" => phone, "otp" => otp} = user_params
 
-    with {:ok, _data} <- verify_otp(phone, otp),
+    with {:ok, _data} <- verify_otp(conn.assigns[:organization_id], phone, otp),
          {:ok, response_data} <- reset_user_password(conn, user_params) do
       json(conn, response_data)
     else
