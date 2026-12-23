@@ -20,6 +20,8 @@ defmodule Glific.PinnedAdapter do
       `ReqSSRF.public_address?/1`)
     * `:max_body_size` - largest body in bytes (defaults to 20 MB)
     * `:receive_timeout` - milliseconds the whole response may take to arrive (defaults to 30s)
+    * `:verify` - `:verify_peer` checks the server's TLS certificate, `:verify_none` skips that
+      check (defaults to `:verify_peer`). The address check runs either way.
 
   ReqSSRF's `:deny` ranges are not applied at connect time, since nothing sets them yet. If they
   are ever needed, pass an `:address_check` that also refuses them, so the connect-time check
@@ -103,7 +105,7 @@ defmodule Glific.PinnedAdapter do
     connect_opts = [
       hostname: host,
       mode: :passive,
-      transport_opts: transport_opts(transport)
+      transport_opts: transport_opts(transport, Keyword.get(opts, :verify, :verify_peer))
     ]
 
     with {:ok, conn} <- Mint.HTTP1.connect(transport, address, port, connect_opts) do
@@ -116,9 +118,11 @@ defmodule Glific.PinnedAdapter do
   end
 
   # Same TLS 1.3 handshake workaround as the Hackney config; gen_tcp rejects the option.
-  @spec transport_opts(:http | :https) :: Keyword.t()
-  defp transport_opts(:http), do: [timeout: @connect_timeout]
-  defp transport_opts(:https), do: [timeout: @connect_timeout, middlebox_comp_mode: false]
+  @spec transport_opts(:http | :https, :verify_peer | :verify_none) :: Keyword.t()
+  defp transport_opts(:http, _verify), do: [timeout: @connect_timeout]
+
+  defp transport_opts(:https, verify),
+    do: [timeout: @connect_timeout, middlebox_comp_mode: false, verify: verify]
 
   @spec send_and_receive(Mint.HTTP1.t(), Req.Request.t(), Keyword.t()) ::
           {:ok, Req.Response.t()} | {:error, term()}
