@@ -1,6 +1,7 @@
 fragment MessageMediaFields on MessageMediaResult {
   messageMedia {
     id
+    url
     sourceUrl
     caption
   }
