@@ -57,7 +57,7 @@ defmodule GlificWeb.Resolvers.Users do
   @spec update_password_params(User.t(), map()) :: {:ok, map()} | {:error, any}
   defp update_password_params(user, params) do
     with false <- is_nil(params[:password]) || is_nil(params[:otp]),
-         :ok <- OTP.verify_code(:auth, user.phone, params.otp) do
+         :ok <- OTP.verify_code(:auth, user.organization_id, user.phone, params.otp) do
       params = Map.merge(params, %{password_confirmation: params.password})
       {:ok, params}
     else

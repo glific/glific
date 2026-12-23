@@ -6,6 +6,7 @@ defmodule GlificWeb.Schema.UserTest do
 
   alias Glific.{
     Fixtures,
+    OTP,
     Repo,
     Seeds.SeedsDev,
     Users,
@@ -143,8 +144,31 @@ defmodule GlificWeb.Schema.UserTest do
   test "update current user password for different scenarios", %{manager: user} do
     user = user |> Repo.preload(:contact)
     Fixtures.otp_hsm_fixture()
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
 
-    {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact)
+    {:ok, otp} =
+      RegistrationController.create_and_send_verification_code(user.contact, user.organization_id)
+
+    name = "User Test Name New"
+
+    result =
+      auth_query_gql_by(:update_current, user,
+        variables: %{
+          "input" => %{"name" => name, "otp" => otp, "password" => "new_password"}
+        }
+      )
+
+    assert {:ok, query_data} = result
+
+    user_result = get_in(query_data, [:data, "updateCurrentUser", "user"])
+    assert user_result["name"] == name
+
+    # send a template message, by closing the contact's session window
+    contact = Map.put(user.contact, :bsp_status, :hsm)
+
+    {:ok, otp} =
+      RegistrationController.create_and_send_verification_code(contact, user.organization_id)
 
     name = "User Test Name New"
 
@@ -160,23 +184,22 @@ defmodule GlificWeb.Schema.UserTest do
     user_result = get_in(query_data, [:data, "updateCurrentUser", "user"])
     assert user_result["name"] == name
 
-    # send a template message, by modifying the user status
-    contact = Map.put(user.contact, :status, :hsm)
-    {:ok, otp} = RegistrationController.create_and_send_verification_code(contact)
-
-    name = "User Test Name New"
-
+    # an otp requested from another organization should give error
     result =
       auth_query_gql_by(:update_current, user,
         variables: %{
-          "input" => %{"name" => name, "otp" => otp, "password" => "new_password"}
+          "input" => %{
+            "name" => name,
+            "otp" => OTP.generate_code(:auth, user.organization_id + 1, user.phone),
+            "password" => "new_password"
+          }
         }
       )
 
     assert {:ok, query_data} = result
 
-    user_result = get_in(query_data, [:data, "updateCurrentUser", "user"])
-    assert user_result["name"] == name
+    key = get_in(query_data, [:data, "updateCurrentUser", "errors", Access.at(0), "key"])
+    assert key == "OTP"
 
     # update with incorrect otp should give error
     result =

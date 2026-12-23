@@ -37,7 +37,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
 
       trial_user = insert_trial_user(@valid_phone)
 
-      valid_otp = OTP.generate_code(:trial, @valid_phone)
+      valid_otp = OTP.generate_code(:trial, 1, @valid_phone)
 
       %{
         trial_org_1: trial_org_1,
@@ -133,6 +133,60 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
                )
     end
 
+    test "allocates one account per applicant even with a valid code from each of two organizations",
+         %{conn: conn, trial_org_2: trial_org_2, valid_otp: valid_otp} do
+      other_org_id = 2
+
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => @password
+      }
+
+      other_params = %{params | "otp" => OTP.generate_code(:trial, other_org_id, @valid_phone)}
+
+      assert conn |> TrialAccountController.trial(params) |> json_response(200)
+
+      assert conn
+             |> assign(:organization_id, other_org_id)
+             |> TrialAccountController.trial(other_params)
+             |> json_response(500)
+
+      assert Repo.get!(Organization, trial_org_2.id, skip_organization_id: true).trial_expiration_date ==
+               nil
+
+      refute Repo.get_by(User, [phone: @valid_phone, organization_id: trial_org_2.id],
+               skip_organization_id: true
+             )
+    end
+
+    test "a repeat claim is not reported as a lack of trial accounts",
+         %{conn: conn, trial_org_2: trial_org_2, valid_otp: valid_otp} do
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => @password
+      }
+
+      other_params = %{params | "otp" => OTP.generate_code(:trial, 2, @valid_phone)}
+
+      assert conn |> TrialAccountController.trial(params) |> json_response(200)
+
+      Organization
+      |> Repo.get!(trial_org_2.id, skip_organization_id: true)
+      |> Ecto.Changeset.change(%{
+        trial_expiration_date: DateTime.utc_now() |> DateTime.truncate(:second)
+      })
+      |> Repo.update!(skip_organization_id: true)
+
+      assert conn
+             |> assign(:organization_id, 2)
+             |> TrialAccountController.trial(other_params)
+             |> json_response(500)
+    end
+
     test "returns error with invalid OTP", %{conn: conn} do
       params = %{
         "phone" => @valid_phone,
@@ -152,7 +206,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
     test "rejects an OTP minted by the authentication flow", %{conn: conn} do
       params = %{
         "phone" => @valid_phone,
-        "otp" => OTP.generate_code(:auth, @valid_phone),
+        "otp" => OTP.generate_code(:auth, 1, @valid_phone),
         "username" => "Test User",
         "password" => @password
       }
