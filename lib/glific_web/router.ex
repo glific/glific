@@ -193,11 +193,6 @@ defmodule GlificWeb.Router do
     post("/evaluation_run", KaapiController, :evaluation_run_callback)
   end
 
-  # Dify chatbot callback routes.
-  scope "/dify", GlificWeb do
-    post("/chatbot-diagnose", ChatbotController, :diagnose)
-  end
-
   # """
   # All the flow editor routes which is used while designing the flow.
   # """
