@@ -147,7 +147,7 @@ defmodule Glific.PartnersTest do
 
     test "set business profile" do
       org = SeedsDev.seed_organizations()
-      Fixtures.set_bsp_partner_tokens(org.id)
+      Fixtures.set_universal_token()
 
       Tesla.Mock.mock(fn
         %{method: :put} ->
@@ -163,7 +163,7 @@ defmodule Glific.PartnersTest do
 
     test "enable template messaging for an app" do
       org = SeedsDev.seed_organizations()
-      Fixtures.set_bsp_partner_tokens(org.id)
+      Fixtures.set_universal_token()
 
       Tesla.Mock.mock(fn
         %{method: :put} ->
@@ -2336,7 +2336,7 @@ defmodule Glific.PartnersTest do
 
   describe "test gupshup error handling on applying for template/3" do
     setup do
-      Fixtures.set_bsp_partner_tokens()
+      Fixtures.set_universal_token()
     end
 
     test "successfull gupshup error handling for HSM template" do
@@ -2357,7 +2357,7 @@ defmodule Glific.PartnersTest do
 
   describe "test sucessful response on the api: applying for template/3" do
     setup do
-      Fixtures.set_bsp_partner_tokens()
+      Fixtures.set_universal_token()
     end
 
     test "successfull response for applying for HSM template" do
@@ -2376,66 +2376,6 @@ defmodule Glific.PartnersTest do
 
       assert {:ok, %{"message" => "Success", "status" => "error"}} =
                PartnerAPI.apply_for_template(1, %{elementName: "trial"})
-    end
-  end
-
-  describe "fetch_partner_token" do
-    setup do
-      Glific.Caches.remove(0, ["partner_token"])
-      on_exit(fn -> Glific.Caches.remove(0, ["partner_token"]) end)
-      :ok
-    end
-
-    test "successfully fetches and caches the partner token" do
-      Tesla.Mock.mock(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
-          %Tesla.Env{
-            status: 200,
-            body: Jason.encode!(%{"token" => "test_partner_token_123"})
-          }
-      end)
-
-      assert {:ok, %{partner_token: "test_partner_token_123"}} = PartnerAPI.fetch_partner_token()
-
-      assert {:ok, "test_partner_token_123"} =
-               Glific.Caches.get(0, "partner_token", refresh_cache: false)
-    end
-
-    test "returns error when client_secret is nil" do
-      original = Application.get_env(:glific, :gupshup_partner_client_secret)
-      on_exit(fn -> Application.put_env(:glific, :gupshup_partner_client_secret, original) end)
-      Application.put_env(:glific, :gupshup_partner_client_secret, nil)
-
-      assert {:error, "Could not fetch the partner token"} = PartnerAPI.fetch_partner_token()
-    end
-
-    test "returns error when client_secret is empty string" do
-      original = Application.get_env(:glific, :gupshup_partner_client_secret)
-      on_exit(fn -> Application.put_env(:glific, :gupshup_partner_client_secret, original) end)
-      Application.put_env(:glific, :gupshup_partner_client_secret, "")
-
-      assert {:error, "Could not fetch the partner token"} = PartnerAPI.fetch_partner_token()
-    end
-
-    test "returns error on non-200 HTTP response" do
-      Tesla.Mock.mock(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
-          %Tesla.Env{
-            status: 401,
-            body: Jason.encode!(%{"message" => "Unauthorized"})
-          }
-      end)
-
-      assert {:error, "Could not fetch the partner token"} = PartnerAPI.fetch_partner_token()
-    end
-
-    test "returns error on HTTP network failure" do
-      Tesla.Mock.mock(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
-          {:error, :econnrefused}
-      end)
-
-      assert {:error, "Could not fetch the partner token"} = PartnerAPI.fetch_partner_token()
     end
   end
 
@@ -2704,101 +2644,5 @@ defmodule Glific.PartnersTest do
           totalPages: total_pages
         })
     }
-  end
-
-  describe "gupshup app token" do
-    setup %{organization_id: organization_id} do
-      organization = Partners.get_organization!(organization_id)
-      on_exit(fn -> clear_organization_cache(organization) end)
-      {:ok, credential} = gupshup_credential(organization_id)
-      %{credential: credential}
-    end
-
-    test "put_gupshup_app_token/2 stores the token and keeps the other secrets",
-         %{organization_id: organization_id, credential: credential} do
-      assert {:ok, updated} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-
-      assert updated.secrets["app_token"] == "stored-app-token"
-
-      assert Map.delete(updated.secrets, "app_token") ==
-               Map.delete(credential.secrets, "app_token")
-
-      assert Partners.organization(organization_id).services["bsp"].secrets["app_token"] ==
-               "stored-app-token"
-    end
-
-    test "put_gupshup_app_token/2 replaces a cached app token",
-         %{organization_id: organization_id} do
-      on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
-      Caches.set(organization_id, "partner_app_token", "old-app-token")
-
-      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
-
-      assert {:ok, %{partner_app_token: "new-app-token"}} =
-               PartnerAPI.get_app_token(organization_id)
-    end
-
-    test "update_credential/2 keeps the stored app token when the app id is unchanged",
-         %{organization_id: organization_id, credential: credential} do
-      mock_gupshup_settings(credential.secrets["app_id"], credential.secrets["app_name"])
-      {:ok, credential} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-
-      secrets = Map.delete(credential.secrets, "app_token")
-
-      assert {:ok, updated} =
-               Partners.update_credential(credential, %{
-                 secrets: secrets,
-                 organization_id: organization_id
-               })
-
-      assert updated.secrets["app_token"] == "stored-app-token"
-    end
-
-    test "update_credential/2 drops the stored app token when the app id changes",
-         %{organization_id: organization_id, credential: credential} do
-      mock_gupshup_settings("new_app_id", credential.secrets["app_name"])
-      {:ok, credential} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-
-      secrets =
-        credential.secrets
-        |> Map.delete("app_token")
-        |> Map.put("app_id", "new_app_id")
-
-      assert {:ok, updated} =
-               Partners.update_credential(credential, %{
-                 secrets: secrets,
-                 organization_id: organization_id
-               })
-
-      refute Map.has_key?(updated.secrets, "app_token")
-    end
-  end
-
-  defp gupshup_credential(organization_id),
-    do: Partners.get_credential(%{organization_id: organization_id, shortcode: "gupshup"})
-
-  # on_exit runs outside the sandbox, so clear the cached organization without touching the DB.
-  defp clear_organization_cache(organization) do
-    Caches.remove(0, [
-      {:organization, organization.id},
-      {:organization, organization.shortcode},
-      "organization_services"
-    ])
-  end
-
-  defp mock_gupshup_settings(app_id, app_name) do
-    details_url = "https://partner.gupshup.io/partner/app/#{app_id}/details"
-
-    Tesla.Mock.mock(fn
-      %{method: :get, url: ^details_url} ->
-        {:ok,
-         %Tesla.Env{
-           status: 200,
-           body: Jason.encode!(%{appDetails: %{name: app_name, id: app_id}})
-         }}
-
-      _ ->
-        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}}
-    end)
   end
 end

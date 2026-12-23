@@ -13,7 +13,7 @@ defmodule Glific.Providers.Gupshup.V3.ApiClient do
   @spec send_message(non_neg_integer(), map()) :: {:ok, Req.Response.t()} | {:error, any()}
   def send_message(org_id, body) do
     with {:ok, app_id} <- PartnerAPI.app_id(org_id),
-         {:ok, headers} <- headers(org_id) do
+         {:ok, headers} <- headers() do
       [
         url: "#{@partner_url}/app/#{app_id}/v3/message",
         json: body,
@@ -25,9 +25,9 @@ defmodule Glific.Providers.Gupshup.V3.ApiClient do
     end
   end
 
-  @spec headers(non_neg_integer()) :: {:ok, list()} | {:error, String.t()}
-  defp headers(org_id) do
-    with {:ok, authorization} <- PartnerAPI.app_authorization(org_id) do
+  @spec headers :: {:ok, list()} | {:error, String.t()}
+  defp headers do
+    with {:ok, authorization} <- PartnerAPI.authorization() do
       {:ok, [authorization: authorization]}
     end
   end

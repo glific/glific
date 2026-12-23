@@ -32,7 +32,7 @@ defmodule Glific.Providers.Gupshup.WhatsappForms.ApiClient do
   @spec create_whatsapp_form(map()) :: {:ok, map()} | {:error, any()}
   def create_whatsapp_form(params) do
     url = PartnerAPI.app_url!(params.organization_id)
-    headers = PartnerAPI.headers(:app_token, org_id: params.organization_id)
+    headers = PartnerAPI.headers()
 
     payload =
       %{
@@ -51,7 +51,7 @@ defmodule Glific.Providers.Gupshup.WhatsappForms.ApiClient do
   @spec list_whatsapp_forms(non_neg_integer()) :: {:ok, list(map())} | {:error, any()}
   def list_whatsapp_forms(organization_id) do
     url = PartnerAPI.app_url!(organization_id)
-    headers = PartnerAPI.headers(:app_token, org_id: organization_id)
+    headers = PartnerAPI.headers()
 
     client(url: url, headers: headers)
     |> Tesla.get("/flows")
@@ -65,7 +65,7 @@ defmodule Glific.Providers.Gupshup.WhatsappForms.ApiClient do
           {:ok, map()} | {:error, any()}
   def get_whatsapp_form_assets(flow_id, organization_id) do
     url = PartnerAPI.app_url!(organization_id)
-    headers = PartnerAPI.headers(:app_token, org_id: organization_id)
+    headers = PartnerAPI.headers()
 
     response =
       client(url: url, headers: headers)
@@ -98,7 +98,7 @@ defmodule Glific.Providers.Gupshup.WhatsappForms.ApiClient do
   @spec update_whatsapp_form(String.t(), map()) :: {:ok, map()} | {:error, any()}
   def update_whatsapp_form(meta_flow_id, params) do
     url = PartnerAPI.app_url!(params.organization_id)
-    headers = PartnerAPI.headers(:app_token, org_id: params.organization_id)
+    headers = PartnerAPI.headers()
 
     payload =
       %{
@@ -120,7 +120,7 @@ defmodule Glific.Providers.Gupshup.WhatsappForms.ApiClient do
           {:ok, map()} | {:error, String.t()}
   def update_whatsapp_form_json(form) do
     url = PartnerAPI.app_url!(form.organization_id)
-    headers = PartnerAPI.headers(:app_token, org_id: form.organization_id)
+    headers = PartnerAPI.headers()
     json_content = Jason.encode!(form.revision.definition)
 
     multipart =
@@ -144,7 +144,7 @@ defmodule Glific.Providers.Gupshup.WhatsappForms.ApiClient do
           {:ok, map()} | {:error, String.t()}
   def publish_whatsapp_form(flow_id, organization_id) do
     url = PartnerAPI.app_url!(organization_id)
-    headers = PartnerAPI.headers(:app_token, org_id: organization_id)
+    headers = PartnerAPI.headers()
 
     Tesla.post(client(url: url, headers: headers), "/flows/:flow_id/publish", %{},
       opts: [path_params: [flow_id: flow_id]]

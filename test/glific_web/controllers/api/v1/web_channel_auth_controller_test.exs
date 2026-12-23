@@ -31,7 +31,7 @@ defmodule GlificWeb.API.V1.WebChannelAuthControllerTest do
     default_provider = SeedsDev.seed_providers()
     SeedsDev.seed_organizations(default_provider)
     SeedsDev.seed_contacts()
-    Fixtures.set_bsp_partner_tokens()
+    Fixtures.set_universal_token()
     Fixtures.set_universal_token()
     on_exit(&Fixtures.clear_universal_token/0)
     Fixtures.otp_hsm_fixture()

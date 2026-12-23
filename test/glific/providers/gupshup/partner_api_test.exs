@@ -151,74 +151,13 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     end
   end
 
-  describe "get_app_token/1" do
-    setup %{organization_id: organization_id} do
-      organization = Partners.get_organization!(organization_id)
-      {:ok, cached_app_token} = Caches.get(organization_id, "partner_app_token")
-      Caches.remove(organization_id, ["partner_app_token"])
-
-      on_exit(fn ->
-        restore_cache(organization_id, "partner_app_token", cached_app_token)
-        clear_organization_cache(organization)
-      end)
-
-      Tesla.Mock.mock(fn env -> flunk("unexpected Gupshup request #{env.url}") end)
-      :ok
-    end
-
-    test "returns the cached token", %{organization_id: organization_id} do
-      Caches.set(organization_id, "partner_app_token", "cached-app-token")
-
-      assert {:ok, %{partner_app_token: "cached-app-token"}} =
-               PartnerAPI.get_app_token(organization_id)
-    end
-
-    test "sends the stored app token in both the token and Authorization headers",
-         %{organization_id: organization_id} do
-      Caches.set(organization_id, "partner_app_token", "cached-app-token")
-
-      assert [{"token", "cached-app-token"}, {"Authorization", "cached-app-token"}] =
-               PartnerAPI.headers(:app_token, org_id: organization_id)
-    end
-
-    test "app_authorization/1 returns the stored app token as is",
-         %{organization_id: organization_id} do
-      Caches.set(organization_id, "partner_app_token", "cached-app-token")
-
-      assert {:ok, "cached-app-token"} = PartnerAPI.app_authorization(organization_id)
-    end
-
-    test "app_authorization/1 returns the error when no token is stored",
-         %{organization_id: organization_id} do
-      assert {:error, "Gupshup app token not found"} =
-               PartnerAPI.app_authorization(organization_id)
-    end
-
-    test "reads the token from the Gupshup credential and caches it",
-         %{organization_id: organization_id} do
-      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_app_token(organization_id)
-
-      assert {:ok, "stored-app-token"} = Caches.get(organization_id, "partner_app_token")
-    end
-
-    test "returns an error when no token is stored", %{organization_id: organization_id} do
-      assert {:error, "Gupshup app token not found"} =
-               PartnerAPI.get_app_token(organization_id)
-    end
-  end
-
-  describe "get_app_token/1 with universal tokens configured" do
+  describe "get_universal_token/0" do
     @mint_path "/partner/8814/auth/token"
     @revoke_path "/partner/8814/auth/revoke"
 
     setup %{organization_id: organization_id} do
       organization = Partners.get_organization!(organization_id)
-      {:ok, cached_app_token} = Caches.get(organization_id, "partner_app_token")
       {:ok, cached_universal_token} = Caches.get(0, "universal_token")
-      Caches.remove(organization_id, ["partner_app_token"])
       Caches.remove(0, ["universal_token"])
 
       Application.put_env(:glific, :gupshup_partner_id, "8814")
@@ -229,14 +168,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       on_exit(fn ->
         Application.delete_env(:glific, :gupshup_partner_id)
         Application.delete_env(:glific, :gupshup_partner_req_plug)
-        restore_cache(organization_id, "partner_app_token", cached_app_token)
         restore_cache(0, "universal_token", cached_universal_token)
         clear_organization_cache(organization)
       end)
     end
 
-    test "mints a universal token, stores it encrypted and uses it as the app token",
-         %{organization_id: organization_id} do
+    test "mints a universal token, stores it encrypted and uses it as the app token" do
       Req.Test.stub(PartnerAPI, fn %{method: "POST", request_path: @mint_path} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         params = URI.decode_query(body)
@@ -253,8 +190,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
         Req.Test.json(conn, %{"status" => "success", "token" => "ut"})
       end)
 
-      assert {:ok, %{universal_token: "ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "ut"} = PartnerAPI.get_universal_token()
 
       assert {:ok, "ut"} = Caches.get(0, "universal_token")
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
@@ -267,43 +203,24 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       assert decrypt(encrypted_token) == "ut"
     end
 
-    test "reuses the stored universal token when the cache is empty",
-         %{organization_id: organization_id} do
+    test "reuses the stored universal token when the cache is empty" do
       store_universal_token("stored-ut", :timer.hours(20))
       Req.Test.stub(PartnerAPI, &flunk("unexpected Gupshup request #{&1.request_path}"))
 
-      assert {:ok, %{universal_token: "stored-ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "stored-ut"} = PartnerAPI.get_universal_token()
 
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
       assert_in_delta ttl, :timer.hours(13), :timer.minutes(1)
     end
 
-    test "reuses a cached universal token", %{organization_id: organization_id} do
+    test "reuses a cached universal token" do
       Caches.set(0, "universal_token", "cached-ut")
       Req.Test.stub(PartnerAPI, &flunk("unexpected Gupshup request #{&1.request_path}"))
 
-      assert {:ok, %{universal_token: "cached-ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "cached-ut"} = PartnerAPI.get_universal_token()
     end
 
-    test "app_authorization/1 returns the universal token as a Bearer value",
-         %{organization_id: organization_id} do
-      Caches.set(0, "universal_token", "cached-ut")
-
-      assert {:ok, "Bearer cached-ut"} = PartnerAPI.app_authorization(organization_id)
-    end
-
-    test "sends the universal token only in the Authorization header",
-         %{organization_id: organization_id} do
-      Caches.set(0, "universal_token", "cached-ut")
-
-      assert [{"Authorization", "Bearer cached-ut"}] =
-               PartnerAPI.headers(:app_token, org_id: organization_id)
-    end
-
-    test "mints a new universal token when the stored one cannot be decrypted",
-         %{organization_id: organization_id} do
+    test "mints a new universal token when the stored one cannot be decrypted" do
       {:ok, _} =
         Saas.update_isv_credentials(%{
           "universal_token" => "not-a-ciphertext",
@@ -314,12 +231,10 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
         Req.Test.json(conn, %{"token" => "fresh-ut"})
       end)
 
-      assert {:ok, %{universal_token: "fresh-ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "fresh-ut"} = PartnerAPI.get_universal_token()
     end
 
-    test "renews a universal token close to expiry and revokes the replaced one",
-         %{organization_id: organization_id} do
+    test "renews a universal token close to expiry and revokes the replaced one" do
       store_universal_token("old-ut", :timer.hours(3))
       test_pid = self()
 
@@ -334,15 +249,13 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           Req.Test.json(conn, %{"status" => "success"})
       end)
 
-      assert {:ok, %{universal_token: "new-ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "new-ut"} = PartnerAPI.get_universal_token()
 
       assert_received {:revoked, "old-ut"}
       assert decrypt(Saas.isv_credentials()["universal_token"]) == "new-ut"
     end
 
-    test "keeps the new universal token when revoking the replaced one fails",
-         %{organization_id: organization_id} do
+    test "keeps the new universal token when revoking the replaced one fails" do
       store_universal_token("old-ut", :timer.hours(3))
 
       Req.Test.stub(PartnerAPI, fn
@@ -353,28 +266,23 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
           Plug.Conn.send_resp(conn, 500, "error")
       end)
 
-      assert {:ok, %{universal_token: "new-ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "new-ut"} = PartnerAPI.get_universal_token()
     end
 
-    test "keeps using the current universal token when its renewal fails, retrying later",
-         %{organization_id: organization_id} do
+    test "keeps using the current universal token when its renewal fails, retrying later" do
       store_universal_token("old-ut", :timer.hours(3))
 
       Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
         Plug.Conn.send_resp(conn, 409, "limit reached")
       end)
 
-      assert {:ok, %{universal_token: "old-ut"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:ok, "old-ut"} = PartnerAPI.get_universal_token()
 
       {:ok, ttl} = Cachex.ttl(:glific_cache, {0, "universal_token"})
       assert ttl <= :timer.minutes(15)
     end
 
-    test "falls back to the stored app token when no universal token can be minted",
-         %{organization_id: organization_id} do
-      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+    test "returns an error and waits before minting again when no universal token can be minted" do
       test_pid = self()
 
       Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
@@ -382,11 +290,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
         Plug.Conn.send_resp(conn, 500, "error")
       end)
 
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_app_token(organization_id)
-
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:error, :universal_token_unavailable} = PartnerAPI.get_universal_token()
+      assert {:error, :universal_token_unavailable} = PartnerAPI.get_universal_token()
 
       assert_received :minted
       refute_received :minted
@@ -395,43 +300,38 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
       assert ttl <= :timer.minutes(15)
     end
 
-    test "falls back to the stored app token when the mint response has no token",
-         %{organization_id: organization_id} do
-      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-
+    test "returns an error when the mint response has no token" do
       Req.Test.stub(PartnerAPI, fn %{request_path: @mint_path} = conn ->
         Req.Test.json(conn, %{"status" => "success"})
       end)
 
-      assert {:ok, %{partner_app_token: "stored-app-token"}} =
-               PartnerAPI.get_app_token(organization_id)
+      assert {:error, :universal_token_unavailable} = PartnerAPI.get_universal_token()
     end
   end
 
-  describe "headers(:partner_token, _)" do
+  describe "authorization/0 and headers/0" do
     setup do
-      {:ok, cached_partner_token} = Caches.get(0, "partner_token")
       {:ok, cached_universal_token} = Caches.get(0, "universal_token")
-      Caches.set(0, "partner_token", "cached-partner-token")
-
-      on_exit(fn ->
-        restore_cache(0, "partner_token", cached_partner_token)
-        restore_cache(0, "universal_token", cached_universal_token)
-      end)
+      on_exit(fn -> restore_cache(0, "universal_token", cached_universal_token) end)
     end
 
-    test "uses the universal token as a bearer token when it is available" do
+    test "authorization/0 returns the universal token as a Bearer value" do
       Fixtures.set_universal_token("partner-ut")
 
-      assert [{"Authorization", "Bearer partner-ut"}] ==
-               PartnerAPI.headers(:partner_token, [])
+      assert {:ok, "Bearer partner-ut"} = PartnerAPI.authorization()
     end
 
-    test "falls back to the partner login token when the universal token is not configured" do
+    test "headers/0 sends the universal token only in the Authorization header" do
+      Fixtures.set_universal_token("partner-ut")
+
+      assert [{"Authorization", "Bearer partner-ut"}] == PartnerAPI.headers()
+    end
+
+    test "returns an error and no headers when the universal token is not configured" do
       Fixtures.clear_universal_token()
 
-      assert [{"token", "cached-partner-token"}, {"Authorization", "cached-partner-token"}] ==
-               PartnerAPI.headers(:partner_token, [])
+      assert {:error, :universal_token_not_configured} = PartnerAPI.authorization()
+      assert [] == PartnerAPI.headers()
     end
 
     test "sends the universal token on partner account calls" do

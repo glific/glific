@@ -68,7 +68,7 @@ defmodule GlificWeb.ConnCase do
     Glific.RepoReplica.put_organization_id(1)
     Glific.Repo.put_current_user(manager)
     Glific.RepoReplica.put_current_user(manager)
-    Fixtures.set_bsp_partner_tokens(organization_id)
+    Fixtures.set_universal_token()
 
     Code.compiler_options(ignore_module_conflict: true)
 
