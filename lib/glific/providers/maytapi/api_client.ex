@@ -3,7 +3,7 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   Https API client to interact with Maytapi
   """
 
-  alias Glific.{Partners, SafeLog}
+  alias Glific.{Contacts, Partners, SafeLog}
 
   @maytapi_url "https://api.maytapi.com/api"
 
@@ -57,6 +57,8 @@ defmodule Glific.Providers.Maytapi.ApiClient do
 
   @not_connected_error "This WhatsApp number isn't connected right now. Check its status or reconnect it, then try again."
   @create_group_error "Couldn't create the WhatsApp group. This usually means WhatsApp is temporarily blocking group creation from this number (a WhatsApp/Meta-side restriction). Try another linked number, or try again in a little while."
+  @cannot_add_error "Couldn't add this number to the WhatsApp group. The number may be invalid or may not allow being added to groups."
+  @phone_jid_domains ["c.us", "s.whatsapp.net"]
 
   @doc """
   Making Tesla post call and adding api key in header. `path` is a
@@ -275,7 +277,7 @@ defmodule Glific.Providers.Maytapi.ApiClient do
 
       "/:product_id/:phone_id/group/add"
       |> maytapi_post([product_id: product_id, phone_id: phone_id], Jason.encode!(payload), token)
-      |> handle_maytapi_response()
+      |> handle_maytapi_response({:add_group_member, requested_numbers(payload)})
     end
   end
 
@@ -328,7 +330,11 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   # Non-2xx / transport / unexpected → `{:error, message}`.
   @spec handle_maytapi_response(
           Tesla.Env.result(),
-          :create | :default | :list_phones | :get_message
+          :create
+          | :default
+          | :list_phones
+          | :get_message
+          | {:add_group_member, [String.t()]}
         ) ::
           :ok | {:ok, map()} | {:ok, [map()]} | {:error, String.t() | {:rejected, String.t()}}
   defp handle_maytapi_response(response, type \\ :default)
@@ -377,6 +383,37 @@ defmodule Glific.Providers.Maytapi.ApiClient do
       _ ->
         {:error, @generic_error}
     end
+  end
+
+  defp handle_maytapi_response(
+         {:ok, %Tesla.Env{status: status, body: body}},
+         {:add_group_member, requested_numbers}
+       )
+       when status in 200..299 and is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{"success" => false} = failure} ->
+        {:error, user_facing_error(failure)}
+
+      {:ok, %{"success" => true, "data" => true}} when requested_numbers != [] ->
+        :ok
+
+      {:ok, %{"success" => true, "data" => data} = decoded} when is_map(data) ->
+        handle_group_add_data(data, decoded, requested_numbers)
+
+      {:ok, decoded} ->
+        unexpected_group_add_response(decoded)
+
+      {:error, _reason} ->
+        unexpected_group_add_response(body)
+    end
+  end
+
+  defp handle_maytapi_response(
+         {:ok, %Tesla.Env{status: status, body: body}},
+         {:add_group_member, _requested_numbers}
+       )
+       when status in 200..299 do
+    unexpected_group_add_response(body)
   end
 
   defp handle_maytapi_response({:ok, %Tesla.Env{status: status, body: body}}, _type)
@@ -428,8 +465,8 @@ defmodule Glific.Providers.Maytapi.ApiClient do
     end
   end
 
-  @spec map_maytapi_message(String.t()) :: String.t()
-  defp map_maytapi_message(message) do
+  @spec map_maytapi_message(String.t(), String.t()) :: String.t()
+  defp map_maytapi_message(message, fallback \\ @generic_error) do
     cond do
       String.contains?(message, "NOT_A_PARTICIPANT") ->
         "That contact isn't a participant in this WhatsApp group."
@@ -438,8 +475,171 @@ defmodule Glific.Providers.Maytapi.ApiClient do
         "This number isn't on WhatsApp."
 
       true ->
-        @generic_error
+        fallback
     end
+  end
+
+  @spec handle_group_add_data(map(), map(), [String.t()]) :: :ok | {:error, String.t()}
+  defp handle_group_add_data(_data, decoded, []), do: unexpected_group_add_response(decoded)
+
+  defp handle_group_add_data(data, decoded, requested_numbers) do
+    with {:ok, cannot_added_set, cannot_add_map} <- parse_cannot_add(data),
+         :ok <- reject_cannot_added(requested_numbers, cannot_added_set, cannot_add_map, decoded),
+         {:ok, participant_set} <- parse_participants(data) do
+      verify_participants(requested_numbers, participant_set, cannot_add_map, decoded)
+    else
+      :malformed -> unexpected_group_add_response(decoded)
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  @spec parse_cannot_add(map()) :: {:ok, MapSet.t(), map() | nil} | :malformed
+  defp parse_cannot_add(%{"cannotAdd" => nil}), do: {:ok, MapSet.new(), nil}
+
+  defp parse_cannot_add(%{"cannotAdd" => %{"cannotAdded" => cannot_added} = cannot_add})
+       when is_list(cannot_added) do
+    if Enum.all?(cannot_added, &is_binary/1) do
+      {:ok, normalize_phone_set(cannot_added), cannot_add}
+    else
+      :malformed
+    end
+  end
+
+  defp parse_cannot_add(%{"cannotAdd" => _invalid}), do: :malformed
+  defp parse_cannot_add(_data), do: {:ok, MapSet.new(), nil}
+
+  @spec reject_cannot_added([String.t()], MapSet.t(), map() | nil, map()) ::
+          :ok | {:error, String.t()}
+  defp reject_cannot_added(requested_numbers, cannot_added_set, cannot_add_map, decoded) do
+    if Enum.any?(requested_numbers, &MapSet.member?(cannot_added_set, &1)) do
+      Glific.log_error(
+        "Maytapi group/add rejected member: #{SafeLog.safe_inspect(decoded)}",
+        false
+      )
+
+      {:error, cannot_add_error(cannot_add_map)}
+    else
+      :ok
+    end
+  end
+
+  @spec parse_participants(map()) :: {:ok, MapSet.t()} | :malformed
+  defp parse_participants(%{"participants" => participants}) when is_list(participants) do
+    {:ok, normalize_phone_set(participants)}
+  end
+
+  defp parse_participants(_data), do: :malformed
+
+  @spec verify_participants([String.t()], MapSet.t(), map() | nil, map()) ::
+          :ok | {:error, String.t()}
+  defp verify_participants(requested_numbers, participant_set, cannot_add_map, decoded) do
+    if Enum.all?(requested_numbers, &MapSet.member?(participant_set, &1)) do
+      :ok
+    else
+      send_appsignal? = not cannot_added_entries?(cannot_add_map)
+
+      Glific.log_error(
+        "Maytapi group/add member missing from participants: #{SafeLog.safe_inspect(decoded)}",
+        send_appsignal?
+      )
+
+      {:error, missing_participant_error(cannot_add_map)}
+    end
+  end
+
+  @spec cannot_added_entries?(map() | nil) :: boolean()
+  defp cannot_added_entries?(%{"cannotAdded" => [_ | _]}), do: true
+  defp cannot_added_entries?(_cannot_add), do: false
+
+  @spec missing_participant_error(map() | nil) :: String.t()
+  defp missing_participant_error(cannot_add) do
+    if cannot_added_entries?(cannot_add) do
+      cannot_add_error(cannot_add)
+    else
+      @generic_error
+    end
+  end
+
+  @spec cannot_add_error(map() | nil) :: String.t()
+  defp cannot_add_error(%{"message" => message}) when is_binary(message) do
+    case message |> String.replace(~r/[\r\n]+/, " ") |> String.trim() do
+      "" -> @cannot_add_error
+      cleaned -> map_maytapi_message(cleaned, cleaned)
+    end
+  end
+
+  defp cannot_add_error(_), do: @cannot_add_error
+
+  @spec unexpected_group_add_response(any()) :: {:error, String.t()}
+  defp unexpected_group_add_response(response) do
+    Glific.log_error("Maytapi unexpected group/add response: #{SafeLog.safe_inspect(response)}")
+    {:error, @generic_error}
+  end
+
+  @spec requested_numbers(any()) :: [String.t()]
+  defp requested_numbers(payload) when is_map(payload) do
+    raw_numbers =
+      case Map.get(payload, :number) || Map.get(payload, "number") do
+        list when is_list(list) -> list
+        number when is_binary(number) -> [number]
+        _ -> []
+      end
+
+    normalized = Enum.map(raw_numbers, &normalize_phone/1)
+    if Enum.any?(normalized, &is_nil/1), do: [], else: normalized
+  end
+
+  defp requested_numbers(_), do: []
+
+  @spec normalize_phone_set(list()) :: MapSet.t()
+  defp normalize_phone_set(values) do
+    Enum.reduce(values, MapSet.new(), fn value, acc ->
+      case normalize_phone(value) do
+        nil -> acc
+        phone -> MapSet.put(acc, phone)
+      end
+    end)
+  end
+
+  @spec normalize_phone(any()) :: String.t() | nil
+  defp normalize_phone(value) when is_binary(value) do
+    with {:ok, raw_phone} <- extract_phone_part(String.trim(value)),
+         digits when digits != "" <- String.replace(raw_phone, ~r/\D/, "") do
+      case Contacts.parse_phone_number(raw_phone) do
+        {:ok, normalized} -> normalized
+        {:error, _} -> digits
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp normalize_phone(_), do: nil
+
+  @spec extract_phone_part(String.t()) :: {:ok, String.t()} | :error
+  defp extract_phone_part(""), do: :error
+
+  defp extract_phone_part(value) do
+    case String.split(value, "@", parts: 2) do
+      [user] ->
+        {:ok, strip_device_suffix(user)}
+
+      [user, domain] ->
+        if String.downcase(domain) in @phone_jid_domains do
+          {:ok, strip_device_suffix(user)}
+        else
+          :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  @spec strip_device_suffix(String.t()) :: String.t()
+  defp strip_device_suffix(user) do
+    [phone | _] = String.split(user, ":", parts: 2)
+    phone
   end
 
   @retry_delay 2_000

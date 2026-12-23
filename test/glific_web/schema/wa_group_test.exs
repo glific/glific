@@ -35,6 +35,25 @@ defmodule GlificWeb.Schema.WaGroupTest do
   load_gql(:create, GlificWeb.Schema, "assets/gql/wa_groups/create.gql")
   load_gql(:remove_contact, GlificWeb.Schema, "assets/gql/wa_groups/remove_contact.gql")
 
+  defp mock_create_and_add(create_data) do
+    Tesla.Mock.mock(fn %{method: :post, url: url, body: body} ->
+      response =
+        if String.ends_with?(url, "/createGroup") do
+          %{"success" => true, "data" => create_data}
+        else
+          participants =
+            body
+            |> Jason.decode!()
+            |> Map.get("number", [])
+            |> Enum.map(&"#{&1}@c.us")
+
+          %{"success" => true, "data" => %{"participants" => participants}}
+        end
+
+      {:ok, %Tesla.Env{status: 200, body: Jason.encode!(response)}}
+    end)
+  end
+
   describe "createWaGroup" do
     test "rejects import_data that is not valid utf-8 before creating the group", %{user: user} do
       wa_managed_phone =
@@ -187,21 +206,11 @@ defmodule GlificWeb.Schema.WaGroupTest do
       creator = Glific.Contacts.get_contact!(wa_phone.contact_id).phone
 
       # createGroup is seeded with the first CSV phone; the creator is the admin.
-      Tesla.Mock.mock(fn %{method: :post} ->
-        {:ok,
-         %Tesla.Env{
-           status: 200,
-           body:
-             Jason.encode!(%{
-               "success" => true,
-               "data" => %{
-                 "id" => "120363777888999000@g.us",
-                 "participants" => ["919900112233@c.us", "#{creator}@c.us"],
-                 "admins" => ["#{creator}@c.us"]
-               }
-             })
-         }}
-      end)
+      mock_create_and_add(%{
+        "id" => "120363777888999000@g.us",
+        "participants" => ["919900112233@c.us", "#{creator}@c.us"],
+        "admins" => ["#{creator}@c.us"]
+      })
 
       csv = "phone,name\n919900112233,Alice\n919900112244,Bob\n"
 
@@ -239,21 +248,11 @@ defmodule GlificWeb.Schema.WaGroupTest do
       # createGroup echoes NO admins/participants — the import must still resolve
       # an acting admin, because create_group_via_maytapi marks the creator
       # explicitly rather than trusting the echo.
-      Tesla.Mock.mock(fn %{method: :post} ->
-        {:ok,
-         %Tesla.Env{
-           status: 200,
-           body:
-             Jason.encode!(%{
-               "success" => true,
-               "data" => %{
-                 "id" => "120363111222333444@g.us",
-                 "participants" => [],
-                 "admins" => []
-               }
-             })
-         }}
-      end)
+      mock_create_and_add(%{
+        "id" => "120363111222333444@g.us",
+        "participants" => [],
+        "admins" => []
+      })
 
       result =
         auth_query_gql_by(:create, user,
