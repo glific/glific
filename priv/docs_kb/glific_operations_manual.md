@@ -1041,7 +1041,6 @@ heading: 6. Webhooks — Complete Reference › 6B & 6F. Incoming Webhooks › A
 | `/kaapi/assistant_chat` | POST | Kaapi | Assistant-chat callback |
 | `/kaapi/improve_prompt` | POST | Kaapi | Improve-prompt callback |
 | `/kaapi/evaluation_run` | POST | Kaapi | AI-evaluation run callback |
-| `/dify/chatbot-diagnose` | POST | Dify | Diagnostic endpoint |
 
 --- entry
 heading: 6. Webhooks — Complete Reference › 6B & 6F. Incoming Webhooks › Gupshup routes
@@ -1750,7 +1749,6 @@ heading: 11. All Webhook Endpoints Reference › 11.2 Incoming (External → Gli
 | `POST /kaapi/assistant_chat` | Assistant-chat callback |
 | `POST /kaapi/improve_prompt` | Improve-prompt callback |
 | `POST /kaapi/evaluation_run` | AI-evaluation run callback |
-| `POST /dify/chatbot-diagnose` | Diagnostic (header `x-dify-api-key`) |
 
 There is **no `/kaapi/voice_flow_resume`** route. Every async flow node — STT, TTS, `filesearch-gpt` and `voice-filesearch-gpt` alike — resumes through `POST /webhook/flow_resume`.
 
