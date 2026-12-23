@@ -791,25 +791,6 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @doc """
-  Fetches the organization's partner app token from Gupshup using the partner token.
-  """
-  @spec request_partner_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
-  def request_partner_app_token(org_id) do
-    (app_url!(org_id) <> "/token")
-    |> get_request(token_type: :partner_token)
-    |> case do
-      {:ok, %{"token" => %{"token" => app_token}}} when is_binary(app_token) ->
-        {:ok, app_token}
-
-      {:ok, _response} ->
-        {:error, "Partner app token missing in Gupshup response"}
-
-      {:error, error} ->
-        {:error, "Could not fetch the partner app token #{Glific.SafeLog.safe_inspect(error)}"}
-    end
-  end
-
-  @doc """
   Builds and returns the request headers for the given authentication type.
   """
   @spec headers(atom(), Keyword.t()) :: list()
@@ -832,13 +813,12 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   def headers(:partner_token, _opts) do
-    get_partner_token()
-    |> case do
-      {:ok, %{partner_token: partner_token}} ->
-        [
-          {"token", partner_token},
-          {"Authorization", partner_token}
-        ]
+    with {:error, _reason} <- get_universal_token(),
+         {:ok, %{partner_token: partner_token}} <- get_partner_token() do
+      [{"token", partner_token}, {"Authorization", partner_token}]
+    else
+      {:ok, universal_token} when is_binary(universal_token) ->
+        [{"Authorization", "Bearer " <> universal_token}]
 
       _ ->
         []

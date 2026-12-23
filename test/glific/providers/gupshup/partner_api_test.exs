@@ -1,7 +1,7 @@
 defmodule Glific.Providers.Gupshup.PartnerAPITest do
   use Glific.DataCase
 
-  alias Glific.{Caches, Partners, Partners.Saas}
+  alias Glific.{Caches, Fixtures, Partners, Partners.Saas}
   alias Glific.Providers.Gupshup.PartnerAPI
 
   describe "get_library_templates/1" do
@@ -408,39 +408,43 @@ defmodule Glific.Providers.Gupshup.PartnerAPITest do
     end
   end
 
-  describe "request_partner_app_token/1" do
+  describe "headers(:partner_token, _)" do
     setup do
       {:ok, cached_partner_token} = Caches.get(0, "partner_token")
+      {:ok, cached_universal_token} = Caches.get(0, "universal_token")
       Caches.set(0, "partner_token", "cached-partner-token")
-      on_exit(fn -> restore_cache(0, "partner_token", cached_partner_token) end)
+
+      on_exit(fn ->
+        restore_cache(0, "partner_token", cached_partner_token)
+        restore_cache(0, "universal_token", cached_universal_token)
+      end)
     end
 
-    test "returns the app token from Gupshup", %{organization_id: organization_id} do
+    test "uses the universal token as a bearer token when it is available" do
+      Fixtures.set_universal_token("partner-ut")
+
+      assert [{"Authorization", "Bearer partner-ut"}] ==
+               PartnerAPI.headers(:partner_token, [])
+    end
+
+    test "falls back to the partner login token when the universal token is not configured" do
+      Fixtures.clear_universal_token()
+
+      assert [{"token", "cached-partner-token"}, {"Authorization", "cached-partner-token"}] ==
+               PartnerAPI.headers(:partner_token, [])
+    end
+
+    test "sends the universal token on partner account calls" do
+      Fixtures.set_universal_token("partner-ut")
+
       Tesla.Mock.mock(fn
-        %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/token"} = env ->
-          assert Tesla.get_header(env, "Authorization") == "cached-partner-token"
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => %{"token" => "app-token"}})}
+        %{method: :get, url: "https://partner.gupshup.io/partner/app/app-id-1/details"} = env ->
+          assert Tesla.get_header(env, "Authorization") == "Bearer partner-ut"
+          assert Tesla.get_header(env, "token") == nil
+          %Tesla.Env{status: 200, body: Jason.encode!(%{"appDetails" => %{"id" => "app-id-1"}})}
       end)
 
-      assert {:ok, "app-token"} = PartnerAPI.request_partner_app_token(organization_id)
-    end
-
-    test "returns an error when the response has no token", %{organization_id: organization_id} do
-      Tesla.Mock.mock(fn %{method: :get} ->
-        %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
-      end)
-
-      assert {:error, "Partner app token missing in Gupshup response"} =
-               PartnerAPI.request_partner_app_token(organization_id)
-    end
-
-    test "returns an error when Gupshup rejects the request", %{organization_id: organization_id} do
-      Tesla.Mock.mock(fn %{method: :get} ->
-        %Tesla.Env{status: 403, body: Jason.encode!(%{"message" => "Forbidden"})}
-      end)
-
-      assert {:error, "Could not fetch the partner app token" <> _} =
-               PartnerAPI.request_partner_app_token(organization_id)
+      assert %{"id" => "app-id-1"} = PartnerAPI.fetch_gupshup_app_details(app_id: "app-id-1")
     end
   end
 
