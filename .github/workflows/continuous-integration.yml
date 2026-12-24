@@ -55,9 +55,10 @@ jobs:
         id: elixir-build-cache
         with:
           path: _build
+          # No restore-keys here: a _build from an older mix.lock kept stale dependency beams
+          # that deps.compile (even with --force) did not rebuild, e.g. oban 2.22 under oban_pro 1.8.
+          # A lock change now compiles deps from scratch and saves them under the new key.
           key: ${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-v2.4-build-${{ hashFiles(format('{0}{1}', github.workspace, '/mix.lock')) }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-v2.4-build-
 
       - name: Compile dependencies
         if: steps.elixir-build-cache.outputs.cache-hit != 'true'
