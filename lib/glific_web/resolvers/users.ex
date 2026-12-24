@@ -57,7 +57,8 @@ defmodule GlificWeb.Resolvers.Users do
 
   @spec update_password_params(User.t(), map()) :: {:ok, map()} | {:error, any}
   defp update_password_params(user, params) do
-    with false <- is_nil(params[:password]) || is_nil(params[:otp]),
+    with false <- params[:password] in [nil, ""],
+         :ok <- require_otp(params[:otp]),
          :ok <-
            Users.check_password(params.password, %{
              name: Map.get(params, :name, user.name),
@@ -78,6 +79,10 @@ defmodule GlificWeb.Resolvers.Users do
         {:error, ["OTP", Atom.to_string(error)]}
     end
   end
+
+  @spec require_otp(String.t() | nil) :: :ok | {:error, :required}
+  defp require_otp(otp) when otp in [nil, ""], do: {:error, :required}
+  defp require_otp(_otp), do: :ok
 
   @doc """
   Update user
