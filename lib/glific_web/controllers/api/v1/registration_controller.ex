@@ -291,7 +291,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
          :ok <- OTP.check_code(:auth, organization_id, phone, otp),
          {:ok, user} <- Repo.fetch_by(User, %{phone: phone, organization_id: organization_id}),
          :ok <- check_password(password, %{name: user.name, phone: phone}),
-         :ok <- OTP.remove_code(:auth, organization_id, phone),
+         :ok <- OTP.consume_code(:auth, organization_id, phone, otp),
          {:ok, response_data} <- reset_user_password(conn, user, user_params) do
       json(conn, response_data)
     else

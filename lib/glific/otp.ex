@@ -43,10 +43,10 @@ defmodule Glific.OTP do
           :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
   def verify_code(scope, org_id, phone, attempt_code) do
     with :ok <- check_code(scope, org_id, phone, attempt_code),
-         do: remove_code(scope, org_id, phone)
+         do: consume_code(scope, org_id, phone, attempt_code)
   end
 
-  @doc "Verifies an OTP without consuming it; call `remove_code/3` once the request it authorizes succeeds."
+  @doc "Verifies an OTP without consuming it; call `consume_code/4` once the request it authorizes succeeds."
   @spec check_code(scope(), non_neg_integer(), String.t(), String.t()) ::
           :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
   def check_code(scope, org_id, phone, _attempt_code)
@@ -57,11 +57,20 @@ defmodule Glific.OTP do
       when scope in @scopes and is_integer(org_id),
       do: PasswordlessAuth.verify_code(key(scope, org_id, phone), attempt_code)
 
-  @doc "Removes the stored OTP for the given phone under the given scope and organization."
-  @spec remove_code(scope(), non_neg_integer(), String.t()) :: :ok
-  def remove_code(scope, org_id, phone) when scope in @scopes and is_integer(org_id) do
-    PasswordlessAuth.remove_code(key(scope, org_id, phone))
-    :ok
+  @doc "Removes the stored OTP if it still matches; of concurrent callers with the same code, only one gets `:ok`."
+  @spec consume_code(scope(), non_neg_integer(), String.t(), String.t()) ::
+          :ok | {:error, :does_not_exist}
+  def consume_code(scope, org_id, phone, attempt_code)
+      when scope in @scopes and is_integer(org_id) do
+    key = key(scope, org_id, phone)
+
+    # PasswordlessAuth.remove_code/1 reads and deletes in separate calls, so pop inside one Agent update.
+    Agent.get_and_update(PasswordlessAuth.Store, fn state ->
+      case Map.fetch(state, key) do
+        {:ok, %{code: ^attempt_code}} -> {:ok, Map.delete(state, key)}
+        _ -> {{:error, :does_not_exist}, state}
+      end
+    end)
   end
 
   @spec key(scope(), non_neg_integer(), String.t()) :: String.t()

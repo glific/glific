@@ -85,14 +85,45 @@ defmodule Glific.OTPTest do
     end
   end
 
-  describe "check_code/4 and remove_code/3" do
-    test "check_code/4 leaves a matching code usable until remove_code/3", %{phone: phone} do
+  describe "check_code/4 and consume_code/4" do
+    test "check_code/4 leaves a matching code usable until consume_code/4", %{phone: phone} do
       code = OTP.generate_code(:auth, @org_id, phone)
 
       assert :ok == OTP.check_code(:auth, @org_id, phone, code)
       assert :ok == OTP.check_code(:auth, @org_id, phone, code)
-      assert :ok == OTP.remove_code(:auth, @org_id, phone)
+      assert :ok == OTP.consume_code(:auth, @org_id, phone, code)
       assert {:error, :does_not_exist} == OTP.check_code(:auth, @org_id, phone, code)
+    end
+
+    test "two requests that both passed check_code/4 cannot both consume the code",
+         %{phone: phone} do
+      code = OTP.generate_code(:auth, @org_id, phone)
+
+      assert :ok == OTP.check_code(:auth, @org_id, phone, code)
+      assert :ok == OTP.check_code(:auth, @org_id, phone, code)
+      assert :ok == OTP.consume_code(:auth, @org_id, phone, code)
+      assert {:error, :does_not_exist} == OTP.consume_code(:auth, @org_id, phone, code)
+    end
+
+    test "only one of many concurrent consume_code/4 calls succeeds", %{phone: phone} do
+      code = OTP.generate_code(:auth, @org_id, phone)
+
+      results =
+        1..20
+        |> Enum.map(fn _ ->
+          Glific.Task.Supervisor.async(fn -> OTP.consume_code(:auth, @org_id, phone, code) end)
+        end)
+        |> Task.await_many()
+
+      assert Enum.count(results, &(&1 == :ok)) == 1
+      assert Enum.count(results, &(&1 == {:error, :does_not_exist})) == 19
+    end
+
+    test "consume_code/4 leaves a code that does not match", %{phone: phone} do
+      code = OTP.generate_code(:auth, @org_id, phone)
+
+      assert {:error, :does_not_exist} == OTP.consume_code(:auth, @org_id, phone, "not-the-code")
+      assert :ok == OTP.verify_code(:auth, @org_id, phone, code)
     end
 
     test "check_code/4 never matches a nil or empty phone" do
