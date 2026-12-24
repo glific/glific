@@ -155,7 +155,7 @@ defmodule GlificWeb.Schema.UserTest do
     result =
       auth_query_gql_by(:update_current, user,
         variables: %{
-          "input" => %{"name" => name, "otp" => otp, "password" => "new_password"}
+          "input" => %{"name" => name, "otp" => otp, "password" => "Updated@Pass2468"}
         }
       )
 
@@ -175,7 +175,7 @@ defmodule GlificWeb.Schema.UserTest do
     result =
       auth_query_gql_by(:update_current, user,
         variables: %{
-          "input" => %{"name" => name, "otp" => otp, "password" => "new_password"}
+          "input" => %{"name" => name, "otp" => otp, "password" => "Updated@Pass2468"}
         }
       )
 
@@ -191,7 +191,7 @@ defmodule GlificWeb.Schema.UserTest do
           "input" => %{
             "name" => name,
             "otp" => OTP.generate_code(:auth, user.organization_id + 1, user.phone),
-            "password" => "new_password"
+            "password" => "Updated@Pass2468"
           }
         }
       )
@@ -205,7 +205,7 @@ defmodule GlificWeb.Schema.UserTest do
     result =
       auth_query_gql_by(:update_current, user,
         variables: %{
-          "input" => %{"name" => name, "otp" => "incorrect_otp", "password" => "new_password"}
+          "input" => %{"name" => name, "otp" => "incorrect_otp", "password" => "Updated@Pass2468"}
         }
       )
 
@@ -293,6 +293,36 @@ defmodule GlificWeb.Schema.UserTest do
     user_result = get_in(query_data, [:data, "updateUser", "user"])
 
     assert user_result["groups"] == [%{"id" => "#{group_2.id}"}]
+  end
+
+  test "update current user rejects a password that fails the password policy", %{
+    manager: user
+  } do
+    user = user |> Repo.preload(:contact)
+    Fixtures.otp_hsm_fixture()
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
+
+    {:ok, otp} =
+      RegistrationController.create_and_send_verification_code(user.contact, user.organization_id)
+
+    result =
+      auth_query_gql_by(:update_current, user,
+        variables: %{
+          "input" => %{"name" => user.name, "otp" => otp, "password" => "weakpassword"}
+        }
+      )
+
+    assert {:ok, query_data} = result
+
+    assert [%{"key" => "password", "message" => message}] =
+             get_in(query_data, [:data, "updateCurrentUser", "errors"])
+
+    assert message =~ ~r/^Password: /
+    assert message =~ "must contain at least one uppercase letter"
+    assert message =~ ", must contain"
+    assert message =~ "must contain at least one digit"
+    assert Repo.get!(User, user.id).password_hash == user.password_hash
   end
 
   test "a manager cannot grant a role above their own", %{manager: user_auth} do

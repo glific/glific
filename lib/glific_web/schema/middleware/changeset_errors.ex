@@ -33,7 +33,7 @@ defmodule GlificWeb.Schema.Middleware.ChangesetErrors do
     |> Enum.map(fn
       {key, value} ->
         key_msg = key |> Atom.to_string() |> String.capitalize()
-        %{key: key, message: "#{key_msg}: #{value}"}
+        %{key: key, message: "#{key_msg}: #{Enum.join(value, ", ")}"}
     end)
   end
 

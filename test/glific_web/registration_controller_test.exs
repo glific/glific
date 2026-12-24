@@ -22,7 +22,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     Users
   }
 
-  @password "Secret1234!"
+  @password "Secret12345!"
 
   setup do
     default_provider = SeedsDev.seed_providers()
@@ -96,8 +96,8 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json["error"]["errors"] ==
                %{
                  "password" => [
-                   "Not enough special characters (only 0 instead of at least 1)",
-                   "Password is too short!"
+                   "must contain at least one special character",
+                   "should be at least 12 character(s)"
                  ]
                }
     end
@@ -962,7 +962,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json["error"]["status"] == 500
     end
 
-    test "with password less than 8 characters", %{conn: conn} do
+    test "with a password that fails the password policy", %{conn: conn} do
       user = user_fixture() |> Repo.preload([:contact])
 
       # reset password of user
@@ -980,6 +980,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       assert json = json_response(conn, 500)
       assert json["error"]["status"] == 500
+      assert json["error"]["message"] == "Couldn't update user password"
+      assert "should be at least 12 character(s)" in json["error"]["errors"]["password"]
+      assert "must contain at least one uppercase letter" in json["error"]["errors"]["password"]
+      assert Repo.get!(Users.User, user.id).password_hash == user.password_hash
     end
   end
 

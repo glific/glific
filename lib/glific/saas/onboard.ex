@@ -246,7 +246,16 @@ defmodule Glific.Saas.Onboard do
   @spec update_ngo_password(non_neg_integer()) :: {:error, String.t()} | {:ok, String.t()}
   def update_ngo_password(org_id) do
     now = DateTime.utc_now()
-    {:ok, password} = Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true)
+
+    {:ok, password} =
+      Passgen.create!(
+        length: 15,
+        numbers: true,
+        uppercase: true,
+        lowercase: true,
+        symbols: true
+      )
+
     password_hash = Password.pbkdf2_hash(password)
     Glific.Repo.put_process_state(org_id)
 

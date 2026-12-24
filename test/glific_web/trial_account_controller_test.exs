@@ -15,7 +15,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
   alias GlificWeb.API.V1.TrialAccountController
 
   @valid_phone "9876543210"
-  @password "Secret1234!"
+  @password "Secret12345!"
 
   setup do
     default_provider = SeedsDev.seed_providers()

@@ -284,6 +284,13 @@ defmodule GlificWeb.API.V1.RegistrationController do
          {:ok, response_data} <- reset_user_password(conn, user_params) do
       json(conn, response_data)
     else
+      {:error, %{} = errors} ->
+        conn
+        |> put_status(500)
+        |> json(%{
+          error: %{status: 500, message: "Couldn't update user password", errors: errors}
+        })
+
       {:error, _errors} ->
         conn
         |> put_status(500)
@@ -291,7 +298,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
     end
   end
 
-  @spec reset_user_password(Conn.t(), map()) :: {:ok, map()} | {:error, []}
+  @spec reset_user_password(Conn.t(), map()) :: {:ok, map()} | {:error, map()}
   defp reset_user_password(conn, %{"phone" => phone, "password" => password} = user_params) do
     update_params = %{"password" => password, "password_confirmation" => password}
 
@@ -320,8 +327,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
            }
          }}
 
-      {:error, _error} ->
-        {:error, []}
+      {:error, changeset} ->
+        {:error, Changeset.traverse_errors(changeset, &ErrorHelpers.translate_error/1)}
     end
   end
 
