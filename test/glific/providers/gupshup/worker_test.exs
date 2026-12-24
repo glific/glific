@@ -2,7 +2,6 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
   use Glific.DataCase
   use Oban.Testing, repo: Glific.Repo
 
-  alias Glific.Caches
   alias Glific.Fixtures
   alias Glific.Messages
   alias Glific.Messages.Message
@@ -13,7 +12,6 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
 
   setup %{organization_id: organization_id} = attrs do
     Application.put_env(:glific, :gupshup_v3_req_plug, {Req.Test, V3.ApiClient})
-    Caches.set(organization_id, "partner_app_token", "cached-app-token")
     Fixtures.set_universal_token()
 
     on_exit(fn ->

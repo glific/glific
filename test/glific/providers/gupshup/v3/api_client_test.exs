@@ -1,7 +1,7 @@
 defmodule Glific.Providers.Gupshup.V3.ApiClientTest do
   use Glific.DataCase
 
-  alias Glific.{Caches, Partners}
+  alias Glific.{Caches, Fixtures}
   alias Glific.Providers.Gupshup.PartnerAPI
   alias Glific.Providers.Gupshup.V3.ApiClient
 
@@ -11,28 +11,25 @@ defmodule Glific.Providers.Gupshup.V3.ApiClientTest do
     Application.put_env(:glific, :gupshup_v3_req_plug, {Req.Test, ApiClient})
 
     # The token cache is shared by the whole suite and other Gupshup tests rely on what is in it.
-    organization = Partners.get_organization!(organization_id)
-    {:ok, app_token} = Caches.get(organization_id, "partner_app_token")
-    Caches.remove(organization_id, ["partner_app_token"])
+    {:ok, universal_token} = Caches.get(0, "universal_token")
 
     on_exit(fn ->
       Application.delete_env(:glific, :gupshup_v3_req_plug)
-      restore_cache(organization_id, "partner_app_token", app_token)
-      clear_organization_cache(organization)
+      restore_cache(0, "universal_token", universal_token)
     end)
 
     {:ok, app_id} = PartnerAPI.app_id(organization_id)
     %{app_id: app_id}
   end
 
-  test "send_message/2 posts the body with the cached app token",
+  test "send_message/2 posts the body with the universal token",
        %{organization_id: organization_id, app_id: app_id} do
-    Caches.set(organization_id, "partner_app_token", "cached-app-token")
+    Fixtures.set_universal_token("cached-ut")
 
     Req.Test.stub(ApiClient, fn conn ->
       assert conn.method == "POST"
       assert conn.request_path == "/partner/app/#{app_id}/v3/message"
-      assert Plug.Conn.get_req_header(conn, "authorization") == ["cached-app-token"]
+      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer cached-ut"]
 
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       assert Jason.decode!(body) == @message_body
@@ -44,34 +41,21 @@ defmodule Glific.Providers.Gupshup.V3.ApiClientTest do
              ApiClient.send_message(organization_id, @message_body)
   end
 
-  test "send_message/2 uses the app token stored in the Gupshup credential",
-       %{organization_id: organization_id, app_id: app_id} do
-    {:ok, _} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
-    message_path = "/partner/app/#{app_id}/v3/message"
-
-    Req.Test.stub(ApiClient, fn conn ->
-      assert conn.request_path == message_path
-      assert Plug.Conn.get_req_header(conn, "authorization") == ["stored-app-token"]
-      Req.Test.json(conn, %{"messages" => [%{"id" => "gupshup-v3-id"}]})
-    end)
-
-    assert {:ok, %Req.Response{status: 200}} =
-             ApiClient.send_message(organization_id, @message_body)
-  end
-
-  test "send_message/2 returns an error without sending when no app token is stored",
+  test "send_message/2 returns an error without sending when no universal token is available",
        %{organization_id: organization_id} do
+    Fixtures.clear_universal_token()
+
     Req.Test.stub(ApiClient, fn conn ->
       flunk("unexpected Gupshup request #{conn.request_path}")
     end)
 
-    assert {:error, "Gupshup app token not found"} =
+    assert {:error, :universal_token_not_configured} =
              ApiClient.send_message(organization_id, @message_body)
   end
 
   test "send_message/2 returns the 4xx response for the response handler",
        %{organization_id: organization_id} do
-    Caches.set(organization_id, "partner_app_token", "cached-app-token")
+    Fixtures.set_universal_token("cached-ut")
 
     Req.Test.stub(ApiClient, fn conn ->
       conn
@@ -85,7 +69,7 @@ defmodule Glific.Providers.Gupshup.V3.ApiClientTest do
 
   test "send_message/2 returns the bare reason on a transport timeout",
        %{organization_id: organization_id} do
-    Caches.set(organization_id, "partner_app_token", "cached-app-token")
+    Fixtures.set_universal_token("cached-ut")
 
     Req.Test.stub(ApiClient, &Req.Test.transport_error(&1, :timeout))
 
@@ -96,13 +80,4 @@ defmodule Glific.Providers.Gupshup.V3.ApiClientTest do
     do: Caches.set(organization_id, key, value)
 
   defp restore_cache(organization_id, key, _value), do: Caches.remove(organization_id, [key])
-
-  # on_exit runs outside the sandbox, so clear the cached organization without touching the DB.
-  defp clear_organization_cache(organization) do
-    Caches.remove(0, [
-      {:organization, organization.id},
-      {:organization, organization.shortcode},
-      "organization_services"
-    ])
-  end
 end

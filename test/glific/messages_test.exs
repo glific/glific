@@ -2098,7 +2098,7 @@ defmodule Glific.MessagesTest do
     @code "112233"
 
     setup do
-      Fixtures.set_bsp_partner_tokens()
+      Fixtures.set_universal_token()
       mock_provider(202)
       :ok
     end

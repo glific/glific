@@ -932,7 +932,7 @@ defmodule Glific.WhatsappFormResponsesTest do
 
     test "returns the raw media bytes on a 2xx response",
          %{organization_id: organization_id} do
-      Fixtures.set_bsp_partner_tokens(organization_id)
+      Fixtures.set_universal_token()
 
       Tesla.Mock.mock(fn
         %{method: :get, url: @media_url} ->
@@ -944,7 +944,7 @@ defmodule Glific.WhatsappFormResponsesTest do
 
     test "returns an error tuple on a non-2xx response without retrying",
          %{organization_id: organization_id} do
-      Fixtures.set_bsp_partner_tokens(organization_id)
+      Fixtures.set_universal_token()
       test_pid = self()
 
       Tesla.Mock.mock(fn

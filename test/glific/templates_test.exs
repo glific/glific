@@ -30,7 +30,7 @@ defmodule Glific.TemplatesTest do
     active_language_ids = Partners.organization(organization.id).active_language_ids
     Caches.remove(organization.id, [{:template_library, active_language_ids}])
 
-    Fixtures.set_bsp_partner_tokens(organization.id)
+    Fixtures.set_universal_token()
   end
 
   describe "session_template" do

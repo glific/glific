@@ -68,7 +68,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_quality_rating(non_neg_integer()) :: {:error, any} | {:ok, map()}
   def get_quality_rating(org_id) do
     (app_url!(org_id) <> "/ratings")
-    |> get_request(org_id: org_id)
+    |> get_request()
     |> case do
       {:ok, res} ->
         {:ok,
@@ -105,7 +105,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     with {:ok, app_id} <- app_id(org_id) do
       Tesla.client([])
       |> Tesla.get("#{@filemanager_url}#{app_id}/wa/media/#{media_id}?download=true",
-        headers: headers(:app_token, org_id: org_id)
+        headers: headers()
       )
       |> case do
         {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
@@ -141,7 +141,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
       |> Multipart.add_field("file_type", MIME.from_path(url))
 
     (app_url!(org_id) <> "/upload/media")
-    |> post_request(data, org_id: org_id)
+    |> post_request(data)
     |> case do
       {:ok, %{"status" => "success", "handleId" => %{"message" => handle_id}} = _res} ->
         {:ok, handle_id}
@@ -183,8 +183,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
         walletName: @wallet_name,
         customerId: customer_id,
         amount: amount
-      },
-      token_type: :partner_token
+      }
     )
   end
 
@@ -209,7 +208,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   def enable_template_messaging(org_id) do
     url = app_url!(org_id) <> "/appPreference"
     data = %{"isHSMEnabled" => "true"}
-    put_request(url, data, org_id: org_id)
+    put_request(url, data)
   end
 
   @doc """
@@ -218,7 +217,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec delete_hsm_template(non_neg_integer, binary) :: tuple()
   def delete_hsm_template(org_id, element_name) do
     (app_url!(org_id) <> "/template/" <> element_name)
-    |> delete_request(org_id: org_id)
+    |> delete_request()
     |> case do
       {:ok, %{"status" => "success"} = res} ->
         {:ok, res}
@@ -234,7 +233,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec edit_approved_template(non_neg_integer(), String.t(), map) :: tuple()
   def edit_approved_template(org_id, bsp_id, params) do
     (app_url!(org_id) <> "/templates/" <> bsp_id)
-    |> put_request(params, org_id: org_id)
+    |> put_request(params)
   end
 
   @doc """
@@ -242,7 +241,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec send_template(non_neg_integer(), map()) :: Tesla.Env.result() | {:error, String.t()}
   def send_template(org_id, payload) do
-    req_headers = headers(:app_token, org_id: org_id)
+    req_headers = headers()
 
     (app_url!(org_id) <> "/template/msg")
     |> post(payload, headers: req_headers)
@@ -256,9 +255,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     payload = Map.put(payload, :appId, app_id!(org_id))
 
     (app_url!(org_id) <> "/templates")
-    |> post_request(payload,
-      org_id: org_id
-    )
+    |> post_request(payload)
     |> case do
       {:ok, response} ->
         {:ok, response}
@@ -298,7 +295,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
         if value == nil, do: acc, else: Map.put(acc, key, value)
       end)
 
-    put_request(url, body_params, org_id: org_id)
+    put_request(url, body_params)
   end
 
   @doc """
@@ -332,7 +329,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   def get_app_usage(org_id, from_date, to_date) do
     url = app_url!(org_id) <> "/usage?from=" <> from_date <> "&to=" <> to_date
 
-    case get_request(url, org_id: org_id) do
+    case get_request(url) do
       {:ok, %{"partnerAppUsageList" => result}} -> {:ok, result}
       {:error, error} -> {:error, error}
     end
@@ -345,10 +342,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   def get_balance(org_id) do
     with {:ok, app_url} <- app_url(org_id),
          {:ok, resp} <-
-           get_request(
-             app_url <> "/wallet/balance",
-             org_id: org_id
-           ) do
+           get_request(app_url <> "/wallet/balance") do
       {:ok, %{"balance" => resp["walletResponse"]["currentBalance"]}}
     end
   end
@@ -358,12 +352,6 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec apply_gupshup_settings(non_neg_integer()) :: :ok
   def apply_gupshup_settings(org_id) do
-    # If we remove cache in tests, it will be flaky since some tests need to be mocked
-    #  token fetch api due to parallel cache clearing
-    if Application.get_env(:glific, :environment) != :test do
-      Glific.Caches.remove(org_id, ["partner_app_token"])
-    end
-
     try do
       {:ok, _} = SeedsMigration.submit_otp_template_for_org(org_id)
       {:ok, _} = enable_template_messaging(org_id)
@@ -420,7 +408,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   """
   @spec get_templates(non_neg_integer()) :: {:ok, list(map())} | {:error, String.t()}
   def get_templates(org_id) do
-    with {:ok, authorization} <- app_authorization(org_id) do
+    with {:ok, authorization} <- authorization() do
       url = app_url!(org_id) <> "/template/list"
       fetch_template_pages(url, [{"Authorization", authorization}], 1, [])
     end
@@ -503,96 +491,16 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_library_templates(non_neg_integer()) :: {:ok, map()} | {:error, String.t()}
   def get_library_templates(org_id) do
     (app_url!(org_id) <> "/template/metalibrary")
-    |> get_request(org_id: org_id, adapter: [recv_timeout: @library_templates_recv_timeout])
+    |> get_request(adapter: [recv_timeout: @library_templates_recv_timeout])
   end
 
   @global_organization_id 0
   @doc """
-  Returns the cached partner token, logging in to Gupshup when none is cached.
+  Returns the `Authorization` header value for Gupshup partner APIs: the partner universal token.
   """
-  @spec get_partner_token :: {:ok, map()} | {:error, any}
-  def get_partner_token do
-    # disabling the cache refresh because by default whenever
-    # we fetch the info from cache it refreshes the TTL
-    {:ok, partner_token} =
-      Caches.get(@global_organization_id, "partner_token", refresh_cache: false)
-
-    if partner_token,
-      do: {:ok, %{partner_token: partner_token}},
-      else: fetch_partner_token()
-  end
-
-  @spec fetch_partner_token :: {:ok, map()} | {:error, any}
-  defp fetch_partner_token do
-    url = @partner_url <> "/login"
-    credentials = Saas.isv_credentials()
-    client_secret = Application.get_env(:glific, :gupshup_partner_client_secret)
-
-    case client_secret do
-      secret when secret in [nil, ""] ->
-        Glific.log_exception(%Error{
-          message: "Partner token fetch failed",
-          reason: "Gupshup partner client secret is missing"
-        })
-
-        {:error, "Could not fetch the partner token"}
-
-      _ ->
-        request_params = %{"email" => credentials["email"], "password" => client_secret}
-
-        post(url, request_params, headers: [])
-        |> case do
-          {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
-            res = Jason.decode!(body)
-
-            {:ok, token} =
-              Caches.set(@global_organization_id, "partner_token", res["token"],
-                ttl: :timer.hours(22)
-              )
-
-            {:ok, %{partner_token: token}}
-
-          {_status, response} ->
-            Glific.log_exception(%Error{message: "Partner token fetch failed", reason: response})
-            {:error, "Could not fetch the partner token"}
-        end
-    end
-  end
-
-  @doc """
-  Returns the token for the organization's app-level APIs: the partner universal token, else its stored partner app token.
-  """
-  @spec get_app_token(non_neg_integer) ::
-          {:error, String.t()}
-          | {:ok, %{universal_token: String.t()}}
-          | {:ok, %{partner_app_token: String.t()}}
-  def get_app_token(org_id) do
-    case get_universal_token() do
-      {:ok, universal_token} -> {:ok, %{universal_token: universal_token}}
-      {:error, _reason} -> cached_partner_app_token(org_id)
-    end
-  end
-
-  @doc """
-  Returns the `Authorization` header value for the organization's app-level APIs.
-  """
-  @spec app_authorization(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
-  def app_authorization(org_id) do
-    case get_app_token(org_id) do
-      {:ok, %{universal_token: universal_token}} -> {:ok, "Bearer " <> universal_token}
-      {:ok, %{partner_app_token: partner_app_token}} -> {:ok, partner_app_token}
-      error -> error
-    end
-  end
-
-  @spec cached_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
-  defp cached_partner_app_token(org_id) do
-    {:ok, partner_app_token} = Caches.get(org_id, "partner_app_token", refresh_cache: false)
-
-    if partner_app_token,
-      do: {:ok, %{partner_app_token: partner_app_token}},
-      else: stored_partner_app_token(org_id)
+  @spec authorization :: {:ok, String.t()} | {:error, any()}
+  def authorization do
+    with {:ok, universal_token} <- get_universal_token(), do: {:ok, "Bearer " <> universal_token}
   end
 
   # A day-long token limits exposure if it leaks, and one orphaned by a failed revoke frees its
@@ -772,83 +680,30 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
   defp decode_minted_token(_body), do: {:error, "Token missing in Gupshup mint response"}
 
-  @spec stored_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
-  defp stored_partner_app_token(org_id) do
-    case Partners.organization(org_id).services["bsp"] do
-      %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
-        Caches.set(org_id, "partner_app_token", app_token, ttl: :timer.hours(22))
-        {:ok, %{partner_app_token: app_token}}
-
-      _ ->
-        Glific.log_exception(%Error{
-          message: "Gupshup app token not found",
-          reason: "organization_id: #{org_id}"
-        })
-
-        {:error, "Gupshup app token not found"}
-    end
-  end
-
   @doc """
-  Fetches the organization's partner app token from Gupshup using the partner token.
+  Builds and returns the request headers for Gupshup partner APIs.
   """
-  @spec request_partner_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
-  def request_partner_app_token(org_id) do
-    (app_url!(org_id) <> "/token")
-    |> get_request(token_type: :partner_token)
-    |> case do
-      {:ok, %{"token" => %{"token" => app_token}}} when is_binary(app_token) ->
-        {:ok, app_token}
-
-      {:ok, _response} ->
-        {:error, "Partner app token missing in Gupshup response"}
-
-      {:error, error} ->
-        {:error, "Could not fetch the partner app token #{Glific.SafeLog.safe_inspect(error)}"}
-    end
-  end
-
-  @doc """
-  Builds and returns the request headers for the given authentication type.
-  """
-  @spec headers(atom(), Keyword.t()) :: list()
-  def headers(:app_token, opts) do
-    org_id = Keyword.get(opts, :org_id)
-
-    case get_app_token(org_id) do
+  @spec headers :: list()
+  def headers do
+    case authorization() do
       # Gupshup rejects a universal token (401) when it is also sent in the `token` header.
-      {:ok, %{universal_token: universal_token}} ->
-        [{"Authorization", "Bearer " <> universal_token}]
-
-      {:ok, %{partner_app_token: partner_app_token}} ->
-        [{"token", partner_app_token}, {"Authorization", partner_app_token}]
+      {:ok, authorization} ->
+        [{"Authorization", authorization}]
 
       error ->
-        # in case we cant find the app token, log an error, but return a empty list so we proceed
-        Logger.error("Could not fetch partner app token: #{Glific.SafeLog.safe_inspect(error)}")
+        # in case we cant find the token, log an error, but return a empty list so we proceed
+        Logger.error(
+          "Could not fetch partner universal token: #{Glific.SafeLog.safe_inspect(error)}"
+        )
+
         []
     end
   end
 
-  def headers(:partner_token, _opts) do
-    get_partner_token()
-    |> case do
-      {:ok, %{partner_token: partner_token}} ->
-        [
-          {"token", partner_token},
-          {"Authorization", partner_token}
-        ]
-
-      _ ->
-        []
-    end
-  end
-
-  @spec post_request(String.t(), map(), Keyword.t()) :: tuple()
-  defp post_request(url, data, opts) do
+  @spec post_request(String.t(), map()) :: tuple()
+  defp post_request(url, data) do
     req_headers =
-      headers(Keyword.get(opts, :token_type, :app_token), opts)
+      headers()
 
     post(url, data, headers: req_headers)
     |> case do
@@ -866,9 +721,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     end
   end
 
-  @spec put_request(String.t(), map(), Keyword.t()) :: tuple()
-  defp put_request(url, data, opts) do
-    req_headers = headers(Keyword.get(opts, :token_type, :app_token), opts)
+  @spec put_request(String.t(), map()) :: tuple()
+  defp put_request(url, data) do
+    req_headers = headers()
 
     put(url, data, headers: req_headers)
     |> case do
@@ -881,8 +736,8 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @spec get_request(String.t(), Keyword.t()) :: tuple()
-  defp get_request(url, opts) do
-    req_headers = headers(Keyword.get(opts, :token_type, :app_token), opts)
+  defp get_request(url, opts \\ []) do
+    req_headers = headers()
 
     request_opts =
       case Keyword.get(opts, :adapter, []) do
@@ -903,9 +758,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     end
   end
 
-  @spec delete_request(String.t(), Keyword.t()) :: tuple()
-  defp delete_request(url, opts) do
-    req_headers = headers(Keyword.get(opts, :token_type, :app_token), opts)
+  @spec delete_request(String.t()) :: tuple()
+  defp delete_request(url) do
+    req_headers = headers()
 
     delete(url, headers: req_headers)
     |> case do
@@ -990,7 +845,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
       "version" => version
     }
 
-    post_request(url, data, org_id: org_id)
+    post_request(url, data)
   end
 
   @spec app_id!(non_neg_integer()) :: String.t()
@@ -1049,7 +904,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     query = URI.encode_query(page: page, pageSize: @page_size, searchTerm: app_name)
 
     (@partner_url <> "/api/partnerApps?" <> query)
-    |> get_request(token_type: :partner_token)
+    |> get_request()
     |> case do
       {:ok, %{"partnerAppsList" => apps} = response} ->
         app = Enum.find(apps, &(&1["name"] == app_name))
@@ -1078,7 +933,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     url = @app_url <> app_id <> "/details"
 
     url
-    |> get_request(token_type: :partner_token)
+    |> get_request()
     |> case do
       {:ok, %{"appDetails" => app_details}} ->
         app_details
