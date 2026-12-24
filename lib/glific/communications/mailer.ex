@@ -18,10 +18,45 @@ defmodule Glific.Communications.Mailer do
   """
   @spec send(Swoosh.Email.t(), map()) :: {:ok, term} | {:error, term}
   def send(mail, %{category: _category, organization_id: _organization_id} = attrs) do
-    ## We will do all the validation here.
-    deliver(mail)
+    mail = restrict_recipients(mail)
+
+    mail
+    |> deliver()
     |> capture_log(mail, attrs)
   end
+
+  @doc """
+  Drops recipients outside `:allowed_email_domains`, falling back to Glific support; an empty list allows all.
+  """
+  @spec restrict_recipients(Swoosh.Email.t()) :: Swoosh.Email.t()
+  def restrict_recipients(mail) do
+    case Application.get_env(:glific, :allowed_email_domains, []) do
+      [] ->
+        mail
+
+      domains ->
+        to =
+          case Enum.filter(mail.to, &allowed_recipient?(&1, domains)) do
+            [] -> [glific_support()]
+            to -> to
+          end
+
+        %{
+          mail
+          | to: to,
+            cc: Enum.filter(mail.cc, &allowed_recipient?(&1, domains)) -- to,
+            bcc: Enum.filter(mail.bcc, &allowed_recipient?(&1, domains))
+        }
+    end
+  end
+
+  @spec allowed_recipient?(tuple(), [String.t()]) :: boolean()
+  defp allowed_recipient?({_name, email}, domains) when is_binary(email) do
+    domain = email |> String.downcase() |> String.split("@") |> List.last()
+    domain in domains
+  end
+
+  defp allowed_recipient?(_recipient, _domains), do: false
 
   @doc false
   @spec handle_event(list(), any(), any(), any()) :: any()

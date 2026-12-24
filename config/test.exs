@@ -87,6 +87,7 @@ config :glific,
   ]
 
 config :glific, Glific.Communications.Mailer, adapter: Swoosh.Adapters.Test
+config :glific, :allowed_email_domains, []
 
 config :glific, open_ai: "sk-test_api_key"
 
