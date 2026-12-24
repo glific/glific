@@ -109,7 +109,7 @@ defmodule GlificWeb.APIAuthPlug do
       PersistentSessionCache.delete(store_config, metadata[:renewal_token])
       CredentialsCache.delete(store_config, token)
 
-      Endpoint.broadcast("users_socket:" <> metadata[:fingerprint], "disconnect", %{})
+      Endpoint.broadcast(session_socket_topic(metadata[:fingerprint]), "disconnect", %{})
     else
       _any -> :ok
     end
@@ -175,12 +175,23 @@ defmodule GlificWeb.APIAuthPlug do
       {_user, metadata} = CredentialsCache.get(store_config, token)
       PersistentSessionCache.delete(store_config, metadata[:renewal_token])
       CredentialsCache.delete(store_config, token)
-
-      Endpoint.broadcast("users_socket:" <> metadata[:renewal_token], "disconnect", %{})
     end)
 
     delete_renewal_tokens(store_config, user)
+    Endpoint.broadcast(user_socket_topic(user.id), "disconnect", %{})
   end
+
+  @doc """
+  PubSub topic on which the websockets opened with one login session are told to close
+  """
+  @spec session_socket_topic(String.t()) :: String.t()
+  def session_socket_topic(fingerprint), do: "users_socket:" <> fingerprint
+
+  @doc """
+  PubSub topic on which every websocket of a user is told to close
+  """
+  @spec user_socket_topic(non_neg_integer()) :: String.t()
+  def user_socket_topic(user_id), do: "users_socket:user:#{user_id}"
 
   # A renewal token lives 30 days but is only reachable above through its 30 minute access
   # token, so once that expires the renewal token must be found by its user id.
