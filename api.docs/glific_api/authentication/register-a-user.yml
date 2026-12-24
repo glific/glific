@@ -13,7 +13,7 @@ http:
         "user": {
           "name": "Test User",
           "phone": "910000000004",
-          "password": "Secret1234!",
+          "password": "Secret12345678!",
           "otp": "321721"
         }
       }
@@ -33,7 +33,7 @@ docs: |
   | --------------- | ------ | -------- | ------------------------------------------------------------------------- |
   | `user.name`     | String | Yes      | Display name.                                                             |
   | `user.phone`    | String | Yes      | The phone the OTP was sent to.                                            |
-  | `user.password` | String | Yes      | 10 to 30 characters, with a lower-case and an upper-case letter, a number and a special character. |
+  | `user.password` | String | Yes      | 12 to 30 printable ASCII characters (English letters, digits, spaces and keyboard symbols), with a lower-case and an upper-case letter, a number and a symbol. Must not contain the phone number or the user's name (the full name or any word of 4+ letters, ignoring case). |
   | `user.otp`      | String | Yes      | The code from WhatsApp.                                                   |
 
   ## Example response
@@ -55,8 +55,9 @@ docs: |
   - The OTP is wrong, expired, unknown or blocked after too many attempts: `errors` is one of
     `["incorrect_code"]`, `["code_expired"]`, `["does_not_exist"]`, `["attempt_blocked"]`.
   - No contact has that phone: `["Contact not found"]`.
-  - Validation failed: a map of field to messages, such as
-    `{ "password": ["Password is too short!"] }` or
+  - The password breaks a rule above: `{ "password": ["should be at least 12 character(s)"] }`.
+    This is checked before the OTP, which stays usable for a retry.
+  - Other validation failed: a map of field to messages, such as
     `{ "phone": ["has already been taken"] }`.
 
   ```json

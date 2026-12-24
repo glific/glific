@@ -7,7 +7,7 @@ variables:
   - name: phone
     value: "917834811114"
   - name: password
-    value: Secret1234!
+    value: Secret12345678!
   - secret: true
     name: auth_token
   - secret: true

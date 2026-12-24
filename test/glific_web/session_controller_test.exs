@@ -8,7 +8,7 @@ defmodule GlificWeb.API.V1.SessionControllerTest do
     Users.User
   }
 
-  @password "Secret1234!"
+  @password "Secret12345!"
 
   @valid_params %{
     "user" => %{

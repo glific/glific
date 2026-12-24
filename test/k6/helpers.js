@@ -2,7 +2,7 @@ import { check } from 'k6';
 import http from "k6/http";
 
 const USERPHONE = `917834811114`;
-const PASSWORD = 'Secret1234!';
+const PASSWORD = 'Secret12345678!';
 const BASE_URL = 'http://glific.test:4000';
 
 export const post_gql = (query, access_token) => {
