@@ -236,7 +236,7 @@ defmodule Glific.Users do
   end
 
   @doc """
-  Checks a candidate password against the password policy for the given name and phone.
+  Checks a candidate password against the password policy for the given name, phone and current password hash.
   """
   @spec check_password(String.t() | nil, map()) :: :ok | {:error, Ecto.Changeset.t()}
   def check_password(password, identity) do

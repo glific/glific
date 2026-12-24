@@ -70,8 +70,8 @@ defmodule Glific.UsersTest do
       phone: "some updated phone",
       email: "some_updated_name@gmail.com",
       language_id: 1,
-      password: @password,
-      password_confirmation: @password,
+      password: "Renewed#Pass2468",
+      password_confirmation: "Renewed#Pass2468",
       consent_for_updates: false,
       roles: [:staff, :admin],
       is_restricted: true
@@ -401,6 +401,36 @@ defmodule Glific.UsersTest do
                })
 
       assert User.valid_password?(updated, new_password)
+    end
+
+    test "update_user/2 rejects the current password as the new one" do
+      {:ok, user} =
+        create_user_with(%{password: @strong_password, password_confirmation: @strong_password})
+
+      assert {:error, changeset} =
+               Users.update_user(user, %{
+                 password: @strong_password,
+                 password_confirmation: @strong_password
+               })
+
+      assert "must be different from your current password" in errors_on(changeset).password
+      assert Repo.get!(User, user.id).password_hash == user.password_hash
+    end
+
+    test "check_password/2 rejects the current password only when its hash is given" do
+      {:ok, user} =
+        create_user_with(%{password: @strong_password, password_confirmation: @strong_password})
+
+      identity = %{name: user.name, phone: user.phone}
+      assert :ok == Users.check_password(@strong_password, identity)
+
+      assert {:error, changeset} =
+               Users.check_password(
+                 @strong_password,
+                 Map.put(identity, :password_hash, user.password_hash)
+               )
+
+      assert errors_on(changeset).password == ["must be different from your current password"]
     end
 
     test "update_user/2 without a password leaves existing passwords alone" do

@@ -162,11 +162,15 @@ defmodule Glific.Users.User do
   end
 
   @doc """
-  Checks a candidate password against the password policy for the given name and phone, without saving.
+  Checks a candidate password against the password policy for the given name, phone and current password hash, without saving.
   """
   @spec password_strength_changeset(String.t() | nil, map()) :: Changeset.t()
   def password_strength_changeset(password, identity) do
-    %User{name: identity[:name], phone: identity[:phone]}
+    %User{
+      name: identity[:name],
+      phone: identity[:phone],
+      password_hash: identity[:password_hash]
+    }
     |> Changeset.cast(%{password: password}, [:password])
     |> Changeset.validate_required([:password])
     |> validate_password_strength()
@@ -187,6 +191,7 @@ defmodule Glific.Users.User do
         |> validate_password_characters(password)
         |> validate_password_excludes(password, :phone, phone_fragments(changeset))
         |> validate_password_excludes(password, :name, name_fragments(changeset))
+        |> validate_password_differs(password)
 
       _ ->
         changeset
@@ -211,6 +216,18 @@ defmodule Glific.Users.User do
         ),
       else: changeset
   end
+
+  defp validate_password_differs(%{data: %User{password_hash: hash} = user} = changeset, password)
+       when is_binary(hash) do
+    if valid_password?(user, password),
+      do:
+        Changeset.add_error(changeset, :password, "must be different from your current password",
+          validation: :password_strength
+        ),
+      else: changeset
+  end
+
+  defp validate_password_differs(changeset, _password), do: changeset
 
   defp phone_fragments(changeset) do
     case Changeset.get_field(changeset, :phone) do

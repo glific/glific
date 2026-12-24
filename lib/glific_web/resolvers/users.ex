@@ -61,7 +61,8 @@ defmodule GlificWeb.Resolvers.Users do
          :ok <-
            Users.check_password(params.password, %{
              name: Map.get(params, :name, user.name),
-             phone: user.phone
+             phone: user.phone,
+             password_hash: user.password_hash
            }),
          :ok <- OTP.verify_code(:auth, user.organization_id, user.phone, params.otp) do
       params = Map.merge(params, %{password_confirmation: params.password})

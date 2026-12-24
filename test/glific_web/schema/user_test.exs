@@ -175,7 +175,7 @@ defmodule GlificWeb.Schema.UserTest do
     result =
       auth_query_gql_by(:update_current, user,
         variables: %{
-          "input" => %{"name" => name, "otp" => otp, "password" => "Updated@Pass2468"}
+          "input" => %{"name" => name, "otp" => otp, "password" => "Updated@Pass1357"}
         }
       )
 
