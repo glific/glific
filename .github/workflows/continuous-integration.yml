@@ -59,9 +59,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-v2.4-build-
 
+      # Without an exact hit, _build comes from an older mix.lock via restore-keys, and
+      # deps.compile can keep a stale dependency's old beams (e.g. oban 2.22 under oban_pro 1.8).
       - name: Compile dependencies
         if: steps.elixir-build-cache.outputs.cache-hit != 'true'
-        run: mix deps.compile
+        run: mix deps.compile --force
 
       - name: Retrieve PLT Cache
         uses: actions/cache@v5
