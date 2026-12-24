@@ -89,16 +89,17 @@ defmodule Glific.Partners.Credential do
   end
 
   @doc """
-  Replaces each secret sent back masked with its stored value; refuses a mask that no longer matches one.
+  Replaces each secret sent back masked with its stored value; refuses a mask that matches no stored secret.
   """
   @spec unmask_secrets(map() | nil, map() | nil) :: {:ok, map() | nil} | {:error, String.t()}
-  def unmask_secrets(secrets, stored_secrets) when is_map(secrets) and is_map(stored_secrets) do
-    secrets = unmask_value(secrets, stored_secrets)
+  def unmask_secrets(secrets, stored_secrets) when is_map(secrets) do
+    case restore(secrets, stored_secrets || %{}) do
+      {secrets, false} ->
+        {:ok, secrets}
 
-    if masked?(secrets),
-      do:
-        {:error, "A secret changed after this page was loaded. Reload the page and save again."},
-      else: {:ok, secrets}
+      {_secrets, true} ->
+        {:error, "A secret changed after this page was loaded. Reload the page and save again."}
+    end
   end
 
   def unmask_secrets(secrets, _stored_secrets), do: {:ok, secrets}
@@ -116,71 +117,94 @@ defmodule Glific.Partners.Credential do
   defp mask_value(value) when is_boolean(value) or is_nil(value), do: value
   defp mask_value(_value), do: @mask
 
-  @spec unmask_value(any(), any()) :: any()
-  defp unmask_value(value, stored) do
+  # Returns the restored value and whether a mask in it matched no stored secret.
+  @spec restore(any(), any()) :: {any(), boolean()}
+  defp restore(value, stored) do
     cond do
-      value == mask_value(stored) ->
-        stored
+      mask?(value) and value == mask_value(stored) ->
+        {stored, false}
 
-      is_map(value) and is_map(stored) ->
-        Map.new(value, fn {key, item} -> {key, unmask_value(item, stored[to_string(key)])} end)
+      mask?(value) ->
+        {value, true}
 
-      is_list(value) and is_list(stored) ->
-        unmask_list(value, stored)
+      is_map(value) ->
+        restore_map(value, if(is_map(stored), do: stored, else: %{}))
+
+      is_list(value) ->
+        restore_list(value, if(is_list(stored), do: stored, else: []))
 
       true ->
-        value
+        {value, false}
     end
   end
 
-  # Masks are not unique, so each stored item is used at most once and an item matching several
-  # unused ones stays masked, which `unmask_secrets/2` then refuses.
-  @spec unmask_list(list(), list()) :: list()
-  defp unmask_list(items, stored) do
-    stored = Enum.with_index(stored)
+  @spec restore_map(map(), map()) :: {map(), boolean()}
+  defp restore_map(value, stored) do
+    Enum.reduce(value, {%{}, false}, fn {key, item}, {restored, unmatched} ->
+      {item, item_unmatched} = restore(item, stored[to_string(key)])
+      {Map.put(restored, key, item), unmatched or item_unmatched}
+    end)
+  end
 
-    {items, _used} =
+  # Masks are not unique and items can be added, removed or moved, so masks are matched to stored
+  # items first, without using position: a mask shared by as many sent items as stored items
+  # restores them in stored order, and any other count is ambiguous and stays unmatched. Edited
+  # items then restore their nested masks from the stored item at their position, if still unused.
+  @spec restore_list(list(), list()) :: {list(), boolean()}
+  defp restore_list(items, stored) do
+    {restored, used, unmatched} = match_masks(items, stored)
+
+    {items, {_restored, unmatched}} =
       items
       |> Enum.with_index()
-      |> Enum.map_reduce(MapSet.new(), fn {item, index}, used ->
-        unused = Enum.reject(stored, fn {_stored_item, position} -> position in used end)
+      |> Enum.map_reduce({restored, unmatched}, fn {item, index}, {restored, unmatched} ->
+        case restored do
+          %{^item => [stored_item | rest]} ->
+            {stored_item, {Map.put(restored, item, rest), unmatched}}
 
-        case Enum.filter(unused, fn {stored_item, _position} ->
-               mask_value(stored_item) == item
-             end) do
-          [{stored_item, position}] -> {stored_item, MapSet.put(used, position)}
-          [_ | _] = matches -> unmask_ambiguous(item, matches, index, used)
-          [] -> unmask_edited(item, unused, index, used)
+          _not_restored ->
+            stored_item = if index in used, do: nil, else: Enum.at(stored, index)
+            {item, item_unmatched} = restore(item, stored_item)
+            {item, {restored, unmatched or item_unmatched}}
         end
       end)
 
+    {items, unmatched}
+  end
+
+  @spec match_masks(list(), list()) :: {map(), MapSet.t(), boolean()}
+  defp match_masks(items, stored) do
+    indexed_stored = stored |> Enum.map(&{&1, mask_value(&1)}) |> Enum.with_index()
+
     items
+    |> Enum.uniq()
+    |> Enum.reduce({%{}, MapSet.new(), false}, fn item, {restored, used, unmatched} ->
+      matches = for {{stored_item, ^item}, index} <- indexed_stored, do: {stored_item, index}
+      sent = Enum.count(items, &(&1 == item))
+
+      cond do
+        matches == [] ->
+          {restored, used, unmatched}
+
+        sent == length(matches) ->
+          used =
+            Enum.reduce(matches, used, fn {_stored_item, index}, used ->
+              MapSet.put(used, index)
+            end)
+
+          {Map.put(restored, item, Enum.map(matches, &elem(&1, 0))), used, unmatched}
+
+        true ->
+          {restored, used, true}
+      end
+    end)
   end
 
-  @spec unmask_ambiguous(any(), list(), non_neg_integer(), MapSet.t()) :: {any(), MapSet.t()}
-  defp unmask_ambiguous(item, matches, index, used) do
-    case List.keyfind(matches, index, 1) do
-      {stored_item, ^index} -> {stored_item, MapSet.put(used, index)}
-      nil -> {item, used}
-    end
-  end
+  @spec mask?(any()) :: boolean()
+  defp mask?(value) when is_binary(value),
+    do: value == @mask or (String.starts_with?(value, @mask) and String.length(value) == 12)
 
-  @spec unmask_edited(any(), list(), non_neg_integer(), MapSet.t()) :: {any(), MapSet.t()}
-  defp unmask_edited(item, unused, index, used) do
-    case List.keyfind(unused, index, 1) do
-      {stored_item, ^index} -> {unmask_value(item, stored_item), MapSet.put(used, index)}
-      nil -> {item, used}
-    end
-  end
-
-  @spec masked?(any()) :: boolean()
-  defp masked?(value) when is_binary(value), do: String.starts_with?(value, @mask)
-
-  defp masked?(value) when is_map(value),
-    do: Enum.any?(value, fn {_key, item} -> masked?(item) end)
-
-  defp masked?(value) when is_list(value), do: Enum.any?(value, &masked?/1)
-  defp masked?(_value), do: false
+  defp mask?(_value), do: false
 
   # Not validate_change/3: it skips a nil change, which would let `secrets: nil` remove a saved secret.
   @spec validate_jwt_secret(Ecto.Changeset.t()) :: Ecto.Changeset.t()

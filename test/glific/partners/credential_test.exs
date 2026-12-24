@@ -60,7 +60,7 @@ defmodule Glific.Partners.CredentialTest do
                 }}
     end
 
-    test "restores each list item once when an item is added" do
+    test "restores each list item once when an item is added at the end" do
       stored_secrets = %{"tokens" => ["aaaaaa", "bbbbbb"]}
       secrets = %{"tokens" => ["********", "********", "new-token"]}
 
@@ -68,12 +68,20 @@ defmodule Glific.Partners.CredentialTest do
                {:ok, %{"tokens" => ["aaaaaa", "bbbbbb", "new-token"]}}
     end
 
-    test "restores the item at the same position when another item is edited" do
-      stored_secrets = %{"tokens" => ["alpha", "bravo"]}
-      secrets = %{"tokens" => ["replacement", "********"]}
+    test "restores each list item once when an item is added at the top" do
+      stored_secrets = %{"tokens" => ["first-token-value-1", "second-token-value"]}
+      secrets = %{"tokens" => ["new-token", "********ue-1", "********alue"]}
 
       assert Credential.unmask_secrets(secrets, stored_secrets) ==
-               {:ok, %{"tokens" => ["replacement", "bravo"]}}
+               {:ok, %{"tokens" => ["new-token", "first-token-value-1", "second-token-value"]}}
+    end
+
+    test "does not use up a stored item for an edited item" do
+      stored_secrets = %{"tokens" => ["first-token-value-1", "second-token-value"]}
+      secrets = %{"tokens" => ["new-token", "********ue-1"]}
+
+      assert Credential.unmask_secrets(secrets, stored_secrets) ==
+               {:ok, %{"tokens" => ["new-token", "first-token-value-1"]}}
     end
 
     test "matches a moved list item to its stored value" do
@@ -84,11 +92,13 @@ defmodule Glific.Partners.CredentialTest do
                {:ok, %{"tokens" => ["second-token-value", "a-brand-new-token"]}}
     end
 
-    test "refuses a moved item that matches several stored items" do
-      stored_secrets = %{"tokens" => ["first-token-value-1", "aaaaaa", "bbbbbb"]}
-      secrets = %{"tokens" => ["********", "********"]}
+    test "refuses to guess which of several identical masks was kept" do
+      stored_secrets = %{"tokens" => ["alpha", "bravo"]}
 
-      assert Credential.unmask_secrets(secrets, stored_secrets) == {:error, @stale_error}
+      for tokens <- [["********"], ["replacement", "********"]] do
+        assert Credential.unmask_secrets(%{"tokens" => tokens}, stored_secrets) ==
+                 {:error, @stale_error}
+      end
     end
 
     test "refuses a mask that no longer matches the stored secret" do
@@ -96,6 +106,18 @@ defmodule Glific.Partners.CredentialTest do
       secrets = %{"api_key" => "********old1"}
 
       assert Credential.unmask_secrets(secrets, stored_secrets) == {:error, @stale_error}
+    end
+
+    test "refuses a mask when no secrets are stored" do
+      assert Credential.unmask_secrets(%{"api_key" => "********abcd"}, nil) ==
+               {:error, @stale_error}
+    end
+
+    test "accepts a restored secret that starts with asterisks" do
+      stored_secrets = %{"password" => "********real-password-value"}
+      secrets = Credential.mask_secrets(stored_secrets)
+
+      assert Credential.unmask_secrets(secrets, stored_secrets) == {:ok, stored_secrets}
     end
 
     test "leaves secrets alone when nothing is stored" do
