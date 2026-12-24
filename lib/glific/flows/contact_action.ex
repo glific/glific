@@ -27,19 +27,29 @@ defmodule Glific.Flows.ContactAction do
   This is just a think wrapper for send_message, since its basically the same,
   but instead of sending the message to the contact, sends it to another contact
   that is identified in the action. You can send the same notification to multiple
-  contacts
+  contacts. A recipient that no longer exists is logged and skipped.
   """
   @spec send_broadcast(FlowContext.t(), Action.t(), [Message.t()]) :: {:ok, map(), any()}
   def send_broadcast(context, action, messages) do
-    # note that we return the result of the last reduce
+    # note that we return the result of the last recipient we could send to
     # all the ones in between are ignored
     action.contacts
     |> Enum.reduce(
       {:ok, context, messages},
-      fn contact, {_, _, _} ->
+      fn contact, result ->
         {:ok, cid} = Glific.parse_maybe_integer(contact["uuid"])
         cid = Glific.Clients.broadcast(action, context.contact, cid)
-        send_message(context, action, messages, cid)
+
+        # send_message/4 treats a nil id as the flow's own contact, so only a real id can be missing
+        if contact["uuid"] != nil and is_nil(Contacts.get_contact(cid)) do
+          Glific.log_error(
+            "Skipped send_broadcast to a missing contact: contact_id #{cid} flow_id #{context.flow_id} org_id #{context.organization_id}"
+          )
+
+          result
+        else
+          send_message(context, action, messages, cid)
+        end
       end
     )
   end

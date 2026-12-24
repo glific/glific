@@ -826,6 +826,95 @@ defmodule Glific.Flows.ActionTest do
     assert message.body == "This is a send_broadcast message"
   end
 
+  describe "send_broadcast to a deleted contact" do
+    setup %{organization_id: organization_id} do
+      Partners.organization(organization_id)
+
+      contact = Repo.get_by(Contact, %{name: "Default receiver"})
+      staff = Repo.get_by(Contact, %{name: "Chrissy Cron"})
+      deleted_staff = Fixtures.contact_fixture(%{organization_id: organization_id})
+      {:ok, _contact} = Contacts.delete_contact(deleted_staff)
+
+      {:ok, context} =
+        FlowContext.create_flow_context(%{
+          flow_id: 1,
+          flow_uuid: Ecto.UUID.generate(),
+          contact_id: contact.id,
+          organization_id: organization_id
+        })
+
+      %{
+        context: Repo.preload(context, [:flow, :contact]),
+        staff: staff,
+        deleted_staff: deleted_staff
+      }
+    end
+
+    test "is skipped and logged, and the flow carries on", %{
+      context: context,
+      deleted_staff: deleted_staff
+    } do
+      level = Logger.level()
+      Logger.configure(level: :error)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      action = broadcast_action([deleted_staff])
+      message_stream = [Messages.create_temp_message(context.organization_id, "Next")]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, ^context, ^message_stream} =
+                   Action.execute(action, context, message_stream)
+        end)
+
+      assert log =~
+               "contact_id #{deleted_staff.id} flow_id #{context.flow_id} org_id #{context.organization_id}"
+
+      refute broadcast_message(deleted_staff)
+      assert is_nil(Repo.get!(FlowContext, context.id).completed_at)
+    end
+
+    test "does not stop the other recipients, whatever their order", %{
+      context: context,
+      staff: staff,
+      deleted_staff: deleted_staff
+    } do
+      for recipients <- [[deleted_staff, staff], [staff, deleted_staff]] do
+        action = broadcast_action(recipients)
+
+        assert {:ok, updated_context, []} = Action.execute(action, context, [])
+
+        assert broadcast_message(staff).body == action.text
+        assert [%{"message" => sent_body} | _] = updated_context.recent_outbound
+        assert sent_body == action.text
+      end
+    end
+
+    test "keeps sending to the flow's own contact when the recipient has no id", %{
+      context: context
+    } do
+      action = %{broadcast_action([]) | contacts: [%{"uuid" => nil, "name" => "No id"}]}
+
+      assert {:ok, _updated_context, []} = Action.execute(action, context, [])
+      assert broadcast_message(context.contact).body == action.text
+    end
+
+    defp broadcast_action(recipients) do
+      %Action{
+        type: "send_broadcast",
+        text: "Broadcast #{System.unique_integer([:positive])}",
+        contacts: Enum.map(recipients, &%{"uuid" => to_string(&1.id), "name" => &1.name})
+      }
+    end
+
+    defp broadcast_message(contact) do
+      Glific.Messages.Message
+      |> where([m], m.contact_id == ^contact.id and m.flow == :outbound)
+      |> Ecto.Query.last()
+      |> Repo.one()
+    end
+  end
+
   test "execute an action when type is set_contact_language", _attrs do
     language_label = "English"
     [language | _] = Settings.list_languages(%{filter: %{label: language_label}})
