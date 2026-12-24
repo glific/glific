@@ -58,6 +58,7 @@ defmodule Glific.Flows.Webhook do
   @timeout_error "Timeout: taking long to process response"
 
   @http_timeout 10_000
+  @dns_timeout 5_000
 
   @doc """
   Execute a webhook action, could be either get or post for now
@@ -395,7 +396,7 @@ defmodule Glific.Flows.Webhook do
           {:ok, Req.Response.t()} | {:error, Exception.t()}
   defp public_request(method, url, headers, body) do
     options = Application.get_env(:glific, :webhook_request, [])
-    ssrf_options = Keyword.get(options, :ssrf, [])
+    ssrf_options = Keyword.merge([timeout: @dns_timeout], Keyword.get(options, :ssrf, []))
 
     [
       method: method,
@@ -410,7 +411,7 @@ defmodule Glific.Flows.Webhook do
     |> Keyword.merge(Keyword.get(options, :req, []))
     |> Req.new()
     |> PinnedAdapter.put_options(
-      [verify: :verify_none, receive_timeout: @http_timeout] ++
+      [verify: :verify_none, receive_timeout: @http_timeout, dns_timeout: @dns_timeout] ++
         Keyword.take(ssrf_options, [:resolver])
     )
     |> ReqSSRF.attach(ssrf_options)

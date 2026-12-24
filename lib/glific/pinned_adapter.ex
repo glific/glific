@@ -16,6 +16,7 @@ defmodule Glific.PinnedAdapter do
   Options:
 
     * `:resolver` - mirrors `:inet.getaddrs/3` (defaults to it)
+    * `:dns_timeout` - milliseconds each lookup may take (defaults to 2s)
     * `:address_check` - decides whether an address is allowed (defaults to
       `ReqSSRF.public_address?/1`)
     * `:max_body_size` - largest body in bytes (defaults to 20 MB)
@@ -49,7 +50,8 @@ defmodule Glific.PinnedAdapter do
     address_check = Keyword.get(opts, :address_check, &ReqSSRF.public_address?/1)
 
     with {:ok, transport} <- transport(request.url),
-         {:ok, address} <- checked_address(request.url.host, resolver, address_check),
+         {:ok, address} <-
+           checked_address(request.url.host, resolver, address_check, dns_timeout(opts)),
          {:ok, response} <- fetch(request, transport, address, opts) do
       {request, response}
     else
@@ -67,10 +69,13 @@ defmodule Glific.PinnedAdapter do
   defp transport(%URI{scheme: "https"}), do: {:ok, :https}
   defp transport(_url), do: {:error, {:blocked, :unsupported_scheme}}
 
-  @spec checked_address(String.t(), fun(), fun()) ::
+  @spec dns_timeout(Keyword.t()) :: timeout()
+  defp dns_timeout(opts), do: Keyword.get(opts, :dns_timeout, @dns_timeout)
+
+  @spec checked_address(String.t(), fun(), fun(), timeout()) ::
           {:ok, :inet.ip_address()} | {:error, {:blocked, atom()}}
-  defp checked_address(host, resolver, address_check) do
-    case resolve(host, resolver) do
+  defp checked_address(host, resolver, address_check, timeout) do
+    case resolve(host, resolver, timeout) do
       [] ->
         {:error, {:blocked, :unresolvable_host}}
 
@@ -81,8 +86,8 @@ defmodule Glific.PinnedAdapter do
     end
   end
 
-  @spec resolve(String.t(), fun()) :: [:inet.ip_address()]
-  defp resolve(host, resolver) do
+  @spec resolve(String.t(), fun(), timeout()) :: [:inet.ip_address()]
+  defp resolve(host, resolver, timeout) do
     host = String.to_charlist(host)
 
     case :inet.parse_address(host) do
@@ -91,7 +96,7 @@ defmodule Glific.PinnedAdapter do
 
       {:error, _} ->
         Enum.flat_map([:inet, :inet6], fn family ->
-          case resolver.(host, family, @dns_timeout) do
+          case resolver.(host, family, timeout) do
             {:ok, addresses} -> addresses
             {:error, _} -> []
           end
