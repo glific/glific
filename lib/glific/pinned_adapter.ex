@@ -16,10 +16,13 @@ defmodule Glific.PinnedAdapter do
   Options:
 
     * `:resolver` - mirrors `:inet.getaddrs/3` (defaults to it)
+    * `:dns_timeout` - milliseconds each lookup may take (defaults to 2s)
     * `:address_check` - decides whether an address is allowed (defaults to
       `ReqSSRF.public_address?/1`)
     * `:max_body_size` - largest body in bytes (defaults to 20 MB)
     * `:receive_timeout` - milliseconds the whole response may take to arrive (defaults to 30s)
+    * `:verify` - `:verify_peer` checks the server's TLS certificate, `:verify_none` skips that
+      check (defaults to `:verify_peer`). The address check runs either way.
 
   ReqSSRF's `:deny` ranges are not applied at connect time, since nothing sets them yet. If they
   are ever needed, pass an `:address_check` that also refuses them, so the connect-time check
@@ -47,7 +50,8 @@ defmodule Glific.PinnedAdapter do
     address_check = Keyword.get(opts, :address_check, &ReqSSRF.public_address?/1)
 
     with {:ok, transport} <- transport(request.url),
-         {:ok, address} <- checked_address(request.url.host, resolver, address_check),
+         {:ok, address} <-
+           checked_address(request.url.host, resolver, address_check, dns_timeout(opts)),
          {:ok, response} <- fetch(request, transport, address, opts) do
       {request, response}
     else
@@ -65,10 +69,13 @@ defmodule Glific.PinnedAdapter do
   defp transport(%URI{scheme: "https"}), do: {:ok, :https}
   defp transport(_url), do: {:error, {:blocked, :unsupported_scheme}}
 
-  @spec checked_address(String.t(), fun(), fun()) ::
+  @spec dns_timeout(Keyword.t()) :: timeout()
+  defp dns_timeout(opts), do: Keyword.get(opts, :dns_timeout, @dns_timeout)
+
+  @spec checked_address(String.t(), fun(), fun(), timeout()) ::
           {:ok, :inet.ip_address()} | {:error, {:blocked, atom()}}
-  defp checked_address(host, resolver, address_check) do
-    case resolve(host, resolver) do
+  defp checked_address(host, resolver, address_check, timeout) do
+    case resolve(host, resolver, timeout) do
       [] ->
         {:error, {:blocked, :unresolvable_host}}
 
@@ -79,8 +86,8 @@ defmodule Glific.PinnedAdapter do
     end
   end
 
-  @spec resolve(String.t(), fun()) :: [:inet.ip_address()]
-  defp resolve(host, resolver) do
+  @spec resolve(String.t(), fun(), timeout()) :: [:inet.ip_address()]
+  defp resolve(host, resolver, timeout) do
     host = String.to_charlist(host)
 
     case :inet.parse_address(host) do
@@ -89,7 +96,7 @@ defmodule Glific.PinnedAdapter do
 
       {:error, _} ->
         Enum.flat_map([:inet, :inet6], fn family ->
-          case resolver.(host, family, @dns_timeout) do
+          case resolver.(host, family, timeout) do
             {:ok, addresses} -> addresses
             {:error, _} -> []
           end
@@ -103,7 +110,7 @@ defmodule Glific.PinnedAdapter do
     connect_opts = [
       hostname: host,
       mode: :passive,
-      transport_opts: transport_opts(transport)
+      transport_opts: transport_opts(transport, Keyword.get(opts, :verify, :verify_peer))
     ]
 
     with {:ok, conn} <- Mint.HTTP1.connect(transport, address, port, connect_opts) do
@@ -116,9 +123,11 @@ defmodule Glific.PinnedAdapter do
   end
 
   # Same TLS 1.3 handshake workaround as the Hackney config; gen_tcp rejects the option.
-  @spec transport_opts(:http | :https) :: Keyword.t()
-  defp transport_opts(:http), do: [timeout: @connect_timeout]
-  defp transport_opts(:https), do: [timeout: @connect_timeout, middlebox_comp_mode: false]
+  @spec transport_opts(:http | :https, :verify_peer | :verify_none) :: Keyword.t()
+  defp transport_opts(:http, _verify), do: [timeout: @connect_timeout]
+
+  defp transport_opts(:https, verify),
+    do: [timeout: @connect_timeout, middlebox_comp_mode: false, verify: verify]
 
   @spec send_and_receive(Mint.HTTP1.t(), Req.Request.t(), Keyword.t()) ::
           {:ok, Req.Response.t()} | {:error, term()}
