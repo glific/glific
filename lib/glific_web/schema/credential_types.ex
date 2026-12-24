@@ -21,7 +21,8 @@ defmodule GlificWeb.Schema.CredentialTypes do
 
     field :secrets, :json do
       resolve(fn credential, _args, _resolution ->
-        {:ok, Credential.mask_secrets(credential.secrets)}
+        credential = Repo.preload(credential, :provider)
+        {:ok, Credential.mask_secrets(credential.secrets, credential.provider.shortcode)}
       end)
     end
 
