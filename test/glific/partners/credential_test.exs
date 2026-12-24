@@ -34,6 +34,14 @@ defmodule Glific.Partners.CredentialTest do
              }
     end
 
+    test "masks a JSON key file fully" do
+      service_account =
+        ~s({"type": "service_account", "client_email": "bot@project.iam.gserviceaccount.com"})
+
+      assert Credential.mask_secrets(%{"service_account" => service_account}) ==
+               %{"service_account" => "********"}
+    end
+
     test "returns an empty map for nil secrets" do
       assert Credential.mask_secrets(nil) == %{}
     end
@@ -99,6 +107,20 @@ defmodule Glific.Partners.CredentialTest do
         assert Credential.unmask_secrets(%{"tokens" => tokens}, stored_secrets) ==
                  {:error, @stale_error}
       end
+    end
+
+    test "accepts repeated plain list items without masks" do
+      stored_secrets = %{"flags" => [true, true], "names" => [nil, nil]}
+      secrets = %{"flags" => [true], "names" => [nil]}
+
+      assert Credential.unmask_secrets(secrets, stored_secrets) == {:ok, secrets}
+    end
+
+    test "restores a JSON key file sent back masked" do
+      stored_secrets = %{"service_account" => ~s({"type": "service_account"})}
+      secrets = Credential.mask_secrets(stored_secrets)
+
+      assert Credential.unmask_secrets(secrets, stored_secrets) == {:ok, stored_secrets}
     end
 
     test "refuses a mask that no longer matches the stored secret" do

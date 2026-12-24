@@ -112,7 +112,11 @@ defmodule Glific.Partners.Credential do
   defp mask_value(value) when is_list(value), do: Enum.map(value, &mask_value/1)
 
   defp mask_value(value) when is_binary(value) do
-    if String.length(value) > 16, do: @mask <> String.slice(value, -4, 4), else: @mask
+    cond do
+      json?(value) -> @mask
+      String.length(value) > 16 -> @mask <> String.slice(value, -4, 4)
+      true -> @mask
+    end
   end
 
   defp mask_value(value) when is_boolean(value) or is_nil(value), do: value
@@ -178,6 +182,7 @@ defmodule Glific.Partners.Credential do
     indexed_stored = stored |> Enum.map(&{&1, mask_value(&1)}) |> Enum.with_index()
 
     items
+    |> Enum.filter(&contains_mask?/1)
     |> Enum.uniq()
     |> Enum.reduce({%{}, MapSet.new(), false}, fn item, {restored, used, unmatched} ->
       matches = for {{stored_item, ^item}, index} <- indexed_stored, do: {stored_item, index}
@@ -205,6 +210,17 @@ defmodule Glific.Partners.Credential do
   defp mask?(value) when is_binary(value), do: String.starts_with?(value, @mask)
 
   defp mask?(_value), do: false
+
+  @spec contains_mask?(any()) :: boolean()
+  defp contains_mask?(value) when is_map(value),
+    do: Enum.any?(value, fn {_key, item} -> contains_mask?(item) end)
+
+  defp contains_mask?(value) when is_list(value), do: Enum.any?(value, &contains_mask?/1)
+  defp contains_mask?(value), do: mask?(value)
+
+  # The end of a JSON key file is punctuation, so it would not help anyone recognise the key.
+  @spec json?(String.t()) :: boolean()
+  defp json?(value), do: value |> String.trim_leading() |> String.starts_with?(["{", "["])
 
   # Not validate_change/3: it skips a nil change, which would let `secrets: nil` remove a saved secret.
   @spec validate_jwt_secret(Ecto.Changeset.t()) :: Ecto.Changeset.t()
