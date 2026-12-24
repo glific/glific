@@ -19,10 +19,11 @@ http:
       }
 
 docs: |
-  Checks the code from **Request a trial account** and gives the visitor the next free trial
-  organization for 14 days. In one transaction it sets the organization's trial expiry, creates
-  a contact and an admin user for the visitor with `password`, and marks the code as used. It
-  then mails the visitor a welcome and the Glific team a notice.
+  Checks `password`, then checks and uses up the code from **Request a trial account**, and gives
+  the visitor the next free trial organization for 14 days. In one transaction it sets the
+  organization's trial expiry, creates a contact and an admin user for the visitor with
+  `password`, and marks the organization as claimed. It then mails the visitor a welcome and the
+  Glific team a notice.
 
   ## Request body
 
@@ -31,7 +32,7 @@ docs: |
   | `phone`             | String | Yes      | The phone sent to **Request a trial account**, in the same format. |
   | `otp`               | String | Yes      | The code from the mail.                                           |
   | `username`          | String | Yes      | Name of the new user and contact.                                 |
-  | `password`          | String | Yes      | Password of the new admin user.                                   |
+  | `password`          | String | Yes      | Password of the new admin user. 12 to 30 characters, with a lower-case and an upper-case letter, a number and a special character (anything but a letter, digit or space). Must not contain `phone` or `username` (the full name or any word of 4+ letters, ignoring case). |
   | `email`             | String | No       | Used in the mail to the team when no trial account is free.       |
   | `organization_name` | String | No       | Used in the mail to the team when no trial account is free.       |
 
@@ -48,9 +49,12 @@ docs: |
 
   ## Errors
 
+  - `400`: the password breaks a rule above. The code is not checked and stays usable:
+    `{ "success": false, "error": "Password must contain at least one digit" }`.
   - `400`: the code is wrong, expired, already used or blocked after too many attempts:
     `{ "success": false, "error": "Invalid OTP" }`.
   - `200` with `success: false`: every trial organization is taken. The team is mailed, and
     `error` says the sales team will reach out.
-  - `500`: a step failed, for example because the password is invalid. The body is
-    `{ "success": false, "error": "Something went wrong" }`. Nothing is saved.
+  - `500`: a step failed after the code was used, for example the admin user could not be
+    created. The body is `{ "success": false, "error": "Something went wrong" }`. Nothing is
+    saved, but the code is used up, so request a new one.

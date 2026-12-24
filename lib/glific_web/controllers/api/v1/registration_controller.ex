@@ -283,11 +283,16 @@ defmodule GlificWeb.API.V1.RegistrationController do
   """
   @spec reset_password(Conn.t(), map()) :: Conn.t()
   def reset_password(conn, %{"user" => user_params}) do
-    %{"phone" => phone, "otp" => otp} = user_params
+    %{"phone" => phone, "otp" => otp, "password" => password} = user_params
+    organization_id = conn.assigns[:organization_id]
 
-    with :ok <- check_password(user_params["password"], %{phone: phone}),
-         {:ok, _data} <- verify_otp(conn.assigns[:organization_id], phone, otp),
-         {:ok, response_data} <- reset_user_password(conn, user_params) do
+    # The OTP is removed only after the stored name has been checked, so a rejected password keeps it usable.
+    with :ok <- check_password(password, %{phone: phone}),
+         :ok <- OTP.check_code(:auth, organization_id, phone, otp),
+         {:ok, user} <- Repo.fetch_by(User, %{phone: phone, organization_id: organization_id}),
+         :ok <- check_password(password, %{name: user.name, phone: phone}),
+         :ok <- OTP.remove_code(:auth, organization_id, phone),
+         {:ok, response_data} <- reset_user_password(conn, user, user_params) do
       json(conn, response_data)
     else
       {:error, %{} = errors} ->
@@ -304,19 +309,16 @@ defmodule GlificWeb.API.V1.RegistrationController do
     end
   end
 
-  # Runs before verify_otp because a successful verification spends the OTP.
+  # Runs before the OTP is consumed, so a rejected password keeps the OTP usable.
   @spec check_password(String.t() | nil, map()) :: :ok | {:error, map()}
   defp check_password(password, identity) do
     with {:error, changeset} <- Users.check_password(password, identity),
          do: {:error, Changeset.traverse_errors(changeset, &ErrorHelpers.translate_error/1)}
   end
 
-  @spec reset_user_password(Conn.t(), map()) :: {:ok, map()} | {:error, map()}
-  defp reset_user_password(conn, %{"phone" => phone, "password" => password} = user_params) do
+  @spec reset_user_password(Conn.t(), User.t(), map()) :: {:ok, map()} | {:error, map()}
+  defp reset_user_password(conn, user, %{"password" => password} = user_params) do
     update_params = %{"password" => password, "password_confirmation" => password}
-
-    {:ok, user} =
-      Repo.fetch_by(User, %{phone: phone, organization_id: conn.assigns[:organization_id]})
 
     user
     |> Users.reset_user_password(update_params)

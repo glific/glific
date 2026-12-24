@@ -41,18 +41,27 @@ defmodule Glific.OTP do
   @doc "Verifies an OTP against the given scope and organization, consuming the code once it matches."
   @spec verify_code(scope(), non_neg_integer(), String.t(), String.t()) ::
           :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
-  def verify_code(scope, org_id, phone, _attempt_code)
+  def verify_code(scope, org_id, phone, attempt_code) do
+    with :ok <- check_code(scope, org_id, phone, attempt_code),
+         do: remove_code(scope, org_id, phone)
+  end
+
+  @doc "Verifies an OTP without consuming it; call `remove_code/3` once the request it authorizes succeeds."
+  @spec check_code(scope(), non_neg_integer(), String.t(), String.t()) ::
+          :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
+  def check_code(scope, org_id, phone, _attempt_code)
       when scope in @scopes and is_integer(org_id) and phone in [nil, ""],
       do: {:error, :does_not_exist}
 
-  def verify_code(scope, org_id, phone, attempt_code)
-      when scope in @scopes and is_integer(org_id) do
-    key = key(scope, org_id, phone)
+  def check_code(scope, org_id, phone, attempt_code)
+      when scope in @scopes and is_integer(org_id),
+      do: PasswordlessAuth.verify_code(key(scope, org_id, phone), attempt_code)
 
-    with :ok <- PasswordlessAuth.verify_code(key, attempt_code) do
-      PasswordlessAuth.remove_code(key)
-      :ok
-    end
+  @doc "Removes the stored OTP for the given phone under the given scope and organization."
+  @spec remove_code(scope(), non_neg_integer(), String.t()) :: :ok
+  def remove_code(scope, org_id, phone) when scope in @scopes and is_integer(org_id) do
+    PasswordlessAuth.remove_code(key(scope, org_id, phone))
+    :ok
   end
 
   @spec key(scope(), non_neg_integer(), String.t()) :: String.t()

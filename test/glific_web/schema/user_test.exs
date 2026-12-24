@@ -323,6 +323,17 @@ defmodule GlificWeb.Schema.UserTest do
     assert message =~ ", must contain"
     assert message =~ "must contain at least one digit"
     assert Repo.get!(User, user.id).password_hash == user.password_hash
+
+    result =
+      auth_query_gql_by(:update_current, user,
+        variables: %{
+          "input" => %{"name" => user.name, "otp" => otp, "password" => "Updated@Pass2468"}
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "updateCurrentUser", "errors"]) == nil
+    assert Repo.get!(User, user.id).password_hash != user.password_hash
   end
 
   test "a manager cannot grant a role above their own", %{manager: user_auth} do

@@ -1005,6 +1005,33 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json_response(accepted, 200)["data"]["access_token"]
     end
 
+    test "a password containing the stored name does not spend the reset OTP", %{conn: conn} do
+      user =
+        user_fixture()
+        |> Ecto.Changeset.change(name: "Priya Sharma")
+        |> Repo.update!()
+        |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "password" => "Sharma@Pass123", "otp" => otp}}
+
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+
+      assert json_response(rejected, 500)["error"]["errors"]["password"] == [
+               "must not contain your name"
+             ]
+
+      assert Repo.get!(Users.User, user.id).password_hash == user.password_hash
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+
+      replayed = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(replayed, 500)["error"]["message"] == "Couldn't update user password"
+    end
+
     test "with a password that fails the password policy", %{conn: conn} do
       user = user_fixture() |> Repo.preload([:contact])
 

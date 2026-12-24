@@ -85,6 +85,22 @@ defmodule Glific.OTPTest do
     end
   end
 
+  describe "check_code/4 and remove_code/3" do
+    test "check_code/4 leaves a matching code usable until remove_code/3", %{phone: phone} do
+      code = OTP.generate_code(:auth, @org_id, phone)
+
+      assert :ok == OTP.check_code(:auth, @org_id, phone, code)
+      assert :ok == OTP.check_code(:auth, @org_id, phone, code)
+      assert :ok == OTP.remove_code(:auth, @org_id, phone)
+      assert {:error, :does_not_exist} == OTP.check_code(:auth, @org_id, phone, code)
+    end
+
+    test "check_code/4 never matches a nil or empty phone" do
+      assert {:error, :does_not_exist} == OTP.check_code(:auth, @org_id, nil, "123456")
+      assert {:error, :does_not_exist} == OTP.check_code(:auth, @org_id, "", "123456")
+    end
+  end
+
   describe "a missing organization" do
     test "is refused instead of minting a key shared by every organization", %{phone: phone} do
       assert_raise FunctionClauseError, fn -> OTP.generate_code(:auth, nil, phone) end
