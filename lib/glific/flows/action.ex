@@ -806,8 +806,15 @@ defmodule Glific.Flows.Action do
     # stale park write would re-park an already-resumed flow. Committing the await state first
     # closes that race.
     context = park_async_webhook(action, context)
-    Webhook.execute(action, context)
-    {:wait, context, []}
+
+    case Webhook.execute(action, context) do
+      {:error, _reason} ->
+        context = clear_parked_webhook(context)
+        {:ok, context, [Messages.create_temp_message(context.organization_id, "Failure")]}
+
+      _ ->
+        {:wait, context, []}
+    end
   end
 
   def execute(%{type: "call_webhook"} = _action, context, messages) do
@@ -1248,6 +1255,22 @@ defmodule Glific.Flows.Action do
 
       _ ->
         context
+    end
+  end
+
+  @spec clear_parked_webhook(FlowContext.t()) :: FlowContext.t()
+  defp clear_parked_webhook(context) do
+    if context.is_await_result || not is_nil(context.wakeup_at) do
+      {:ok, context} =
+        FlowContext.update_flow_context(context, %{
+          wakeup_at: nil,
+          is_background_flow: false,
+          is_await_result: false
+        })
+
+      context
+    else
+      context
     end
   end
 

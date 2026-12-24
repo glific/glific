@@ -63,17 +63,21 @@ defmodule Glific.Flows.Webhook do
   @doc """
   Execute a webhook action, could be either get or post for now
   """
-  @spec execute(Action.t(), FlowContext.t()) :: nil
+  @spec execute(Action.t(), FlowContext.t()) :: nil | {:error, String.t()}
   def execute(action, context) do
     Glific.Metrics.increment("Webhook", context.organization_id)
 
-    case String.downcase(action.method) do
-      "get" -> method(action, context)
-      "post" -> method(action, context)
-      "function" -> method(action, context)
-    end
+    result =
+      case String.downcase(action.method) do
+        "get" -> method(action, context)
+        "post" -> method(action, context)
+        "function" -> method(action, context)
+      end
 
-    nil
+    case result do
+      {:error, _reason} = error -> error
+      _ -> nil
+    end
   end
 
   @doc "Record that the flow stopped waiting for this async webhook's callback."
@@ -153,20 +157,19 @@ defmodule Glific.Flows.Webhook do
 
   @blank_url_error "Webhook URL can't be blank"
 
-  @spec method(Action.t(), FlowContext.t()) :: nil
+  @spec method(Action.t(), FlowContext.t()) :: nil | {:error, String.t()}
   defp method(action, context) do
     case Request.create_body(context, action.body) do
       {:error, message} ->
         record_enqueue_failure(action, context, %{}, action.headers, message)
+        {:error, message}
 
       {map, body} ->
         do_oban(action, context, {map, body})
     end
-
-    nil
   end
 
-  @spec do_oban(Action.t(), FlowContext.t(), tuple()) :: any
+  @spec do_oban(Action.t(), FlowContext.t(), tuple()) :: nil | {:error, String.t()}
   defp do_oban(action, context, {map, body}) do
     parsed_attrs = Request.parse_header_and_url(action, context)
 
@@ -182,12 +185,19 @@ defmodule Glific.Flows.Webhook do
           update_log(webhook_log, @blank_url_error)
         end
 
-        insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log)
+        case insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log) do
+          {:ok, _job} ->
+            nil
+
+          {:error, reason} ->
+            update_log(webhook_log, reason)
+            {:error, reason}
+        end
 
       {:error, changeset} ->
         reason = "Failed to create webhook log: #{inspect(changeset.errors)}"
         Glific.log_error(reason, false)
-        resume_after_enqueue_failure(context, action.result_name, reason)
+        {:error, reason}
     end
   end
 
@@ -198,7 +208,7 @@ defmodule Glific.Flows.Webhook do
           map(),
           map(),
           WebhookLog.t()
-        ) :: any
+        ) :: {:ok, any()} | {:error, String.t()}
   defp insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log) do
     payload =
       %{
@@ -232,12 +242,9 @@ defmodule Glific.Flows.Webhook do
         {:ok, response}
 
       response ->
-        Glific.log_error(
-          "something wrong while inserting webhook node. ",
-          true
-        )
-
-        response
+        reason = "Failed to enqueue webhook job: #{SafeLog.safe_inspect(response)}"
+        Glific.log_error(reason, true)
+        {:error, reason}
     end
   end
 
@@ -258,19 +265,6 @@ defmodule Glific.Flows.Webhook do
 
         :ok
     end
-  end
-
-  # Last-resort resume when we cannot enqueue an Oban job (no webhook_log_id). Prefer the
-  # Oban path so wakeup runs after Action.execute returns {:wait}.
-  @spec resume_after_enqueue_failure(FlowContext.t(), String.t() | nil, String.t()) :: :ok
-  defp resume_after_enqueue_failure(context, result_name, reason) do
-    context_data = %{
-      "id" => context.id,
-      "delay" => context.delay,
-      "uuids_seen" => context.uuids_seen
-    }
-
-    handle({:error, :config, reason}, context_data, result_name)
   end
 
   @spec do_action(String.t(), String.t(), map() | String.t(), list()) :: any
