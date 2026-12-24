@@ -123,6 +123,37 @@ defmodule Glific.Partners.CredentialTest do
       assert Credential.unmask_secrets(secrets, stored_secrets) == {:ok, stored_secrets}
     end
 
+    test "refuses to restore a renamed item when its mask fits several stored items" do
+      stored_secrets = %{
+        "keys" => [%{"name" => "A", "key" => "K1"}, %{"name" => "B", "key" => "K2"}]
+      }
+
+      secrets = %{"keys" => [%{"name" => "B2", "key" => "********"}]}
+
+      assert Credential.unmask_secrets(secrets, stored_secrets) == {:error, @stale_error}
+    end
+
+    test "restores a renamed item from the one stored item its mask fits" do
+      stored_secrets = %{
+        "keys" => [
+          %{"name" => "A", "key" => "first-signing-key-1111"},
+          %{"name" => "B", "key" => "second-signing-key-2222"}
+        ]
+      }
+
+      secrets = %{"keys" => [%{"name" => "B2", "key" => "********2222"}]}
+
+      assert Credential.unmask_secrets(secrets, stored_secrets) ==
+               {:ok, %{"keys" => [%{"name" => "B2", "key" => "second-signing-key-2222"}]}}
+    end
+
+    test "saves a long new secret that starts with asterisks" do
+      secret = "********replacement-signing-secret-0123456789"
+
+      assert Credential.unmask_secrets(%{"secret" => secret}, %{"secret" => "old"}) ==
+               {:ok, %{"secret" => secret}}
+    end
+
     test "refuses a mask that no longer matches the stored secret" do
       stored_secrets = %{"api_key" => "rotated-api-key-value"}
       secrets = %{"api_key" => "********old1"}

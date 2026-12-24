@@ -151,30 +151,48 @@ defmodule Glific.Partners.Credential do
     end)
   end
 
-  # Masks are not unique and items can be added, removed or moved, so masks are matched to stored
-  # items first, without using position: a mask shared by as many sent items as stored items
-  # restores them in stored order, and any other count is ambiguous and stays unmatched. Edited
-  # items then restore their nested masks from the stored item at their position, if still unused.
+  # Masks are not unique and items can be added, removed or moved, so position is never used:
+  # masks are matched to stored items first, a mask shared by as many sent items as stored items
+  # restores them in stored order, and any other count stays unmatched. An edited item, such as a
+  # renamed one, then restores its nested masks only from the one unused stored item they all fit.
   @spec restore_list(list(), list()) :: {list(), boolean()}
   defp restore_list(items, stored) do
     {restored, used, unmatched} = match_masks(items, stored)
 
-    {items, {_restored, unmatched}} =
-      items
-      |> Enum.with_index()
-      |> Enum.map_reduce({restored, unmatched}, fn {item, index}, {restored, unmatched} ->
+    {items, {_restored, _used, unmatched}} =
+      Enum.map_reduce(items, {restored, used, unmatched}, fn item, {restored, used, unmatched} ->
         case restored do
           %{^item => [stored_item | rest]} ->
-            {stored_item, {Map.put(restored, item, rest), unmatched}}
+            {stored_item, {Map.put(restored, item, rest), used, unmatched}}
 
           _not_restored ->
-            stored_item = if index in used, do: nil, else: Enum.at(stored, index)
-            {item, item_unmatched} = restore(item, stored_item)
-            {item, {restored, unmatched or item_unmatched}}
+            restore_edited(item, stored, {restored, used, unmatched})
         end
       end)
 
     {items, unmatched}
+  end
+
+  @spec restore_edited(any(), list(), {map(), MapSet.t(), boolean()}) ::
+          {any(), {map(), MapSet.t(), boolean()}}
+  defp restore_edited(item, stored, {restored, used, unmatched}) do
+    if contains_mask?(item) do
+      fits =
+        for {stored_item, index} <- Enum.with_index(stored),
+            index not in used,
+            {restored_item, false} <- [restore(item, stored_item)],
+            do: {restored_item, index}
+
+      case fits do
+        [{restored_item, index}] ->
+          {restored_item, {restored, MapSet.put(used, index), unmatched}}
+
+        _none_or_several ->
+          {item, {restored, used, true}}
+      end
+    else
+      {item, {restored, used, unmatched}}
+    end
   end
 
   @spec match_masks(list(), list()) :: {map(), MapSet.t(), boolean()}
@@ -207,7 +225,10 @@ defmodule Glific.Partners.Credential do
   end
 
   @spec mask?(any()) :: boolean()
-  defp mask?(value) when is_binary(value), do: String.starts_with?(value, @mask)
+  # A mask is at most 12 characters, so a longer value is a new secret that happens to start with
+  # asterisks, while a short one is a mask someone typed into.
+  defp mask?(value) when is_binary(value),
+    do: String.starts_with?(value, @mask) and String.length(value) <= 12
 
   defp mask?(_value), do: false
 
