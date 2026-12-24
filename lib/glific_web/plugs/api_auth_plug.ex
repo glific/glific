@@ -178,6 +178,23 @@ defmodule GlificWeb.APIAuthPlug do
 
       Endpoint.broadcast("users_socket:" <> metadata[:renewal_token], "disconnect", %{})
     end)
+
+    delete_renewal_tokens(store_config, user)
+  end
+
+  # A renewal token lives 30 days but is only reachable above through its 30 minute access
+  # token, so once that expires the renewal token must be found by its user id.
+  @spec delete_renewal_tokens(Keyword.t(), map()) :: :ok
+  defp delete_renewal_tokens(store_config, %{id: user_id}) do
+    store_config
+    |> PersistentSessionCache.all(:_)
+    |> Enum.each(fn
+      {renewal_token, {%{id: ^user_id}, _metadata}} ->
+        PersistentSessionCache.delete(store_config, renewal_token)
+
+      _other ->
+        :ok
+    end)
   end
 
   @doc """
