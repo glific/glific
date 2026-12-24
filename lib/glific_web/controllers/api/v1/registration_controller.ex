@@ -3,7 +3,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
   The Pow User Registration Controller
   """
   @dialyzer {:no_return, reset_password: 2}
-  @dialyzer {:no_return, reset_user_password: 2}
+  @dialyzer {:no_return, reset_user_password: 3}
 
   use GlificWeb, :controller
 
