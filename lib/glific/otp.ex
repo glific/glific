@@ -68,12 +68,11 @@ defmodule Glific.OTP do
   defp verify(scope, org_id, phone, attempt_code, consume?)
        when scope in @scopes and is_integer(org_id) do
     key = key(scope, org_id, phone)
-    now = NaiveDateTime.utc_now()
 
     Agent.get_and_update(PasswordlessAuth.Store, fn state ->
       case Map.fetch(state, key) do
         {:ok, code} ->
-          {result, code} = check_attempt(code, attempt_code, now)
+          {result, code} = check_attempt(code, attempt_code, NaiveDateTime.utc_now())
 
           if result == :ok and consume?,
             do: {result, Map.delete(state, key)},

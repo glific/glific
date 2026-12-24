@@ -266,7 +266,8 @@ defmodule Glific.Saas.Onboard do
     password_hash = Password.pbkdf2_hash(password)
 
     User
-    |> where([u], u.id == ^user.id)
+    |> where([u], u.id == ^user.id and u.organization_id == ^user.organization_id)
+    |> where([u], u.name == "NGO Main Account")
     |> update([u], set: [password_hash: ^password_hash, updated_at: ^DateTime.utc_now()])
     |> Repo.update_all([])
     |> case do

@@ -121,6 +121,11 @@ defmodule Glific.OTPTest do
         |> Task.await_many()
 
       assert Enum.count(results, &(&1 == {:verify, :ok})) == 1
+
+      assert Enum.all?(results, fn {_operation, result} ->
+               result in [:ok, {:error, :does_not_exist}]
+             end)
+
       assert :ok == OTP.verify_code(:trial, @org_id, phone, other_code)
     end
 

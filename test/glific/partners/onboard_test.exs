@@ -247,8 +247,19 @@ defmodule Glific.OnboardTest do
          %{organization_id: org_id} do
       Fixtures.user_fixture(%{name: "NGO Main Account", organization_id: org_id})
 
+      password_hashes = fn ->
+        User
+        |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
+        |> select([user], {user.id, user.password_hash})
+        |> Repo.all()
+      end
+
+      hashes_before = password_hashes.()
+
       assert {:error, "Error updating password due to 2 NGO Main Account users"} =
                Onboard.update_ngo_password(org_id)
+
+      assert password_hashes.() == hashes_before
     end
   end
 
