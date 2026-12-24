@@ -461,6 +461,7 @@ defmodule Glific.UsersTest do
 
       assert :ok = Users.check_password(@strong_password, identity)
       assert :ok = Users.check_password("Abcdefghij1€", identity)
+      assert :ok = Users.check_password(@strong_password, %{name: "Priya Sharma"})
       assert {:error, changeset} = Users.check_password("Sharma@Pass123", identity)
       assert errors_on(changeset).password == ["must not contain your name"]
       assert {:error, changeset} = Users.check_password(nil, %{})

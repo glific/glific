@@ -242,13 +242,20 @@ defmodule Glific.Users do
   """
   @spec generate_password(map()) :: String.t()
   def generate_password(identity \\ %{}) do
-    {:ok, password} =
-      Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true, symbols: true)
+    fn ->
+      {:ok, password} =
+        Passgen.create!(
+          length: 15,
+          numbers: true,
+          uppercase: true,
+          lowercase: true,
+          symbols: true
+        )
 
-    case check_password(password, identity) do
-      :ok -> password
-      {:error, _changeset} -> generate_password(identity)
+      password
     end
+    |> Stream.repeatedly()
+    |> Enum.find(&(check_password(&1, identity) == :ok))
   end
 
   @doc """

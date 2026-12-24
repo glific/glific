@@ -14,7 +14,8 @@ defmodule Glific.OnboardTest do
     Partners.Organization,
     Partners.Saas,
     Saas.Onboard,
-    Seeds.SeedsDev
+    Seeds.SeedsDev,
+    Users.User
   }
 
   @valid_attrs %{
@@ -230,6 +231,16 @@ defmodule Glific.OnboardTest do
   describe "update_ngo_password/1" do
     test "success case", %{organization_id: org_id} do
       assert {:ok, "User was successfully updated"} = Onboard.update_ngo_password(org_id)
+    end
+
+    test "returns an error when the organization has no NGO Main Account",
+         %{organization_id: org_id} do
+      User
+      |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
+      |> Repo.update_all(set: [name: "Renamed Account"])
+
+      assert {:error, "Error updating password due to " <> _} =
+               Onboard.update_ngo_password(org_id)
     end
   end
 
