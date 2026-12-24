@@ -85,45 +85,64 @@ defmodule Glific.OTPTest do
     end
   end
 
-  describe "check_code/4 and consume_code/4" do
-    test "check_code/4 leaves a matching code usable until consume_code/4", %{phone: phone} do
+  describe "check_code/4" do
+    test "leaves a matching code usable until verify_code/4", %{phone: phone} do
       code = OTP.generate_code(:auth, @org_id, phone)
 
       assert :ok == OTP.check_code(:auth, @org_id, phone, code)
       assert :ok == OTP.check_code(:auth, @org_id, phone, code)
-      assert :ok == OTP.consume_code(:auth, @org_id, phone, code)
+      assert :ok == OTP.verify_code(:auth, @org_id, phone, code)
       assert {:error, :does_not_exist} == OTP.check_code(:auth, @org_id, phone, code)
     end
 
-    test "two requests that both passed check_code/4 cannot both consume the code",
+    test "two requests that both passed check_code/4 cannot both verify the code",
          %{phone: phone} do
       code = OTP.generate_code(:auth, @org_id, phone)
 
       assert :ok == OTP.check_code(:auth, @org_id, phone, code)
       assert :ok == OTP.check_code(:auth, @org_id, phone, code)
-      assert :ok == OTP.consume_code(:auth, @org_id, phone, code)
-      assert {:error, :does_not_exist} == OTP.consume_code(:auth, @org_id, phone, code)
+      assert :ok == OTP.verify_code(:auth, @org_id, phone, code)
+      assert {:error, :does_not_exist} == OTP.verify_code(:auth, @org_id, phone, code)
     end
 
-    test "only one of many concurrent consume_code/4 calls succeeds", %{phone: phone} do
+    test "concurrent checks and verifications leave other stored codes intact", %{phone: phone} do
       code = OTP.generate_code(:auth, @org_id, phone)
+      other_code = OTP.generate_code(:trial, @org_id, phone)
 
       results =
         1..20
-        |> Enum.map(fn _ ->
-          Glific.Task.Supervisor.async(fn -> OTP.consume_code(:auth, @org_id, phone, code) end)
+        |> Enum.map(fn attempt ->
+          Glific.Task.Supervisor.async(fn ->
+            if rem(attempt, 2) == 0,
+              do: {:verify, OTP.verify_code(:auth, @org_id, phone, code)},
+              else: {:check, OTP.check_code(:auth, @org_id, phone, code)}
+          end)
         end)
         |> Task.await_many()
 
-      assert Enum.count(results, &(&1 == :ok)) == 1
-      assert Enum.count(results, &(&1 == {:error, :does_not_exist})) == 19
+      assert Enum.count(results, &(&1 == {:verify, :ok})) == 1
+      assert :ok == OTP.verify_code(:trial, @org_id, phone, other_code)
     end
 
-    test "consume_code/4 leaves a code that does not match", %{phone: phone} do
+    test "rejects an expired code", %{phone: phone} do
+      code = OTP.generate_code(:auth, @org_id, phone)
+      expired = NaiveDateTime.add(NaiveDateTime.utc_now(), -1)
+
+      Agent.update(PasswordlessAuth.Store, fn state ->
+        Map.update!(state, "auth:#{@org_id}:#{phone}", &%{&1 | expires: expired})
+      end)
+
+      assert {:error, :code_expired} == OTP.check_code(:auth, @org_id, phone, code)
+    end
+
+    test "counts wrong codes and blocks after too many", %{phone: phone} do
       code = OTP.generate_code(:auth, @org_id, phone)
 
-      assert {:error, :does_not_exist} == OTP.consume_code(:auth, @org_id, phone, "not-the-code")
-      assert :ok == OTP.verify_code(:auth, @org_id, phone, code)
+      for _attempt <- 1..5 do
+        assert {:error, :incorrect_code} == OTP.check_code(:auth, @org_id, phone, "not-the-code")
+      end
+
+      assert {:error, :attempt_blocked} == OTP.check_code(:auth, @org_id, phone, code)
     end
 
     test "check_code/4 never matches a nil or empty phone" do

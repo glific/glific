@@ -17,6 +17,8 @@ defmodule Glific.OTP do
   directly.
   """
 
+  alias PasswordlessAuth.VerificationCode
+
   @typedoc """
   The flow an OTP belongs to. A code is only ever verifiable by the scope and organization that
   generated it.
@@ -29,7 +31,11 @@ defmodule Glific.OTP do
   """
   @type scope :: :auth | :trial | :web_channel
 
+  @type verification_error :: :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code
+
   @scopes [:auth, :trial, :web_channel]
+  @default_attempts_before_timeout 5
+  @default_rate_limit_timeout 60
 
   # A nil phone would mint the key "<scope>:<org_id>:", shared by every nil caller.
   @doc "Generates and stores an OTP for the given phone under the given scope and organization."
@@ -38,39 +44,79 @@ defmodule Glific.OTP do
       when scope in @scopes and is_integer(org_id) and is_binary(phone) and phone != "",
       do: PasswordlessAuth.generate_code(key(scope, org_id, phone))
 
-  @doc "Verifies an OTP against the given scope and organization, consuming the code once it matches."
+  @doc "Verifies an OTP against the given scope and organization, consuming the code once it matches; of concurrent callers with the same code, only one gets `:ok`."
   @spec verify_code(scope(), non_neg_integer(), String.t(), String.t()) ::
-          :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
-  def verify_code(scope, org_id, phone, attempt_code) do
-    with :ok <- check_code(scope, org_id, phone, attempt_code),
-         do: consume_code(scope, org_id, phone, attempt_code)
-  end
+          :ok | {:error, verification_error()}
+  def verify_code(scope, org_id, phone, attempt_code),
+    do: verify(scope, org_id, phone, attempt_code, true)
 
-  @doc "Verifies an OTP without consuming it; call `consume_code/4` once the request it authorizes succeeds."
+  @doc "Verifies an OTP without consuming it; call `verify_code/4` once the request it authorizes succeeds."
   @spec check_code(scope(), non_neg_integer(), String.t(), String.t()) ::
-          :ok | {:error, :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code}
-  def check_code(scope, org_id, phone, _attempt_code)
-      when scope in @scopes and is_integer(org_id) and phone in [nil, ""],
-      do: {:error, :does_not_exist}
+          :ok | {:error, verification_error()}
+  def check_code(scope, org_id, phone, attempt_code),
+    do: verify(scope, org_id, phone, attempt_code, false)
 
-  def check_code(scope, org_id, phone, attempt_code)
-      when scope in @scopes and is_integer(org_id),
-      do: PasswordlessAuth.verify_code(key(scope, org_id, phone), attempt_code)
+  @spec verify(scope(), non_neg_integer(), String.t() | nil, String.t(), boolean()) ::
+          :ok | {:error, verification_error()}
+  defp verify(scope, org_id, phone, _attempt_code, _consume?)
+       when scope in @scopes and is_integer(org_id) and phone in [nil, ""],
+       do: {:error, :does_not_exist}
 
-  @doc "Removes the stored OTP if it still matches; of concurrent callers with the same code, only one gets `:ok`."
-  @spec consume_code(scope(), non_neg_integer(), String.t(), String.t()) ::
-          :ok | {:error, :does_not_exist}
-  def consume_code(scope, org_id, phone, attempt_code)
-      when scope in @scopes and is_integer(org_id) do
+  # One Agent update instead of PasswordlessAuth.verify_code/2: that reads and writes in separate
+  # calls, and its write raises inside the store, wiping every code, if another request removed the
+  # key in between.
+  defp verify(scope, org_id, phone, attempt_code, consume?)
+       when scope in @scopes and is_integer(org_id) do
     key = key(scope, org_id, phone)
+    now = NaiveDateTime.utc_now()
 
-    # PasswordlessAuth.remove_code/1 reads and deletes in separate calls, so pop inside one Agent update.
     Agent.get_and_update(PasswordlessAuth.Store, fn state ->
       case Map.fetch(state, key) do
-        {:ok, %{code: ^attempt_code}} -> {:ok, Map.delete(state, key)}
-        _ -> {{:error, :does_not_exist}, state}
+        {:ok, code} ->
+          {result, code} = check_attempt(code, attempt_code, now)
+
+          if result == :ok and consume?,
+            do: {result, Map.delete(state, key)},
+            else: {result, Map.put(state, key, code)}
+
+        :error ->
+          {{:error, :does_not_exist}, state}
       end
     end)
+  end
+
+  @spec check_attempt(VerificationCode.t(), String.t(), NaiveDateTime.t()) ::
+          {:ok | {:error, verification_error()}, VerificationCode.t()}
+  defp check_attempt(code, attempt_code, now) do
+    cond do
+      NaiveDateTime.compare(code.expires, now) != :gt -> {{:error, :code_expired}, code}
+      blocked?(code, now) -> {{:error, :attempt_blocked}, code}
+      code.code == attempt_code -> {:ok, %{code | attempts: 0}}
+      true -> {{:error, :incorrect_code}, count_failed_attempt(code, now)}
+    end
+  end
+
+  @spec blocked?(VerificationCode.t(), NaiveDateTime.t()) :: boolean()
+  defp blocked?(%{attempts_blocked_until: nil}, _now), do: false
+
+  defp blocked?(%{attempts_blocked_until: until}, now),
+    do: NaiveDateTime.compare(until, now) != :lt
+
+  @spec count_failed_attempt(VerificationCode.t(), NaiveDateTime.t()) :: VerificationCode.t()
+  defp count_failed_attempt(code, now) do
+    attempts_before_timeout =
+      Application.get_env(:passwordless_auth, :num_attempts_before_timeout) ||
+        @default_attempts_before_timeout
+
+    if code.attempts < attempts_before_timeout - 1 do
+      %{code | attempts: code.attempts + 1}
+    else
+      timeout =
+        Application.get_env(:passwordless_auth, :rate_limit_timeout_length) ||
+          @default_rate_limit_timeout
+
+      %{code | attempts: 0, attempts_blocked_until: NaiveDateTime.add(now, timeout)}
+    end
   end
 
   @spec key(scope(), non_neg_integer(), String.t()) :: String.t()

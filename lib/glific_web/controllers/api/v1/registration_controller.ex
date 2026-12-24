@@ -283,7 +283,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
   """
   @spec reset_password(Conn.t(), map()) :: Conn.t()
   def reset_password(conn, %{"user" => user_params}) do
-    %{"phone" => phone, "otp" => otp, "password" => password} = user_params
+    %{"phone" => phone, "otp" => otp} = user_params
+    password = user_params["password"]
     organization_id = conn.assigns[:organization_id]
 
     # The OTP is removed only after the stored name has been checked, so a rejected password keeps it usable.
@@ -291,7 +292,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
          :ok <- OTP.check_code(:auth, organization_id, phone, otp),
          {:ok, user} <- Repo.fetch_by(User, %{phone: phone, organization_id: organization_id}),
          :ok <- check_password(password, %{name: user.name, phone: phone}),
-         :ok <- OTP.consume_code(:auth, organization_id, phone, otp),
+         :ok <- OTP.verify_code(:auth, organization_id, phone, otp),
          {:ok, response_data} <- reset_user_password(conn, user, user_params) do
       json(conn, response_data)
     else
@@ -317,7 +318,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
   end
 
   @spec reset_user_password(Conn.t(), User.t(), map()) :: {:ok, map()} | {:error, map()}
-  defp reset_user_password(conn, user, %{"password" => password} = user_params) do
+  defp reset_user_password(conn, user, user_params) do
+    password = user_params["password"]
     update_params = %{"password" => password, "password_confirmation" => password}
 
     user

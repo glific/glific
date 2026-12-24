@@ -1032,6 +1032,20 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json_response(replayed, 500)["error"]["message"] == "Couldn't update user password"
     end
 
+    test "a missing password is reported without spending the reset OTP", %{conn: conn} do
+      user = user_fixture() |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "otp" => otp}}
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(rejected, 500)["error"]["errors"]["password"] == ["can't be blank"]
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+    end
+
     test "with a password that fails the password policy", %{conn: conn} do
       user = user_fixture() |> Repo.preload([:contact])
 

@@ -239,7 +239,15 @@ defmodule Glific.OnboardTest do
       |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
       |> Repo.update_all(set: [name: "Renamed Account"])
 
-      assert {:error, "Error updating password due to " <> _} =
+      assert {:error, "Error updating password due to 0 NGO Main Account users"} =
+               Onboard.update_ngo_password(org_id)
+    end
+
+    test "returns an error when several users are named NGO Main Account",
+         %{organization_id: org_id} do
+      Fixtures.user_fixture(%{name: "NGO Main Account", organization_id: org_id})
+
+      assert {:error, "Error updating password due to 2 NGO Main Account users"} =
                Onboard.update_ngo_password(org_id)
     end
   end

@@ -246,30 +246,32 @@ defmodule Glific.Saas.Onboard do
   """
   @spec update_ngo_password(non_neg_integer()) :: {:error, String.t()} | {:ok, String.t()}
   def update_ngo_password(org_id) do
-    now = DateTime.utc_now()
     Glific.Repo.put_process_state(org_id)
 
-    identity =
-      case Repo.fetch_by(User, %{organization_id: org_id, name: "NGO Main Account"}) do
-        {:ok, user} -> %{name: user.name, phone: user.phone}
-        _ -> %{name: "NGO Main Account"}
-      end
+    User
+    |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
+    |> Repo.all()
+    |> case do
+      [user] ->
+        set_ngo_password(user)
 
-    password = Users.generate_password(identity)
+      users ->
+        {:error, "Error updating password due to #{length(users)} NGO Main Account users"}
+    end
+  end
+
+  @spec set_ngo_password(User.t()) :: {:error, String.t()} | {:ok, String.t()}
+  defp set_ngo_password(user) do
+    password = Users.generate_password(%{name: user.name, phone: user.phone})
     password_hash = Password.pbkdf2_hash(password)
 
     User
-    |> where([user], user.organization_id == ^org_id)
-    |> where([user], user.name == "NGO Main Account")
-    |> update([user], set: [password_hash: ^password_hash, updated_at: ^now])
+    |> where([u], u.id == ^user.id)
+    |> update([u], set: [password_hash: ^password_hash, updated_at: ^DateTime.utc_now()])
     |> Repo.update_all([])
     |> case do
-      # expecting one data cell change
-      {1, _} ->
-        {:ok, "User was successfully updated"}
-
-      err ->
-        {:error, "Error updating password due to #{Glific.SafeLog.safe_inspect(err)}"}
+      {1, _} -> {:ok, "User was successfully updated"}
+      err -> {:error, "Error updating password due to #{Glific.SafeLog.safe_inspect(err)}"}
     end
   end
 
