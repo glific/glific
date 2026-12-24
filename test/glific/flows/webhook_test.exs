@@ -94,12 +94,10 @@ defmodule Glific.Flows.WebhookTest do
 
     test "execute a webhook for GET method should return the response body with results",
          attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: Jason.encode!(@results)
-          }
+      Req.Test.stub(Webhook, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(@results))
       end)
 
       attrs = %{
@@ -115,8 +113,8 @@ defmodule Glific.Flows.WebhookTest do
       action = %Action{
         headers: %{"Accept" => "application/json"},
         method: "GET",
-        url: "some url",
-        body: Jason.encode!(@action_body)
+        url: "https://example.com/webhook",
+        body: Jason.encode!(%{custom_key: "custom_value"})
       }
 
       assert Webhook.execute(action, context) == nil
@@ -131,12 +129,10 @@ defmodule Glific.Flows.WebhookTest do
 
     test "execute a webhook for GET method with empty body should return the response body with results",
          attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: Jason.encode!(@results)
-          }
+      Req.Test.stub(Webhook, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(@results))
       end)
 
       attrs = %{
@@ -152,7 +148,7 @@ defmodule Glific.Flows.WebhookTest do
       action = %Action{
         headers: %{"Accept" => "application/json"},
         method: "GET",
-        url: "url with no body",
+        url: "https://example.com/no-body",
         body: Jason.encode!(%{})
       }
 
@@ -237,12 +233,10 @@ defmodule Glific.Flows.WebhookTest do
 
     test "execute a webhook for post method should not break and update the webhook log in case of array/list response",
          attrs do
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200,
-            body: Jason.encode!(@results_as_list)
-          }
+      Req.Test.stub(Webhook, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(@results_as_list))
       end)
 
       attrs = %{
@@ -258,7 +252,7 @@ defmodule Glific.Flows.WebhookTest do
       action = %Action{
         headers: %{"Accept" => "application/json"},
         method: "POST",
-        url: "some url",
+        url: "https://example.com/webhook",
         body: Jason.encode!(@action_body)
       }
 
@@ -501,6 +495,127 @@ defmodule Glific.Flows.WebhookTest do
       response = Webhook.parse_callback_response(params)
 
       assert response["message"] == audio_content
+    end
+  end
+
+  describe "webhook address checks" do
+    setup attrs do
+      contact = Fixtures.contact_fixture(attrs)
+
+      {:ok, context} =
+        FlowContext.create_flow_context(%{
+          flow_id: 1,
+          flow_uuid: Ecto.UUID.generate(),
+          contact_id: contact.id,
+          organization_id: attrs.organization_id
+        })
+
+      %{context: Repo.preload(context, [:contact, :flow])}
+    end
+
+    @blocked_error "Webhook URL must be a public http or https address"
+
+    defp run_webhook(context, method, url, body \\ %{}) do
+      action = %Action{
+        headers: %{"Accept" => "application/json"},
+        method: method,
+        url: url,
+        body: Jason.encode!(body)
+      }
+
+      assert Webhook.execute(action, context) == nil
+      Oban.drain_queue(queue: :webhook)
+      Repo.get_by!(WebhookLog, flow_context_id: context.id)
+    end
+
+    test "refuses loopback, private network and cloud metadata addresses", %{context: context} do
+      Req.Test.stub(Webhook, fn _conn -> flunk("an internal address was requested") end)
+
+      for url <- [
+            "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+            "http://127.0.0.1:4000/api",
+            "http://10.0.0.5/hook",
+            "http://localhost/hook",
+            "http://internal.example/hook"
+          ] do
+        Repo.delete_all(WebhookLog)
+        webhook_log = run_webhook(context, "GET", url)
+        assert webhook_log.error == @blocked_error
+        assert webhook_log.status_code == 400
+      end
+    end
+
+    test "refuses a host when any address it resolves to is internal", %{context: context} do
+      Req.Test.stub(Webhook, fn _conn -> flunk("an internal address was requested") end)
+
+      webhook_log = run_webhook(context, "POST", "https://mixed.example/hook")
+      assert webhook_log.error == @blocked_error
+    end
+
+    test "refuses schemes other than http and https", %{context: context} do
+      Req.Test.stub(Webhook, fn _conn -> flunk("a non-http scheme was requested") end)
+
+      webhook_log = run_webhook(context, "POST", "file:///etc/passwd")
+      assert webhook_log.error == @blocked_error
+    end
+
+    test "GET sends the body as query parameters, keeping the URL's own", %{context: context} do
+      test_pid = self()
+
+      Req.Test.stub(Webhook, fn conn ->
+        send(test_pid, {:query, conn.query_string})
+        Plug.Conn.send_resp(conn, 200, Jason.encode!(%{"ok" => "yes"}))
+      end)
+
+      webhook_log =
+        run_webhook(context, "GET", "https://example.com/hook?static=1", %{
+          "name" => "Asha Rao",
+          "tags" => ["a", "b"]
+        })
+
+      assert_received {:query, query_string}
+      assert query_string == "static=1&name=Asha+Rao&organization_id=1&tags%5B%5D=a&tags%5B%5D=b"
+
+      assert webhook_log.status_code == 200
+      assert webhook_log.response_json == %{"ok" => "yes"}
+    end
+
+    test "POST sends the body and headers to a public address", %{context: context} do
+      test_pid = self()
+
+      Req.Test.stub(Webhook, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:request, conn.method, body, Plug.Conn.get_req_header(conn, "accept")})
+        Plug.Conn.send_resp(conn, 200, Jason.encode!(@results))
+      end)
+
+      webhook_log = run_webhook(context, "POST", "https://example.com/hook", %{"key" => "value"})
+
+      assert_received {:request, "POST", body, ["application/json"]}
+      assert Jason.decode!(body)["key"] == "value"
+      assert webhook_log.response_json == @results
+    end
+
+    test "a non-2xx JSON reply is logged as text, not decoded", %{context: context} do
+      Req.Test.stub(Webhook, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(500, ~s({"error":"boom"}))
+      end)
+
+      webhook_log = run_webhook(context, "POST", "https://example.com/hook")
+      assert webhook_log.error == ~s(Did not return a 200..299 status code{"error":"boom"})
+    end
+
+    test "a redirect is not followed", %{context: context} do
+      Req.Test.stub(Webhook, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("location", "http://169.254.169.254/")
+        |> Plug.Conn.send_resp(302, "")
+      end)
+
+      webhook_log = run_webhook(context, "GET", "https://example.com/hook")
+      assert webhook_log.error == "Did not return a 200..299 status code"
     end
   end
 
