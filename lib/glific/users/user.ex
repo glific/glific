@@ -71,7 +71,7 @@ defmodule Glific.Users.User do
     {~r/[a-z]/, "must contain at least one lowercase letter"},
     {~r/[A-Z]/, "must contain at least one uppercase letter"},
     {~r/[0-9]/, "must contain at least one digit"},
-    {~r/[^a-zA-Z0-9\s]/, "must contain at least one special character"}
+    {~r/[^\p{L}\p{N}\s]/u, "must contain at least one special character"}
   ]
   @min_identity_fragment_length 4
   @phone_local_number_length 10
@@ -159,6 +159,17 @@ defmodule Glific.Users.User do
     |> validate_password_strength()
     |> password_changeset(params, @pow_config)
     |> Changeset.unique_constraint(:contact_id)
+  end
+
+  @doc """
+  Checks a candidate password against the password policy for the given name and phone, without saving.
+  """
+  @spec password_strength_changeset(String.t() | nil, map()) :: Changeset.t()
+  def password_strength_changeset(password, identity) do
+    %User{name: identity[:name], phone: identity[:phone]}
+    |> Changeset.cast(%{password: password}, [:password])
+    |> Changeset.validate_required([:password])
+    |> validate_password_strength()
   end
 
   @doc """

@@ -229,6 +229,29 @@ defmodule Glific.Users do
   end
 
   @doc """
+  Checks a candidate password against the password policy for the given name and phone.
+  """
+  @spec check_password(String.t() | nil, map()) :: :ok | {:error, Ecto.Changeset.t()}
+  def check_password(password, identity) do
+    changeset = User.password_strength_changeset(password, identity)
+    if changeset.valid?, do: :ok, else: {:error, changeset}
+  end
+
+  @doc """
+  Generates a random password that passes the password policy for the given name and phone.
+  """
+  @spec generate_password(map()) :: String.t()
+  def generate_password(identity \\ %{}) do
+    {:ok, password} =
+      Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true, symbols: true)
+
+    case check_password(password, identity) do
+      :ok -> password
+      {:error, _changeset} -> generate_password(identity)
+    end
+  end
+
+  @doc """
   Reset user password
   """
   @spec reset_user_password(User.t(), map()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t()}

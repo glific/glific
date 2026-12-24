@@ -13,7 +13,7 @@ http:
         "user": {
           "name": "Test User",
           "phone": "910000000004",
-          "password": "Secret1234!",
+          "password": "Secret12345678!",
           "otp": "321721"
         }
       }

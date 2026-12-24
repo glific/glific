@@ -72,6 +72,31 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         })
     end
 
+    test "a password that fails the policy does not spend the OTP", %{conn: conn} do
+      receiver = Fixtures.contact_fixture()
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver, 1)
+
+      params = %{
+        "user" => %{
+          "phone" => receiver.phone,
+          "name" => receiver.name,
+          "password" => "weakpassword",
+          "otp" => otp
+        }
+      }
+
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :create, params))
+
+      assert "must contain at least one digit" in json_response(rejected, 500)["error"]["errors"][
+               "password"
+             ]
+
+      params = put_in(params, ["user", "password"], @password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :create, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+    end
+
     test "with password less than minimum characters should give error",
          %{conn: conn} do
       receiver = Fixtures.contact_fixture()
@@ -960,6 +985,24 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       assert json = json_response(conn, 500)
       assert json["error"]["status"] == 500
+    end
+
+    test "a password that fails the policy does not spend the reset OTP", %{conn: conn} do
+      user = user_fixture() |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "password" => "weakpassword", "otp" => otp}}
+
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+
+      assert "must contain at least one digit" in json_response(rejected, 500)["error"]["errors"][
+               "password"
+             ]
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
     end
 
     test "with a password that fails the password policy", %{conn: conn} do

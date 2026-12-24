@@ -348,6 +348,14 @@ defmodule Glific.UsersTest do
       assert password_errors("Secret 123456") == ["must contain at least one special character"]
     end
 
+    test "create_user/1 does not count non-ASCII letters or spaces as special characters" do
+      assert password_errors("Abcdefghij1é") == ["must contain at least one special character"]
+
+      assert password_errors("Abcdefghij1\u00A0") == [
+               "must contain at least one special character"
+             ]
+    end
+
     test "create_user/1 lists every failed rule together" do
       errors = password_errors("abc")
 
@@ -446,6 +454,25 @@ defmodule Glific.UsersTest do
                password: "Changed@Pass135",
                password_confirmation: "Changed@Pass135"
              }).valid?
+    end
+
+    test "check_password/2 checks a password without saving" do
+      identity = %{name: "Priya Sharma", phone: "919876543210"}
+
+      assert :ok = Users.check_password(@strong_password, identity)
+      assert :ok = Users.check_password("Abcdefghij1€", identity)
+      assert {:error, changeset} = Users.check_password("Sharma@Pass123", identity)
+      assert errors_on(changeset).password == ["must not contain your name"]
+      assert {:error, changeset} = Users.check_password(nil, %{})
+      assert errors_on(changeset).password == ["can't be blank"]
+    end
+
+    test "generate_password/1 returns passwords that pass the policy for the identity" do
+      identity = %{name: "NGO Main Account", phone: "919876543210"}
+
+      for _attempt <- 1..20 do
+        assert :ok = Users.check_password(Users.generate_password(identity), identity)
+      end
     end
 
     test "validate_password_strength/1 skips changesets without a password change" do

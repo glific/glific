@@ -25,6 +25,7 @@ defmodule GlificWeb.API.V1.TrialAccountController do
 
   alias Ecto.Multi
   alias Glific.Metrics
+  alias GlificWeb.ErrorHelpers
 
   import Ecto.Query
 
@@ -35,7 +36,9 @@ defmodule GlificWeb.API.V1.TrialAccountController do
   def trial(conn, params) do
     phone = params["phone"]
 
-    with :ok <- OTP.verify_code(:trial, conn.assigns[:organization_id], phone, params["otp"]),
+    with :ok <-
+           Users.check_password(params["password"], %{name: params["username"], phone: phone}),
+         :ok <- OTP.verify_code(:trial, conn.assigns[:organization_id], phone, params["otp"]),
          {:ok, result} <- allocate_trial_account(phone, params) do
       organization = result.update_organization
 
@@ -49,6 +52,17 @@ defmodule GlificWeb.API.V1.TrialAccountController do
         }
       })
     else
+      {:error, %Ecto.Changeset{} = changeset} ->
+        password_errors =
+          Ecto.Changeset.traverse_errors(changeset, &ErrorHelpers.translate_error/1).password
+
+        conn
+        |> put_status(400)
+        |> json(%{
+          success: false,
+          error: "Password #{Enum.join(password_errors, ", ")}"
+        })
+
       {:error, reason} when is_atom(reason) ->
         conn
         |> put_status(400)

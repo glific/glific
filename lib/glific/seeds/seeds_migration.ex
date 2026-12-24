@@ -343,8 +343,7 @@ defmodule Glific.Seeds.SeedsMigration do
 
   @spec create_saas_user(Contact.t()) :: User.t()
   defp create_saas_user(contact) do
-    {:ok, password} =
-      Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true, symbols: true)
+    password = Users.generate_password(%{name: contact.name, phone: contact.phone})
 
     {:ok, user} =
       Users.create_user(%{

@@ -1,7 +1,10 @@
 defmodule GlificWeb.API.V1.TrialAccountControllerTest do
   use GlificWeb.ConnCase
 
+  import Ecto.Query
+
   alias Glific.{
+    AccessControl.Role,
     Contacts.Contact,
     Mails.MailLog,
     OTP,
@@ -318,6 +321,35 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert user == nil, "User should not exist when transaction fails"
     end
 
+    test "rejects a password that fails the policy without spending the OTP", %{
+      conn: conn,
+      trial_org_1: trial_org_1,
+      valid_otp: valid_otp
+    } do
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => "weak"
+      }
+
+      response = conn |> TrialAccountController.trial(params) |> json_response(400)
+
+      assert response["success"] == false
+      assert response["error"] =~ ~r/^Password /
+      assert response["error"] =~ "should be at least 12 character(s)"
+
+      org = Repo.get!(Organization, trial_org_1.id, skip_organization_id: true)
+      assert org.trial_expiration_date == nil
+
+      response =
+        conn
+        |> TrialAccountController.trial(Map.put(params, "password", @password))
+        |> json_response(200)
+
+      assert response["success"] == true
+    end
+
     test "rolls back organization allocation when user creation fails", %{
       conn: conn,
       trial_org_1: trial_org_1,
@@ -326,11 +358,16 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       org_before = Repo.get!(Organization, trial_org_1.id, skip_organization_id: true)
       assert org_before.trial_expiration_date == nil
 
+      Repo.delete_all(
+        from(r in Role, where: r.label == "Admin" and r.organization_id == ^trial_org_1.id),
+        skip_organization_id: true
+      )
+
       params = %{
         "phone" => @valid_phone,
         "otp" => valid_otp,
         "username" => "Test User",
-        "password" => "weak"
+        "password" => @password
       }
 
       conn = TrialAccountController.trial(conn, params)

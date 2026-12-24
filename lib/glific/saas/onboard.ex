@@ -22,6 +22,7 @@ defmodule Glific.Saas.Onboard do
     Saas.Queries,
     Seeds.SeedsMigration,
     ThirdParty.Kaapi,
+    Users,
     Users.User
   }
 
@@ -247,15 +248,7 @@ defmodule Glific.Saas.Onboard do
   def update_ngo_password(org_id) do
     now = DateTime.utc_now()
 
-    {:ok, password} =
-      Passgen.create!(
-        length: 15,
-        numbers: true,
-        uppercase: true,
-        lowercase: true,
-        symbols: true
-      )
-
+    password = Users.generate_password()
     password_hash = Password.pbkdf2_hash(password)
     Glific.Repo.put_process_state(org_id)
 

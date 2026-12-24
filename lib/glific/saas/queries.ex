@@ -221,8 +221,7 @@ defmodule Glific.Saas.Queries do
       organization_id: result.organization.id
     }
 
-    {:ok, password} =
-      Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true, symbols: true)
+    password = Users.generate_password(attrs)
 
     case Contacts.create_contact(attrs) do
       {:ok, contact} ->

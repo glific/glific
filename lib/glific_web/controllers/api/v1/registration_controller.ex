@@ -40,7 +40,12 @@ defmodule GlificWeb.API.V1.RegistrationController do
   def create(conn, %{"user" => user_params}) do
     organization_id = conn.assigns[:organization_id]
 
-    with {:ok, _message} <-
+    with :ok <-
+           check_password(user_params["password"], %{
+             name: user_params["name"],
+             phone: user_params["phone"]
+           }),
+         {:ok, _message} <-
            verify_otp(organization_id, user_params["phone"], user_params["otp"]),
          {:ok, response_data} <- create_user(conn, user_params) do
       json(conn, response_data)
@@ -280,7 +285,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
   def reset_password(conn, %{"user" => user_params}) do
     %{"phone" => phone, "otp" => otp} = user_params
 
-    with {:ok, _data} <- verify_otp(conn.assigns[:organization_id], phone, otp),
+    with :ok <- check_password(user_params["password"], %{phone: phone}),
+         {:ok, _data} <- verify_otp(conn.assigns[:organization_id], phone, otp),
          {:ok, response_data} <- reset_user_password(conn, user_params) do
       json(conn, response_data)
     else
@@ -296,6 +302,13 @@ defmodule GlificWeb.API.V1.RegistrationController do
         |> put_status(500)
         |> json(%{error: %{status: 500, message: "Couldn't update user password"}})
     end
+  end
+
+  # Runs before verify_otp because a successful verification spends the OTP.
+  @spec check_password(String.t() | nil, map()) :: :ok | {:error, map()}
+  defp check_password(password, identity) do
+    with {:error, changeset} <- Users.check_password(password, identity),
+         do: {:error, Changeset.traverse_errors(changeset, &ErrorHelpers.translate_error/1)}
   end
 
   @spec reset_user_password(Conn.t(), map()) :: {:ok, map()} | {:error, map()}
