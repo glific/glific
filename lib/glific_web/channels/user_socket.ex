@@ -33,6 +33,7 @@ defmodule GlificWeb.UserSocket do
 
         Glific.Repo.put_current_user(user)
         Glific.Repo.put_organization_id(user.organization_id)
+        Glific.PostHog.put_distinct_id(to_string(user.id))
 
         {:ok, %{name: user.name}, socket}
     end
