@@ -172,8 +172,10 @@ defmodule GlificWeb.APIAuthPlug do
 
     CredentialsCache.sessions(store_config, user)
     |> Enum.each(fn token ->
-      {_user, metadata} = CredentialsCache.get(store_config, token)
-      PersistentSessionCache.delete(store_config, metadata[:renewal_token])
+      # The token can expire between listing and reading it.
+      with {_user, metadata} <- CredentialsCache.get(store_config, token),
+           do: PersistentSessionCache.delete(store_config, metadata[:renewal_token])
+
       CredentialsCache.delete(store_config, token)
     end)
 
