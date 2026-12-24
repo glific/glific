@@ -6,7 +6,7 @@ defmodule GlificWeb.Schema.CredentialTypes do
   use Absinthe.Schema.Notation
   import Absinthe.Resolution.Helpers, only: [dataloader: 1]
 
-  alias Glific.Repo
+  alias Glific.{Partners.Credential, Repo}
   alias GlificWeb.Resolvers
   alias GlificWeb.Schema.Middleware.Authorize
 
@@ -18,7 +18,13 @@ defmodule GlificWeb.Schema.CredentialTypes do
   object :credential do
     field :id, :id
     field :keys, :json
-    field :secrets, :json
+
+    field :secrets, :json do
+      resolve(fn credential, _args, _resolution ->
+        {:ok, Credential.mask_secrets(credential.secrets)}
+      end)
+    end
+
     field :is_active, :boolean
 
     field :inserted_at, :datetime
