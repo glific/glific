@@ -48,9 +48,10 @@ defmodule GlificWeb.Resolvers.Users do
   def update_current_user(_, %{input: params}, %{
         context: %{current_user: current_user}
       }) do
-    with {:ok, params} <- update_password_params(current_user, params),
-         {:ok, current_user} <- Users.update_user(current_user, params) do
-      {:ok, %{user: current_user}}
+    with {:ok, user} <- Repo.fetch_by(User, %{id: current_user.id}),
+         {:ok, params} <- update_password_params(user, params),
+         {:ok, user} <- Users.update_user(user, params) do
+      {:ok, %{user: user}}
     end
   end
 

@@ -124,22 +124,22 @@ defmodule Glific.Users do
       GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
     end
 
-    with {:ok, updated_user} <-
-           user
-           |> User.update_fields_changeset(attrs)
-           |> Repo.update(),
-         :ok <- delete_sessions_on_password_change(updated_user, attrs) do
+    changeset = User.update_fields_changeset(user, attrs)
+
+    with {:ok, updated_user} <- Repo.update(changeset),
+         :ok <- delete_sessions_on_password_change(updated_user, changeset) do
       if Map.has_key?(attrs, :add_role_ids),
         do: update_user_roles(attrs, updated_user),
         else: {:ok, updated_user}
     end
   end
 
-  @spec delete_sessions_on_password_change(User.t(), map()) :: :ok
-  defp delete_sessions_on_password_change(user, %{password: password}) when is_binary(password),
-    do: GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
-
-  defp delete_sessions_on_password_change(_user, _attrs), do: :ok
+  @spec delete_sessions_on_password_change(User.t(), Ecto.Changeset.t()) :: :ok
+  defp delete_sessions_on_password_change(user, changeset) do
+    if Ecto.Changeset.changed?(changeset, :password_hash),
+      do: GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user),
+      else: :ok
+  end
 
   @spec validate_add_role_ids?(map()) :: boolean()
   defp validate_add_role_ids?(%{add_role_ids: add_role_ids} = _attrs),

@@ -381,6 +381,53 @@ defmodule GlificWeb.Schema.UserTest do
     assert GlificWeb.APIAuthPlug.fetch_all_user_sessions(pow_config, user) > 0
   end
 
+  test "an empty password with a name change keeps the user's sessions", %{
+    conn: conn,
+    manager: user
+  } do
+    conn = %{conn | secret_key_base: GlificWeb.Endpoint.config(:secret_key_base)}
+    pow_config = [otp_app: :glific]
+    GlificWeb.APIAuthPlug.create(conn, user, pow_config)
+
+    result =
+      auth_query_gql_by(:update_current, user,
+        variables: %{"input" => %{"name" => "New Name", "password" => ""}}
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "updateCurrentUser", "user", "name"]) == "New Name"
+    assert Repo.get!(User, user.id).password_hash == user.password_hash
+    assert GlificWeb.APIAuthPlug.fetch_all_user_sessions(pow_config, user) > 0
+  end
+
+  test "a new password is checked against the stored name, not the session's copy", %{
+    manager: user
+  } do
+    user = user |> Repo.preload(:contact)
+    Fixtures.otp_hsm_fixture()
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
+
+    {:ok, _renamed} =
+      user |> Ecto.Changeset.change(name: "Zephyrine") |> Repo.update()
+
+    {:ok, otp} =
+      RegistrationController.create_and_send_verification_code(user.contact, user.organization_id)
+
+    result =
+      auth_query_gql_by(:update_current, user,
+        variables: %{"input" => %{"otp" => otp, "password" => "Zephyrine#12345"}}
+      )
+
+    assert {:ok, query_data} = result
+
+    assert [%{"key" => "password", "message" => message}] =
+             get_in(query_data, [:data, "updateCurrentUser", "errors"])
+
+    assert message =~ "name"
+    assert Repo.get!(User, user.id).password_hash == user.password_hash
+  end
+
   test "a manager cannot grant a role above their own", %{manager: user_auth} do
     {:ok, user} =
       Repo.fetch_by(User, %{name: "NGO Staff", organization_id: user_auth.organization_id})

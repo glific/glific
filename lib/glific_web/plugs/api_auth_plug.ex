@@ -187,7 +187,7 @@ defmodule GlificWeb.APIAuthPlug do
   @spec delete_renewal_tokens(Keyword.t(), map()) :: :ok
   defp delete_renewal_tokens(store_config, %{id: user_id}) do
     store_config
-    |> PersistentSessionCache.all(:_)
+    |> PersistentSessionCache.all([:_])
     |> Enum.each(fn
       {renewal_token, {%{id: ^user_id}, _metadata}} ->
         PersistentSessionCache.delete(store_config, renewal_token)
