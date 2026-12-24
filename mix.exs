@@ -183,7 +183,8 @@ defmodule Glific.MixProject do
       {:ex_audit, "~> 0.10"},
       {:req, "~> 0.7"},
       {:req_ssrf, "~> 0.2.0"},
-      {:req_llm, "~> 1.21"}
+      {:req_llm, "~> 1.21"},
+      {:posthog, "~> 0.4"}
     ]
   end
 
