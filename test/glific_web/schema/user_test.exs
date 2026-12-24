@@ -336,6 +336,51 @@ defmodule GlificWeb.Schema.UserTest do
     assert Repo.get!(User, user.id).password_hash != user.password_hash
   end
 
+  test "changing the password ends every session of the user", %{conn: conn, manager: user} do
+    user = user |> Repo.preload(:contact)
+    Fixtures.otp_hsm_fixture()
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
+
+    conn = %{conn | secret_key_base: GlificWeb.Endpoint.config(:secret_key_base)}
+    pow_config = [otp_app: :glific]
+
+    {%{private: %{api_renewal_token: renewal_token}}, _api_user} =
+      GlificWeb.APIAuthPlug.create(conn, user, pow_config)
+
+    assert GlificWeb.APIAuthPlug.fetch_all_user_sessions(pow_config, user) > 0
+
+    {:ok, otp} =
+      RegistrationController.create_and_send_verification_code(user.contact, user.organization_id)
+
+    result =
+      auth_query_gql_by(:update_current, user,
+        variables: %{
+          "input" => %{"name" => user.name, "otp" => otp, "password" => "Updated@Pass2468"}
+        }
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "updateCurrentUser", "errors"]) == nil
+    assert GlificWeb.APIAuthPlug.fetch_all_user_sessions(pow_config, user) == 0
+
+    renew_conn = Plug.Conn.put_req_header(conn, "authorization", renewal_token)
+    assert {_conn, nil} = GlificWeb.APIAuthPlug.renew(renew_conn, pow_config)
+  end
+
+  test "updating the name alone keeps the user's sessions", %{conn: conn, manager: user} do
+    conn = %{conn | secret_key_base: GlificWeb.Endpoint.config(:secret_key_base)}
+    pow_config = [otp_app: :glific]
+    GlificWeb.APIAuthPlug.create(conn, user, pow_config)
+
+    result =
+      auth_query_gql_by(:update_current, user, variables: %{"input" => %{"name" => "New Name"}})
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "updateCurrentUser", "errors"]) == nil
+    assert GlificWeb.APIAuthPlug.fetch_all_user_sessions(pow_config, user) > 0
+  end
+
   test "a manager cannot grant a role above their own", %{manager: user_auth} do
     {:ok, user} =
       Repo.fetch_by(User, %{name: "NGO Staff", organization_id: user_auth.organization_id})
