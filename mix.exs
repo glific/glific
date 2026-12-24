@@ -99,15 +99,14 @@ defmodule Glific.MixProject do
       {:telemetry, "~> 1.0"},
       {:telemetry_metrics, "~> 0.6"},
       {:telemetry_poller, "~> 1.0"},
-      # Oban Pro 1.6 generates invalid SQL on Ecto 3.13+; lift this pin with the Oban Pro 1.8 upgrade.
-      {:ecto, "~> 3.12.5"},
+      {:ecto, "~> 3.13"},
       {:ecto_sql, "~> 3.9"},
       {:ecto_psql_extras, "~> 0.8"},
       {:esbuild, "~> 0.6", runtime: Mix.env() == :dev},
       {:postgrex, "~> 0.20"},
       {:floki, ">= 0.27.0", only: @test_envs},
       {:gettext, "~> 0.22"},
-      {:decimal, "~> 2.0"},
+      {:decimal, "~> 3.0"},
       {:jason, "~> 1.4"},
       {:jose, "~> 1.11"},
       {:plug_cowboy, "~> 2.0"},
@@ -127,8 +126,8 @@ defmodule Glific.MixProject do
       {:certifi, "~> 2.15", override: true},
       {:tesla, "~> 1.5"},
       {:oban, "~> 2.19"},
-      {:oban_web, "~> 2.11", only: @oban_envs},
-      {:oban_pro, "~> 1.5", repo: "oban", only: @oban_envs},
+      {:oban_web, "~> 2.13", only: @oban_envs},
+      {:oban_pro, "~> 1.8", repo: "oban", only: @oban_envs},
       {:faker, "~> 0.13"},
       {:mock, "~> 0.3", only: [:dev | @test_envs]},
       {:excoveralls, "~> 0.15", only: @test_envs},
@@ -183,7 +182,7 @@ defmodule Glific.MixProject do
       {:ex_audit, "~> 0.10"},
       {:req, "~> 0.7"},
       {:req_ssrf, "~> 0.2.0"},
-      {:req_llm, "~> 1.21"}
+      {:req_llm, "~> 1.33"}
     ]
   end
 
