@@ -81,8 +81,7 @@ docs: |
 
   - The OTP is wrong, expired, unknown or blocked: `{ "key": "OTP", "message": "incorrect_code" }`
     (or `code_expired`, `does_not_exist`, `attempt_blocked`).
-  - `password` without `otp`:
-    `{ "key": "password_confirmation", "message": "Password_confirmation: can't be blank" }`.
+  - `password` with a missing or empty `otp`: `{ "key": "OTP", "message": "required" }`.
   - An invalid email: `{ "key": "email", "message": "Email: has invalid format" }`.
 
   A user without the staff role gets a top-level `Unauthorized` error.
