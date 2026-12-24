@@ -33,7 +33,7 @@ docs: |
   | --------------- | ------ | -------- | ------------------------------------------------------------------------- |
   | `user.name`     | String | Yes      | Display name.                                                             |
   | `user.phone`    | String | Yes      | The phone the OTP was sent to.                                            |
-  | `user.password` | String | Yes      | 12 to 30 characters, with a lower-case and an upper-case letter, a number and a special character (anything but a letter, digit or space). Must not contain the phone number or the user's name (the full name or any word of 4+ letters, ignoring case). |
+  | `user.password` | String | Yes      | 12 to 30 printable ASCII characters (English letters, digits, spaces and keyboard symbols), with a lower-case and an upper-case letter, a number and a symbol. Must not contain the phone number or the user's name (the full name or any word of 4+ letters, ignoring case). |
   | `user.otp`      | String | Yes      | The code from WhatsApp.                                                   |
 
   ## Example response

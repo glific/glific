@@ -32,7 +32,7 @@ docs: |
   | `phone`             | String | Yes      | The phone sent to **Request a trial account**, in the same format. |
   | `otp`               | String | Yes      | The code from the mail.                                           |
   | `username`          | String | Yes      | Name of the new user and contact.                                 |
-  | `password`          | String | Yes      | Password of the new admin user. 12 to 30 characters, with a lower-case and an upper-case letter, a number and a special character (anything but a letter, digit or space). Must not contain `phone` or `username` (the full name or any word of 4+ letters, ignoring case). |
+  | `password`          | String | Yes      | Password of the new admin user. 12 to 30 printable ASCII characters (English letters, digits, spaces and keyboard symbols), with a lower-case and an upper-case letter, a number and a symbol. Must not contain `phone` or `username` (the full name or any word of 4+ letters, ignoring case). |
   | `email`             | String | No       | Used in the mail to the team when no trial account is free.       |
   | `organization_name` | String | No       | Used in the mail to the team when no trial account is free.       |
 

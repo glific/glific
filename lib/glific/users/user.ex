@@ -73,6 +73,7 @@ defmodule Glific.Users.User do
     {~r/[0-9]/, "must contain at least one digit"},
     {~r/[^\p{L}\p{N}\s]/u, "must contain at least one special character"}
   ]
+  @printable_ascii ~r/\A[\x20-\x7E]*\z/
   @min_identity_fragment_length 4
   @phone_local_number_length 10
 
@@ -189,6 +190,10 @@ defmodule Glific.Users.User do
           max: @password_max_length
         )
         |> validate_password_characters(password)
+        |> Changeset.validate_format(:password, @printable_ascii,
+          message: "can only contain English letters, numbers, spaces and keyboard symbols",
+          validation: :password_strength
+        )
         |> validate_password_excludes(password, :phone, phone_fragments(changeset))
         |> validate_password_excludes(password, :name, name_fragments(changeset))
         |> validate_password_differs(password)

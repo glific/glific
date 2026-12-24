@@ -348,12 +348,49 @@ defmodule Glific.UsersTest do
       assert password_errors("Secret 123456") == ["must contain at least one special character"]
     end
 
-    test "create_user/1 does not count non-ASCII letters or spaces as special characters" do
-      assert password_errors("Abcdefghij1é") == ["must contain at least one special character"]
+    test "create_user/1 allows only printable ASCII characters" do
+      message = "can only contain English letters, numbers, spaces and keyboard symbols"
 
-      assert password_errors("Abcdefghij1\u00A0") == [
-               "must contain at least one special character"
-             ]
+      assert {:ok, _user} =
+               create_user_with(%{
+                 phone: "919876543213",
+                 password: "Secret 12345!",
+                 password_confirmation: "Secret 12345!"
+               })
+
+      assert {:ok, _user} =
+               create_user_with(%{
+                 phone: "919876543211",
+                 password: ~S|Aa1 !"#$%&'()*+,-./:;<=>?@[|,
+                 password_confirmation: ~S|Aa1 !"#$%&'()*+,-./:;<=>?@[|
+               })
+
+      assert {:ok, _user} =
+               create_user_with(%{
+                 phone: "919876543212",
+                 password: ~S/Aa1\]^_`{|}~xxxx/,
+                 password_confirmation: ~S/Aa1\]^_`{|}~xxxx/
+               })
+
+      for character <- [
+            "é",
+            "e\u0301",
+            "€",
+            "😀",
+            "किरण",
+            "\t",
+            "\n",
+            "\u00A0",
+            "\u200B",
+            <<0>>,
+            <<127>>
+          ] do
+        assert password_errors(@strong_password <> character) == [message]
+      end
+    end
+
+    test "create_user/1 does not count spaces as special characters" do
+      assert password_errors("Secret 123456") == ["must contain at least one special character"]
     end
 
     test "create_user/1 lists every failed rule together" do
@@ -490,7 +527,7 @@ defmodule Glific.UsersTest do
       identity = %{name: "Priya Sharma", phone: "919876543210"}
 
       assert :ok = Users.check_password(@strong_password, identity)
-      assert :ok = Users.check_password("Abcdefghij1€", identity)
+      assert :ok = Users.check_password("Abcdefghij1~", identity)
       assert :ok = Users.check_password(@strong_password, %{name: "Priya Sharma"})
       assert {:error, changeset} = Users.check_password("Sharma@Pass123", identity)
       assert errors_on(changeset).password == ["must not contain your name"]
