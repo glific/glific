@@ -98,7 +98,8 @@ defmodule Glific.Partners.Credential do
         {:ok, secrets}
 
       {_secrets, true} ->
-        {:error, "A secret changed after this page was loaded. Reload the page and save again."}
+        {:error,
+         "A secret still has the ******** mask in it. To change it, clear the field and type the whole new value. If you didn't edit it, reload the page and save again."}
     end
   end
 
@@ -117,7 +118,7 @@ defmodule Glific.Partners.Credential do
   defp mask_value(value) when is_boolean(value) or is_nil(value), do: value
   defp mask_value(_value), do: @mask
 
-  # Returns the restored value and whether a mask in it matched no stored secret.
+  # Returns the restored value and whether a mask in it, edited or stale, matched no stored secret.
   @spec restore(any(), any()) :: {any(), boolean()}
   defp restore(value, stored) do
     cond do
@@ -201,8 +202,7 @@ defmodule Glific.Partners.Credential do
   end
 
   @spec mask?(any()) :: boolean()
-  defp mask?(value) when is_binary(value),
-    do: value == @mask or (String.starts_with?(value, @mask) and String.length(value) == 12)
+  defp mask?(value) when is_binary(value), do: String.starts_with?(value, @mask)
 
   defp mask?(_value), do: false
 

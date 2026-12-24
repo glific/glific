@@ -223,7 +223,7 @@ defmodule GlificWeb.Schema.CredentialTest do
         }
       )
 
-    assert get_in(query_data, [:errors, Access.at(0), :message]) =~ "Reload the page"
+    assert get_in(query_data, [:errors, Access.at(0), :message]) =~ "reload the page"
 
     {:ok, credential} =
       Glific.Partners.get_credential(%{

@@ -12,7 +12,7 @@ defmodule Glific.Partners.CredentialTest do
     "jwt_signature_secrets" => [%{"name" => "Signing secret", "secret" => @signing_secret}]
   }
 
-  @stale_error "A secret changed after this page was loaded. Reload the page and save again."
+  @stale_error "A secret still has the ******** mask in it. To change it, clear the field and type the whole new value. If you didn't edit it, reload the page and save again."
 
   describe "mask_secrets/2" do
     test "masks strings, numbers and nested values, keeping booleans" do
@@ -106,6 +106,13 @@ defmodule Glific.Partners.CredentialTest do
       secrets = %{"api_key" => "********old1"}
 
       assert Credential.unmask_secrets(secrets, stored_secrets) == {:error, @stale_error}
+    end
+
+    test "refuses a mask with text typed after it" do
+      stored_secrets = %{"token" => "df"}
+
+      assert Credential.unmask_secrets(%{"token" => "********aaa"}, stored_secrets) ==
+               {:error, @stale_error}
     end
 
     test "refuses a mask when no secrets are stored" do
