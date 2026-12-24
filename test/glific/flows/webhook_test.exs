@@ -114,7 +114,7 @@ defmodule Glific.Flows.WebhookTest do
         headers: %{"Accept" => "application/json"},
         method: "GET",
         url: "https://example.com/webhook",
-        body: Jason.encode!(%{custom_key: "custom_value"})
+        body: Jason.encode!(@action_body)
       }
 
       assert Webhook.execute(action, context) == nil
@@ -578,6 +578,52 @@ defmodule Glific.Flows.WebhookTest do
 
       assert webhook_log.status_code == 200
       assert webhook_log.response_json == %{"ok" => "yes"}
+    end
+
+    test "GET builds the same query string Tesla.build_url built", %{context: context} do
+      test_pid = self()
+
+      Req.Test.stub(Webhook, fn conn ->
+        send(test_pid, {:query, conn.query_string})
+        Plug.Conn.send_resp(conn, 200, Jason.encode!(%{"ok" => "yes"}))
+      end)
+
+      url = "https://example.com/hook?static=1"
+      body = %{"name" => "Asha Rao", "score" => 31, "static" => "2", "tags" => ["a", "b"]}
+      run_webhook(context, "GET", url, body)
+
+      assert_received {:query, query_string}
+
+      expected_url =
+        Tesla.build_url(url, Enum.into(Map.put(body, "organization_id", 1), []))
+
+      assert "https://example.com/hook?" <> query_string == expected_url
+    end
+
+    test "GET sends nested values as key[inner] query parameters", %{context: context} do
+      test_pid = self()
+
+      Req.Test.stub(Webhook, fn conn ->
+        send(test_pid, {:query, conn.query_string})
+        Plug.Conn.send_resp(conn, 200, Jason.encode!(%{"ok" => "yes"}))
+      end)
+
+      webhook_log =
+        run_webhook(context, "GET", "https://example.com/hook", %{
+          "address" => %{"city" => "Pune", "pin" => 411_001},
+          "orders" => [%{"id" => 7}]
+        })
+
+      assert_received {:query, query_string}
+
+      assert URI.decode_query(query_string) == %{
+               "address[city]" => "Pune",
+               "address[pin]" => "411001",
+               "orders[][id]" => "7",
+               "organization_id" => "1"
+             }
+
+      assert webhook_log.status_code == 200
     end
 
     test "POST sends the body and headers to a public address", %{context: context} do

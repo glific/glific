@@ -219,11 +219,8 @@ defmodule Glific.Flows.Webhook do
   defp do_action("post", url, body, headers),
     do: public_request(:post, url, headers, body)
 
-  # Tesla.build_url keeps the nested `a[b]=c` query encoding webhooks have always sent.
-  defp do_action("get", url, body, headers) do
-    query = Enum.into(Jason.decode!(body), [])
-    public_request(:get, Tesla.build_url(url, query), headers, nil)
-  end
+  defp do_action("get", url, body, headers),
+    do: public_request(:get, query_url(url, Jason.decode!(body)), headers, nil)
 
   defp do_action("function", function, fields, headers) do
     {
@@ -388,6 +385,25 @@ defmodule Glific.Flows.Webhook do
         {:error, :unknown, "Webhook response body could not be decoded"}
     end
   end
+
+  # Appended to any query already in the URL, never replacing it. Lists become `key[]=a&key[]=b`,
+  # as Tesla encoded them, and nested maps become `key[inner]=value`.
+  @spec query_url(String.t(), map()) :: String.t()
+  defp query_url(url, params) when params == %{}, do: url
+
+  defp query_url(url, params) do
+    separator = if String.contains?(url, "?"), do: "&", else: "?"
+    url <> separator <> URI.encode_query(Enum.flat_map(params, &query_pairs/1))
+  end
+
+  @spec query_pairs({String.t(), any()}) :: [{String.t(), any()}]
+  defp query_pairs({key, value}) when is_map(value),
+    do: Enum.flat_map(value, fn {inner, item} -> query_pairs({"#{key}[#{inner}]", item}) end)
+
+  defp query_pairs({key, value}) when is_list(value),
+    do: Enum.flat_map(value, &query_pairs({"#{key}[]", &1}))
+
+  defp query_pairs(pair), do: [pair]
 
   # ReqSSRF checks the URL and PinnedAdapter connects only to the public address it resolved, so a
   # flow cannot reach loopback, private networks or cloud metadata, even through DNS rebinding.
