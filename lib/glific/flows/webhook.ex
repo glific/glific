@@ -250,14 +250,14 @@ defmodule Glific.Flows.Webhook do
 
   # A failed Oban insert can carry the job changeset or job args, and the args hold
   # the outbound webhook headers (including the signature). Format only a bounded
-  # error kind or the changeset's field errors so credentials never reach Logger,
-  # AppSignal or webhook_logs.error.
+  # error kind (an atom, or the names of the changeset fields that failed) so neither
+  # credentials nor request data reach Logger, AppSignal or webhook_logs.error.
+  # Binary reasons and field error messages are not echoed.
   @spec enqueue_failure_reason(term()) :: String.t()
-  defp enqueue_failure_reason({:error, %Ecto.Changeset{errors: errors}}), do: inspect(errors)
+  defp enqueue_failure_reason({:error, %Ecto.Changeset{errors: errors}}),
+    do: "invalid fields #{inspect(Keyword.keys(errors))}"
 
-  defp enqueue_failure_reason({:error, reason})
-       when is_atom(reason) or is_binary(reason) or is_integer(reason),
-       do: inspect(reason)
+  defp enqueue_failure_reason({:error, reason}) when is_atom(reason), do: inspect(reason)
 
   defp enqueue_failure_reason({:error, reason})
        when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)),
