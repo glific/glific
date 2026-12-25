@@ -63,17 +63,21 @@ defmodule Glific.Flows.Webhook do
   @doc """
   Execute a webhook action, could be either get or post for now
   """
-  @spec execute(Action.t(), FlowContext.t()) :: nil
+  @spec execute(Action.t(), FlowContext.t()) :: nil | {:error, String.t()}
   def execute(action, context) do
     Glific.Metrics.increment("Webhook", context.organization_id)
 
-    case String.downcase(action.method) do
-      "get" -> method(action, context)
-      "post" -> method(action, context)
-      "function" -> method(action, context)
-    end
+    result =
+      case String.downcase(action.method) do
+        "get" -> method(action, context)
+        "post" -> method(action, context)
+        "function" -> method(action, context)
+      end
 
-    nil
+    case result do
+      {:error, _reason} = error -> error
+      _ -> nil
+    end
   end
 
   @doc "Record that the flow stopped waiting for this async webhook's callback."
@@ -151,29 +155,61 @@ defmodule Glific.Flows.Webhook do
     |> WebhookLog.update_webhook_log(attrs)
   end
 
-  @spec method(Action.t(), FlowContext.t()) :: nil
+  @blank_url_error "Webhook URL can't be blank"
+
+  @spec method(Action.t(), FlowContext.t()) :: nil | {:error, String.t()}
   defp method(action, context) do
     case Request.create_body(context, action.body) do
       {:error, message} ->
-        action
-        |> Request.create_log(%{}, action.headers, context)
-        |> update_log(message)
+        record_enqueue_failure(action, context, %{}, action.headers, message)
+        {:error, message}
 
       {map, body} ->
         do_oban(action, context, {map, body})
     end
-
-    nil
   end
 
-  @spec do_oban(Action.t(), FlowContext.t(), tuple()) :: any
+  @spec do_oban(Action.t(), FlowContext.t(), tuple()) :: nil | {:error, String.t()}
   defp do_oban(action, context, {map, body}) do
     parsed_attrs = Request.parse_header_and_url(action, context)
 
     headers = Request.add_signature(parsed_attrs.header, context.organization_id, body)
     action = Map.put(action, :url, parsed_attrs.url)
-    webhook_log = Request.create_log(action, map, parsed_attrs.header, context)
 
+    # FUNCTION nodes use `url` as the function name; GET/POST use it as the HTTP URL.
+    # A blank value is a flow-author misconfiguration. create_log/4 persists a sentinel URL
+    # so MessageWorker does not MatchError; the Oban job then fails and takes Failure.
+    case Request.create_log(action, map, parsed_attrs.header, context) do
+      {:ok, webhook_log} ->
+        if Request.blank_url?(parsed_attrs.url) do
+          update_log(webhook_log, @blank_url_error)
+        end
+
+        case insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log) do
+          {:ok, _job} ->
+            nil
+
+          {:error, reason} ->
+            update_log(webhook_log, reason)
+            {:error, reason}
+        end
+
+      {:error, changeset} ->
+        reason = "Failed to create webhook log: #{inspect(changeset.errors)}"
+        Glific.log_error(reason, false)
+        {:error, reason}
+    end
+  end
+
+  @spec insert_webhook_job(
+          Action.t(),
+          FlowContext.t(),
+          String.t(),
+          map(),
+          map(),
+          WebhookLog.t()
+        ) :: {:ok, any()} | {:error, String.t()}
+  defp insert_webhook_job(action, context, body, headers, parsed_attrs, webhook_log) do
     payload =
       %{
         method: String.downcase(action.method),
@@ -206,26 +242,68 @@ defmodule Glific.Flows.Webhook do
         {:ok, response}
 
       response ->
+        reason = "Failed to enqueue webhook job: #{enqueue_failure_reason(response)}"
+        Glific.log_error(reason, true)
+        {:error, reason}
+    end
+  end
+
+  # A failed Oban insert can carry the job changeset or job args, and the args hold
+  # the outbound webhook headers (including the signature). Format only a bounded
+  # error kind (an atom, or the names of the changeset fields that failed) so neither
+  # credentials nor request data reach Logger, AppSignal or webhook_logs.error.
+  # Binary reasons and field error messages are not echoed.
+  @spec enqueue_failure_reason(term()) :: String.t()
+  defp enqueue_failure_reason({:error, %Ecto.Changeset{errors: errors}}),
+    do: "invalid fields #{inspect(Keyword.keys(errors))}"
+
+  defp enqueue_failure_reason({:error, reason}) when is_atom(reason), do: inspect(reason)
+
+  defp enqueue_failure_reason({:error, reason})
+       when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)),
+       do: inspect(elem(reason, 0))
+
+  defp enqueue_failure_reason(_response), do: "unknown error"
+
+  # Persists the failure on a webhook log when possible. Uses the sentinel URL from
+  # Request.create_log/4 so a blank action URL still produces an auditable row.
+  @spec record_enqueue_failure(Action.t(), FlowContext.t(), map(), map(), String.t()) :: :ok
+  defp record_enqueue_failure(action, context, body, headers, reason) do
+    case Request.create_log(action, body, headers, context) do
+      {:ok, webhook_log} ->
+        update_log(webhook_log, reason)
+        :ok
+
+      {:error, changeset} ->
         Glific.log_error(
-          "something wrong while inserting webhook node. ",
-          true
+          "#{reason}; also failed creating webhook log: #{inspect(changeset.errors)}",
+          false
         )
 
-        response
+        :ok
     end
   end
 
   @spec do_action(String.t(), String.t(), map() | String.t(), list()) :: any
-  defp do_action("post", url, body, headers),
+  defp do_action(method, url, body, headers) do
+    if Request.blank_url?(url) do
+      {:error, @blank_url_error}
+    else
+      do_action_dispatch(method, url, body, headers)
+    end
+  end
+
+  @spec do_action_dispatch(String.t(), String.t(), map() | String.t(), list()) :: any
+  defp do_action_dispatch("post", url, body, headers),
     do: public_request(:post, url, headers, body)
 
   # Tesla.build_url keeps the nested `a[b]=c` query encoding webhooks have always sent.
-  defp do_action("get", url, body, headers) do
+  defp do_action_dispatch("get", url, body, headers) do
     query = Enum.into(Jason.decode!(body), [])
     public_request(:get, Tesla.build_url(url, query), headers, nil)
   end
 
-  defp do_action("function", function, fields, headers) do
+  defp do_action_dispatch("function", function, fields, headers) do
     {
       :ok,
       :function,
