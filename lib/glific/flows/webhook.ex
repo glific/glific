@@ -242,11 +242,28 @@ defmodule Glific.Flows.Webhook do
         {:ok, response}
 
       response ->
-        reason = "Failed to enqueue webhook job: #{SafeLog.safe_inspect(response)}"
+        reason = "Failed to enqueue webhook job: #{enqueue_failure_reason(response)}"
         Glific.log_error(reason, true)
         {:error, reason}
     end
   end
+
+  # A failed Oban insert can carry the job changeset or job args, and the args hold
+  # the outbound webhook headers (including the signature). Format only a bounded
+  # error kind or the changeset's field errors so credentials never reach Logger,
+  # AppSignal or webhook_logs.error.
+  @spec enqueue_failure_reason(term()) :: String.t()
+  defp enqueue_failure_reason({:error, %Ecto.Changeset{errors: errors}}), do: inspect(errors)
+
+  defp enqueue_failure_reason({:error, reason})
+       when is_atom(reason) or is_binary(reason) or is_integer(reason),
+       do: inspect(reason)
+
+  defp enqueue_failure_reason({:error, reason})
+       when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)),
+       do: inspect(elem(reason, 0))
+
+  defp enqueue_failure_reason(_response), do: "unknown error"
 
   # Persists the failure on a webhook log when possible. Uses the sentinel URL from
   # Request.create_log/4 so a blank action URL still produces an auditable row.
