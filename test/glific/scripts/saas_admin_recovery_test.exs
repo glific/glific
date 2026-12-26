@@ -35,6 +35,27 @@ defmodule Glific.Scripts.SaasAdminRecoveryTest do
 
       assert ids == [keep.id]
     end
+
+    test "an empty ids list selects nothing rather than everything" do
+      saas_admin(%{phone: @current_phone})
+
+      assert SaasAdminRecovery.audit(@current_phone, ids: []) == []
+    end
+  end
+
+  describe "audit_summary/2" do
+    test "lists live organizations that have no matching SaaS admin" do
+      admin = saas_admin(%{phone: @current_phone})
+      without_admin = Fixtures.organization_fixture(%{name: "No Admin Org"})
+
+      output = capture_io(fn -> SaasAdminRecovery.audit_summary(@current_phone) end)
+
+      unmatched = output |> String.split("no matching SaaS admin") |> List.last()
+
+      assert output =~ "no matching SaaS admin"
+      assert unmatched =~ "org #{without_admin.id} ("
+      refute unmatched =~ "org #{admin.organization_id} ("
+    end
   end
 
   describe "reset_passwords/2" do

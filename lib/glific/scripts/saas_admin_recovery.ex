@@ -25,7 +25,8 @@ defmodule Glific.Scripts.SaasAdminRecovery do
   Options for the mutating functions:
   * `name_match:` — override the default name substring.
   * `ids:` — restrict the run to this list of user ids (copy them from the audit). Binding the
-    apply to the exact ids you reviewed is the safest way to run it.
+    apply to the exact ids you reviewed is the safest way to run it. Omitting `ids:` runs every
+    matched account; an empty list selects nothing.
 
   Each account's result (including the new password) is printed as soon as it is applied, so an
   interruption never loses a password that was already set. A failure on one account is reported
@@ -53,7 +54,7 @@ defmodule Glific.Scripts.SaasAdminRecovery do
   @spec audit(String.t(), keyword()) :: [map()]
   def audit(current_phone, opts \\ []) do
     name_match = Keyword.get(opts, :name_match, @default_name_match)
-    ids = Keyword.get(opts, :ids, [])
+    ids = Keyword.get(opts, :ids)
     org_names = organization_names()
 
     name_match
@@ -76,6 +77,7 @@ defmodule Glific.Scripts.SaasAdminRecovery do
   def audit_summary(current_phone, opts \\ []) do
     report = audit(current_phone, opts)
     {reset, migrate} = Enum.split_with(report, & &1.on_current_number)
+    unmatched = organizations_without_match(report)
 
     IO.puts("Matching name: #{Keyword.get(opts, :name_match, @default_name_match)}")
     IO.puts("Matched accounts: #{length(report)}")
@@ -83,6 +85,8 @@ defmodule Glific.Scripts.SaasAdminRecovery do
     Enum.each(reset, &IO.puts(describe(&1)))
     IO.puts("\n-- on an old number (migrate_old_numbers) --")
     Enum.each(migrate, &IO.puts(describe(&1)))
+    IO.puts("\n-- no matching SaaS admin (needs manual recovery): #{length(unmatched)} --")
+    Enum.each(unmatched, fn {id, name} -> IO.puts("org #{id} (#{name})") end)
     :ok
   end
 
@@ -190,7 +194,7 @@ defmodule Glific.Scripts.SaasAdminRecovery do
 
     case reset_password(user, password) do
       {:ok, _user} ->
-        GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
+        clear_sessions(user)
         {:ok, password}
 
       {:error, changeset} ->
@@ -222,7 +226,7 @@ defmodule Glific.Scripts.SaasAdminRecovery do
 
     case result do
       {:ok, moved} ->
-        GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, moved)
+        clear_sessions(moved)
         {:ok, password}
 
       {:error, message} ->
@@ -230,6 +234,22 @@ defmodule Glific.Scripts.SaasAdminRecovery do
     end
   rescue
     exception -> {:error, Exception.message(exception)}
+  end
+
+  # The password is already saved by this point, so a failure clearing sessions must not lose it:
+  # keep the password and warn that old sessions may still be active.
+  @spec clear_sessions(User.t()) :: :ok
+  defp clear_sessions(user) do
+    GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
+    :ok
+  rescue
+    exception ->
+      IO.puts(
+        "WARNING org #{user.organization_id} (#{user.phone}): password was reset but clearing " <>
+          "old sessions failed (#{Exception.message(exception)}); old sessions may still be active"
+      )
+
+      :ok
   end
 
   @spec relink(User.t(), String.t(), Contact.t()) :: {:ok, User.t()} | {:error, Changeset.t()}
@@ -274,13 +294,13 @@ defmodule Glific.Scripts.SaasAdminRecovery do
   @spec candidates(String.t(), keyword()) :: [User.t()]
   defp candidates(_current_phone, opts) do
     name_match = Keyword.get(opts, :name_match, @default_name_match)
-    ids = Keyword.get(opts, :ids, [])
+    ids = Keyword.get(opts, :ids)
     admin_users(name_match, ids)
   end
 
   # Both conditions: glific_admin role AND a name match, so a display name alone cannot select an
-  # account. `ids` narrows further to a reviewed list.
-  @spec admin_users(String.t(), [non_neg_integer()]) :: [User.t()]
+  # account. A non-nil `ids` narrows further to a reviewed list; an empty list selects nothing.
+  @spec admin_users(String.t(), [non_neg_integer()] | nil) :: [User.t()]
   defp admin_users(name_match, ids) do
     pattern = "%" <> escape_like(name_match) <> "%"
 
@@ -291,8 +311,8 @@ defmodule Glific.Scripts.SaasAdminRecovery do
     |> Repo.all(skip_organization_id: true)
   end
 
-  @spec restrict_ids(Ecto.Query.t(), [non_neg_integer()]) :: Ecto.Query.t()
-  defp restrict_ids(query, []), do: query
+  @spec restrict_ids(Ecto.Query.t(), [non_neg_integer()] | nil) :: Ecto.Query.t()
+  defp restrict_ids(query, nil), do: query
   defp restrict_ids(query, ids), do: where(query, [u], u.id in ^ids)
 
   @spec escape_like(String.t()) :: String.t()
@@ -320,10 +340,18 @@ defmodule Glific.Scripts.SaasAdminRecovery do
     |> List.to_string()
   end
 
+  # Rejection sampling: discard bytes in the final partial block of 256 so every char is equally
+  # likely, instead of `rem(byte, length)` favouring the first `rem(256, length)` characters.
   @spec random_char(charlist()) :: char()
   defp random_char(charset) do
+    length = length(charset)
+    Enum.at(charset, rem(unbiased_byte(256 - rem(256, length)), length))
+  end
+
+  @spec unbiased_byte(pos_integer()) :: non_neg_integer()
+  defp unbiased_byte(ceiling) do
     <<byte>> = :crypto.strong_rand_bytes(1)
-    Enum.at(charset, rem(byte, length(charset)))
+    if byte < ceiling, do: byte, else: unbiased_byte(ceiling)
   end
 
   @spec changeset_message(Changeset.t()) :: String.t()
@@ -354,6 +382,16 @@ defmodule Glific.Scripts.SaasAdminRecovery do
     )
 
     :ok
+  end
+
+  # Live organizations that no matched account covers — these need manual recovery.
+  @spec organizations_without_match([map()]) :: [{non_neg_integer(), String.t()}]
+  defp organizations_without_match(report) do
+    matched = MapSet.new(report, & &1.organization_id)
+
+    organization_names()
+    |> Enum.reject(fn {id, _name} -> MapSet.member?(matched, id) end)
+    |> Enum.sort()
   end
 
   @spec organization_names() :: %{optional(non_neg_integer()) => String.t()}
