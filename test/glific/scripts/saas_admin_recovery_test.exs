@@ -3,94 +3,106 @@ defmodule Glific.Scripts.SaasAdminRecoveryTest do
 
   import ExUnit.CaptureIO
 
-  alias Glific.{Fixtures, Repo, Scripts.SaasAdminRecovery, Users.User}
+  alias Glific.{Fixtures, Partners.Saas, Repo, Scripts.SaasAdminRecovery, Users.User}
 
-  @current_phone "919111111111"
-  @old_phone "919000000001"
+  # A fresh org avoids colliding with the SaaS admin that DataCase seeds into org 1.
+  defp new_org,
+    do:
+      Fixtures.organization_fixture(%{name: "Recovery Org #{System.unique_integer([:positive])}"})
 
-  defp saas_admin(attrs) do
-    Fixtures.user_fixture(Map.merge(%{name: "SaaS Admin", roles: ["glific_admin"]}, attrs))
+  defp user_in(org, name, phone) do
+    contact = Fixtures.contact_fixture(%{organization_id: org.id, name: name, phone: phone})
+
+    Fixtures.user_fixture(%{
+      organization_id: org.id,
+      name: name,
+      phone: phone,
+      contact_id: contact.id
+    })
   end
 
-  describe "identity filtering" do
-    test "matches only accounts with both the glific_admin role and the name" do
-      admin = saas_admin(%{phone: @current_phone})
-      _wrong_name = saas_admin(%{phone: "919000000002", name: "Program Manager"})
+  defp saas_admin_in(org, phone), do: user_in(org, "SaaS Admin", phone)
 
-      _wrong_role =
-        Fixtures.user_fixture(%{phone: "919000000003", name: "SaaS Admin", roles: ["admin"]})
+  defp status_for(report, organization_id) do
+    Enum.find(report, &(&1.organization_id == organization_id)).status
+  end
 
-      ids = SaasAdminRecovery.audit(@current_phone) |> Enum.map(& &1.id)
+  describe "audit/1" do
+    test "classifies an org with a SaaS admin already on the current number as on_current" do
+      org = new_org()
+      saas_admin_in(org, Saas.phone())
 
-      assert ids == [admin.id]
+      assert status_for(SaasAdminRecovery.audit(org_ids: [org.id]), org.id) == :on_current
     end
 
-    test "ids option narrows to the reviewed accounts" do
-      keep = saas_admin(%{phone: @current_phone})
-      _other = saas_admin(%{phone: "919000000004"})
+    test "classifies an org whose SaaS admin is on an old number as migrate" do
+      org = new_org()
+      saas_admin_in(org, "919000000001")
 
-      ids = SaasAdminRecovery.audit(@current_phone, ids: [keep.id]) |> Enum.map(& &1.id)
-
-      assert ids == [keep.id]
+      assert status_for(SaasAdminRecovery.audit(org_ids: [org.id]), org.id) == :migrate
     end
 
-    test "an empty ids list selects nothing rather than everything" do
-      saas_admin(%{phone: @current_phone})
+    test "classifies an org with no SaaS admin as missing" do
+      org = new_org()
 
-      assert SaasAdminRecovery.audit(@current_phone, ids: []) == []
+      assert status_for(SaasAdminRecovery.audit(org_ids: [org.id]), org.id) == :missing
+    end
+
+    test "does not match an NGO user by role alone" do
+      org = new_org()
+      user_in(org, "Program Manager", "919000000002")
+
+      assert status_for(SaasAdminRecovery.audit(org_ids: [org.id]), org.id) == :missing
     end
   end
 
-  describe "audit_summary/2" do
-    test "lists live organizations that have no matching SaaS admin" do
-      admin = saas_admin(%{phone: @current_phone})
-      without_admin = Fixtures.organization_fixture(%{name: "No Admin Org"})
-
-      output = capture_io(fn -> SaasAdminRecovery.audit_summary(@current_phone) end)
-
-      unmatched = output |> String.split("no matching SaaS admin") |> List.last()
-
-      assert output =~ "no matching SaaS admin"
-      assert unmatched =~ "org #{without_admin.id} ("
-      refute unmatched =~ "org #{admin.organization_id} ("
-    end
-  end
-
-  describe "migrate_old_numbers/2" do
+  describe "recover/1 migrate" do
     test "dry run does not move the account" do
-      admin = saas_admin(%{phone: @old_phone})
+      org = new_org()
+      admin = saas_admin_in(org, "919000000001")
 
-      output = capture_io(fn -> SaasAdminRecovery.migrate_old_numbers(@current_phone) end)
+      output = capture_io(fn -> SaasAdminRecovery.recover(org_ids: [org.id]) end)
 
-      assert Repo.get!(User, admin.id).phone == @old_phone
+      assert Repo.get!(User, admin.id).phone == "919000000001"
+      assert output =~ "would MIGRATE"
       assert output =~ "DRY RUN"
     end
 
-    test "apply moves the account to the current number without touching the password" do
-      admin = saas_admin(%{phone: @old_phone})
+    test "apply moves the account onto the current number without touching the password" do
+      org = new_org()
+      admin = saas_admin_in(org, "919000000001")
       before_hash = Repo.get!(User, admin.id).password_hash
 
-      capture_io(fn -> SaasAdminRecovery.migrate_old_numbers(@current_phone, dry_run: false) end)
+      capture_io(fn -> SaasAdminRecovery.recover(org_ids: [org.id], dry_run: false) end)
 
       moved = Repo.get!(User, admin.id)
-      assert moved.phone == @current_phone
+      assert moved.phone == Saas.phone()
       assert moved.password_hash == before_hash
     end
+  end
 
-    test "skips a second same-org account instead of crashing on the unique phone index" do
-      first = saas_admin(%{phone: @old_phone})
-      second = saas_admin(%{phone: "919000000009"})
+  describe "recover/1 already current" do
+    test "leaves an account already on the current number untouched" do
+      org = new_org()
+      admin = saas_admin_in(org, Saas.phone())
+      before_hash = Repo.get!(User, admin.id).password_hash
 
-      output =
-        capture_io(fn ->
-          SaasAdminRecovery.migrate_old_numbers(@current_phone, dry_run: false)
-        end)
+      output = capture_io(fn -> SaasAdminRecovery.recover(org_ids: [org.id], dry_run: false) end)
 
-      phones = [Repo.get!(User, first.id).phone, Repo.get!(User, second.id).phone]
+      assert Repo.get!(User, admin.id).phone == Saas.phone()
+      assert Repo.get!(User, admin.id).password_hash == before_hash
+      assert output =~ "already on current number"
+    end
+  end
 
-      assert @current_phone in phones
-      assert @old_phone in phones or "919000000009" in phones
-      assert output =~ "SKIP conflict"
+  describe "recover/1 missing" do
+    test "dry run reports a create without inserting a user" do
+      org = new_org()
+
+      output = capture_io(fn -> SaasAdminRecovery.recover(org_ids: [org.id]) end)
+
+      assert output =~ "would CREATE"
+      assert status_for(SaasAdminRecovery.audit(org_ids: [org.id]), org.id) == :missing
     end
   end
 end
