@@ -2,14 +2,15 @@ defmodule Glific.Scripts.SaasAdminRecovery do
   @moduledoc """
   Audit and recover the SaaS admin accounts across every organization.
 
-  The SaaS admin is the user whose name matches `name_match` (default "saas admin", case
-  insensitive) — the account Tech4Dev administers each organization through. Some organizations
-  still carry an older number nobody can receive OTPs on; the current reachable number is passed in
-  at call time (never stored in the repo).
+  The SaaS admin is the user that carries the `glific_admin` role *and* whose name matches
+  `name_match` (default "saas admin", case insensitive) — the account Tech4Dev administers each
+  organization through. Both conditions must hold, so an NGO's own user cannot be caught by a
+  display name alone. Some organizations still carry an older number nobody can receive OTPs on;
+  the current reachable number is passed in at call time and never stored in the repo.
 
   Run from an IEx console on the target environment. Start with `audit_summary/2`, which only
-  reads and also prints each matched account's roles so you can confirm the name match caught the
-  right users:
+  reads and prints the id, name, roles and phone of every matched account so you can confirm the
+  match caught the right users before changing anything:
 
       iex> Glific.Scripts.SaasAdminRecovery.audit_summary("<current admin phone>")
 
@@ -21,252 +22,350 @@ defmodule Glific.Scripts.SaasAdminRecovery do
       iex> Glific.Scripts.SaasAdminRecovery.migrate_old_numbers("<current admin phone>")
       iex> Glific.Scripts.SaasAdminRecovery.migrate_old_numbers("<current admin phone>", dry_run: false)
 
-  Pass a different name with the `name_match` option if the accounts are named otherwise, e.g.
-  `reset_passwords(phone, name_match: "glific admin", dry_run: false)`.
+  Options for the mutating functions:
+  * `name_match:` — override the default name substring.
+  * `ids:` — restrict the run to this list of user ids (copy them from the audit). Binding the
+    apply to the exact ids you reviewed is the safest way to run it.
+
+  Each account's result (including the new password) is printed as soon as it is applied, so an
+  interruption never loses a password that was already set. A failure on one account is reported
+  and the run continues with the rest.
   """
 
   import Ecto.Query
 
   alias Ecto.Changeset
-  alias Glific.{Contacts, Partners.Organization, Repo, Users, Users.User}
+  alias Glific.{Contacts, Contacts.Contact, Partners.Organization, Repo, Users, Users.User}
 
   @pow_config [otp_app: :glific]
   @default_name_match "saas admin"
 
-  @typedoc "One organization's SaaS-admin situation."
-  @type org_report :: %{
+  @typedoc "One matched SaaS admin account."
+  @type admin :: %{
+          id: non_neg_integer(),
           organization_id: non_neg_integer(),
-          organization_name: String.t(),
-          admins: [%{id: non_neg_integer(), phone: String.t(), name: String.t(), roles: list()}],
-          on_current_number: boolean(),
-          current_number_contact_exists: boolean(),
-          current_number_user_exists: boolean()
+          phone: String.t(),
+          name: String.t(),
+          roles: list()
         }
 
-  @doc "Reads every organization's SaaS admin accounts (matched by name) and reports recovery each needs."
-  @spec audit(String.t(), String.t()) :: [org_report()]
-  def audit(current_phone, name_match \\ @default_name_match) do
-    admins_by_org = admins_by_org(name_match)
-    contacts = phone_contacts_by_org(current_phone)
-    users = phone_users_by_org(current_phone)
+  @doc "Reads every matched SaaS admin account and returns it with its org and current-number flag."
+  @spec audit(String.t(), keyword()) :: [map()]
+  def audit(current_phone, opts \\ []) do
+    name_match = Keyword.get(opts, :name_match, @default_name_match)
+    ids = Keyword.get(opts, :ids, [])
+    org_names = organization_names()
 
-    organizations()
-    |> Enum.map(fn org ->
-      admins = Map.get(admins_by_org, org.id, [])
-
+    name_match
+    |> admin_users(ids)
+    |> Enum.map(fn user ->
       %{
-        organization_id: org.id,
-        organization_name: org.name,
-        admins: admins,
-        on_current_number: Enum.any?(admins, &(&1.phone == current_phone)),
-        current_number_contact_exists: Map.has_key?(contacts, org.id),
-        current_number_user_exists: Map.has_key?(users, org.id)
+        id: user.id,
+        organization_id: user.organization_id,
+        organization_name: Map.get(org_names, user.organization_id),
+        name: user.name,
+        roles: user.roles,
+        phone: user.phone,
+        on_current_number: user.phone == current_phone
       }
     end)
   end
 
-  @doc "Prints a summary bucketing organizations by the action they need, with roles for verification."
-  @spec audit_summary(String.t(), String.t()) :: :ok
-  def audit_summary(current_phone, name_match \\ @default_name_match) do
-    report = audit(current_phone, name_match)
+  @doc "Prints every matched account with id/name/roles/phone, split into reset vs migrate buckets."
+  @spec audit_summary(String.t(), keyword()) :: :ok
+  def audit_summary(current_phone, opts \\ []) do
+    report = audit(current_phone, opts)
+    {reset, migrate} = Enum.split_with(report, & &1.on_current_number)
 
-    reset = Enum.filter(report, & &1.on_current_number)
-    with_old = Enum.filter(report, &(&1.admins != [] and not &1.on_current_number))
-    missing = Enum.filter(report, &(&1.admins == []))
-
-    IO.puts("Matching name: #{name_match}")
-    IO.puts("Organizations total: #{length(report)}")
-    IO.puts("On current number (password reset only): #{length(reset)}")
-    IO.puts("On an old number (needs migration): #{length(with_old)}")
-    IO.puts("No matching admin at all: #{length(missing)}")
-
-    IO.puts("\n-- old-number orgs (verify name/roles look right) --")
-
-    Enum.each(with_old, fn r ->
-      accounts =
-        Enum.map_join(r.admins, "; ", fn a ->
-          "#{a.name} / #{a.phone} / roles=#{Enum.join(a.roles, ",")}"
-        end)
-
-      IO.puts(
-        "org #{r.organization_id} (#{r.organization_name}): #{accounts} | " <>
-          "current-number contact exists: #{r.current_number_contact_exists}"
-      )
-    end)
-
+    IO.puts("Matching name: #{Keyword.get(opts, :name_match, @default_name_match)}")
+    IO.puts("Matched accounts: #{length(report)}")
+    IO.puts("\n-- already on current number (reset_passwords) --")
+    Enum.each(reset, &IO.puts(describe(&1)))
+    IO.puts("\n-- on an old number (migrate_old_numbers) --")
+    Enum.each(migrate, &IO.puts(describe(&1)))
     :ok
   end
 
   @doc """
-  Resets the password of every SaaS admin account already on the current number.
+  Resets the password of every matched account already on the current number.
 
-  Defaults to a dry run that changes nothing. Pass `dry_run: false` to apply, and `name_match:` to
-  override the default name. Each account gets a fresh, unique password, printed once to the
-  console — store them in a vault, they are not persisted anywhere. Existing sessions are
-  invalidated.
+  Defaults to a dry run that changes nothing. Pass `dry_run: false` to apply. Each account gets a
+  fresh, cryptographically random password, printed once as it is applied — store them in a vault,
+  they are not persisted anywhere. Existing sessions for each account are invalidated.
   """
   @spec reset_passwords(String.t(), keyword()) :: :ok
   def reset_passwords(current_phone, opts \\ []) do
     dry_run = Keyword.get(opts, :dry_run, true)
-    name_match = Keyword.get(opts, :name_match, @default_name_match)
 
-    name_match
-    |> admin_users()
+    current_phone
+    |> candidates(opts)
     |> Enum.filter(&(&1.phone == current_phone))
-    |> Enum.map(fn user ->
-      password = generate_password()
-      unless dry_run, do: do_reset_password(user, password)
-      %{organization_id: user.organization_id, phone: user.phone, password: password}
-    end)
-    |> print_credentials(dry_run)
+    |> run_each(dry_run, fn user -> safe_reset(user) end)
   end
 
   @doc """
-  Moves every old-number SaaS admin account onto the current number and resets its password.
+  Moves every matched old-number account onto the current number and resets its password.
 
-  Defaults to a dry run. Pass `dry_run: false` to apply, and `name_match:` to override the default
-  name. For each old-number account it upserts a contact for the current number in that org,
-  relinks the account to it, sets the new number, and resets the password. If the org already has a
-  user on the current number, that account is a conflict and is skipped (handle it by hand).
+  Defaults to a dry run. Pass `dry_run: false` to apply. Each account is moved in a single
+  transaction: a contact for the current number is fetched or created, the account is relinked to
+  it, its number is set and its password reset — so a failure leaves the account untouched. If the
+  org already has a user on the current number (including one moved earlier in this run), the
+  account is a conflict and is skipped.
   """
   @spec migrate_old_numbers(String.t(), keyword()) :: :ok
   def migrate_old_numbers(current_phone, opts \\ []) do
     dry_run = Keyword.get(opts, :dry_run, true)
-    name_match = Keyword.get(opts, :name_match, @default_name_match)
-    taken = phone_users_by_org(current_phone)
+    taken = current_phone |> phone_users_by_org() |> Map.keys() |> MapSet.new()
 
-    name_match
-    |> admin_users()
-    |> Enum.reject(&(&1.phone == current_phone))
-    |> Enum.map(fn user ->
-      if Map.has_key?(taken, user.organization_id) do
+    {rows, _taken} =
+      current_phone
+      |> candidates(opts)
+      |> Enum.reject(&(&1.phone == current_phone))
+      |> Enum.reduce({[], taken}, fn user, {rows, taken} ->
+        migrate_one(user, current_phone, dry_run, taken, rows)
+      end)
+
+    summarize(Enum.reverse(rows), dry_run)
+  end
+
+  @spec migrate_one(User.t(), String.t(), boolean(), MapSet.t(), [map()]) ::
+          {[map()], MapSet.t()}
+  defp migrate_one(user, current_phone, dry_run, taken, rows) do
+    cond do
+      MapSet.member?(taken, user.organization_id) ->
         IO.puts(
-          "SKIP conflict: org #{user.organization_id} already has a user on the current number; " <>
-            "old account #{user.phone} left untouched"
+          "SKIP conflict org #{user.organization_id}: a user is already on the current number"
         )
 
-        %{organization_id: user.organization_id, phone: user.phone, password: "(skipped)"}
-      else
-        password = generate_password()
-        unless dry_run, do: do_migrate(user, current_phone, password)
-        %{organization_id: user.organization_id, phone: user.phone, password: password}
-      end
-    end)
-    |> print_credentials(dry_run)
+        {[row(user, "(conflict skipped)") | rows], taken}
+
+      dry_run ->
+        IO.puts("would migrate org #{user.organization_id}: #{user.phone} -> current number")
+        {[row(user, "(dry run)") | rows], MapSet.put(taken, user.organization_id)}
+
+      true ->
+        case safe_migrate(user, current_phone) do
+          {:ok, password} ->
+            IO.puts("#{user.organization_id} | #{user.phone} -> current | #{password}")
+            {[row(user, password) | rows], MapSet.put(taken, user.organization_id)}
+
+          {:error, message} ->
+            IO.puts("FAILED org #{user.organization_id} (#{user.phone}): #{message}")
+            {[row(user, "(failed: #{message})") | rows], taken}
+        end
+    end
   end
 
-  @spec do_reset_password(User.t(), String.t()) :: :ok
-  defp do_reset_password(user, password) do
+  @spec run_each([User.t()], boolean(), (User.t() -> {:ok, String.t()} | {:error, String.t()})) ::
+          :ok
+  defp run_each(users, dry_run, apply_fun) do
+    users
+    |> Enum.map(fn user -> reset_row(user, dry_run, apply_fun) end)
+    |> summarize(dry_run)
+  end
+
+  @spec reset_row(User.t(), boolean(), (User.t() -> {:ok, String.t()} | {:error, String.t()})) ::
+          map()
+  defp reset_row(user, true, _apply_fun) do
+    IO.puts("would reset org #{user.organization_id}: #{user.phone}")
+    row(user, "(dry run)")
+  end
+
+  defp reset_row(user, false, apply_fun) do
+    case apply_fun.(user) do
+      {:ok, password} ->
+        IO.puts("#{user.organization_id} | #{user.phone} | #{password}")
+        row(user, password)
+
+      {:error, message} ->
+        IO.puts("FAILED org #{user.organization_id} (#{user.phone}): #{message}")
+        row(user, "(failed: #{message})")
+    end
+  end
+
+  @spec safe_reset(User.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp safe_reset(user) do
     Repo.put_process_state(user.organization_id)
+    password = generate_password()
 
-    {:ok, _user} =
-      Users.reset_user_password(user, %{
-        "password" => password,
-        "password_confirmation" => password
-      })
+    case reset_password(user, password) do
+      {:ok, _user} ->
+        GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
+        {:ok, password}
 
-    GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
-    :ok
+      {:error, changeset} ->
+        {:error, changeset_message(changeset)}
+    end
+  rescue
+    exception -> {:error, Exception.message(exception)}
   end
 
-  @spec do_migrate(User.t(), String.t(), String.t()) :: :ok
-  defp do_migrate(user, current_phone, password) do
+  @spec safe_migrate(User.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp safe_migrate(user, current_phone) do
     Repo.put_process_state(user.organization_id)
+    password = generate_password()
 
-    {:ok, contact} =
-      Contacts.upsert(%{
-        phone: current_phone,
-        name: user.name,
-        organization_id: user.organization_id
-      })
+    result =
+      Repo.transaction(fn ->
+        contact = fetch_or_create_contact(current_phone, user)
 
-    {:ok, moved} =
-      user
-      |> Changeset.change(%{phone: current_phone, contact_id: contact.id})
-      |> Changeset.unique_constraint([:phone, :organization_id])
-      |> Changeset.unique_constraint(:contact_id)
-      |> Repo.update()
+        if contact_linked_to_other_user?(contact, user),
+          do: Repo.rollback("current-number contact already linked to another user")
 
-    do_reset_password(moved, password)
+        with {:ok, moved} <- relink(user, current_phone, contact),
+             {:ok, _} <- reset_password(moved, password) do
+          moved
+        else
+          {:error, changeset} -> Repo.rollback(changeset_message(changeset))
+        end
+      end)
+
+    case result do
+      {:ok, moved} ->
+        GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, moved)
+        {:ok, password}
+
+      {:error, message} ->
+        {:error, message}
+    end
+  rescue
+    exception -> {:error, Exception.message(exception)}
   end
 
-  @spec admin_users(String.t()) :: [User.t()]
-  defp admin_users(name_match) do
-    Repo.all(
-      from(u in User, where: ilike(u.name, ^"%#{name_match}%")),
-      skip_organization_id: true
-    )
+  @spec relink(User.t(), String.t(), Contact.t()) :: {:ok, User.t()} | {:error, Changeset.t()}
+  defp relink(user, current_phone, contact) do
+    user
+    |> Changeset.change(%{phone: current_phone, contact_id: contact.id})
+    |> Changeset.unique_constraint([:phone, :organization_id])
+    |> Repo.update()
   end
 
-  # 16 chars with at least one lower, upper, digit and special, to satisfy the password policy.
+  @spec reset_password(User.t(), String.t()) :: {:ok, User.t()} | {:error, Changeset.t()}
+  defp reset_password(user, password) do
+    Users.reset_user_password(user, %{
+      "password" => password,
+      "password_confirmation" => password
+    })
+  end
+
+  # Reuse an existing contact for the number so its name is not overwritten; only create when none.
+  @spec fetch_or_create_contact(String.t(), User.t()) :: Contact.t()
+  defp fetch_or_create_contact(phone, user) do
+    case Contacts.fetch_by_identity(:whatsapp, phone) do
+      {:ok, contact} ->
+        contact
+
+      {:error, _not_found} ->
+        {:ok, contact} =
+          Contacts.upsert(%{phone: phone, name: user.name, organization_id: user.organization_id})
+
+        contact
+    end
+  end
+
+  @spec contact_linked_to_other_user?(Contact.t(), User.t()) :: boolean()
+  defp contact_linked_to_other_user?(contact, user) do
+    case Repo.get_by(User, contact_id: contact.id) do
+      nil -> false
+      %User{id: id} -> id != user.id
+    end
+  end
+
+  @spec candidates(String.t(), keyword()) :: [User.t()]
+  defp candidates(_current_phone, opts) do
+    name_match = Keyword.get(opts, :name_match, @default_name_match)
+    ids = Keyword.get(opts, :ids, [])
+    admin_users(name_match, ids)
+  end
+
+  # Both conditions: glific_admin role AND a name match, so a display name alone cannot select an
+  # account. `ids` narrows further to a reviewed list.
+  @spec admin_users(String.t(), [non_neg_integer()]) :: [User.t()]
+  defp admin_users(name_match, ids) do
+    pattern = "%" <> escape_like(name_match) <> "%"
+
+    User
+    |> where([u], ilike(u.name, ^pattern))
+    |> where([u], fragment("? && ?", u.roles, ^["glific_admin"]))
+    |> restrict_ids(ids)
+    |> Repo.all(skip_organization_id: true)
+  end
+
+  @spec restrict_ids(Ecto.Query.t(), [non_neg_integer()]) :: Ecto.Query.t()
+  defp restrict_ids(query, []), do: query
+  defp restrict_ids(query, ids), do: where(query, [u], u.id in ^ids)
+
+  @spec escape_like(String.t()) :: String.t()
+  defp escape_like(string) do
+    string
+    |> String.replace("\\", "\\\\")
+    |> String.replace("%", "\\%")
+    |> String.replace("_", "\\_")
+  end
+
+  # 16 chars, at least one lower, upper, digit and special, all drawn from the CSPRNG.
   @spec generate_password() :: String.t()
   defp generate_password do
     all = ~c"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*"
 
     guaranteed = [
-      Enum.random(?a..?z),
-      Enum.random(?A..?Z),
-      Enum.random(?0..?9),
-      Enum.random(~c"!@#$%^&*")
+      random_char(~c"abcdefghijklmnopqrstuvwxyz"),
+      random_char(~c"ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+      random_char(~c"0123456789"),
+      random_char(~c"!@#$%^&*")
     ]
 
-    (guaranteed ++ Enum.map(1..12, fn _ -> Enum.random(all) end))
-    |> Enum.shuffle()
+    (guaranteed ++ Enum.map(1..12, fn _ -> random_char(all) end))
+    |> Enum.sort_by(fn _ -> :crypto.strong_rand_bytes(8) end)
     |> List.to_string()
   end
 
-  @spec print_credentials([map()], boolean()) :: :ok
-  defp print_credentials(results, dry_run) do
+  @spec random_char(charlist()) :: char()
+  defp random_char(charset) do
+    <<byte>> = :crypto.strong_rand_bytes(1)
+    Enum.at(charset, rem(byte, length(charset)))
+  end
+
+  @spec changeset_message(Changeset.t()) :: String.t()
+  defp changeset_message(changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {msg, _opts} -> msg end)
+    |> Enum.map_join("; ", fn {field, msgs} -> "#{field}: #{Enum.join(msgs, ",")}" end)
+  end
+
+  @spec describe(map()) :: String.t()
+  defp describe(account) do
+    "id=#{account.id} org=#{account.organization_id} (#{account.organization_name}) " <>
+      "name=#{account.name} roles=#{Enum.join(account.roles, ",")} phone=#{account.phone}"
+  end
+
+  @spec row(User.t(), String.t()) :: map()
+  defp row(user, password) do
+    %{organization_id: user.organization_id, phone: user.phone, password: password}
+  end
+
+  @spec summarize([map()], boolean()) :: :ok
+  defp summarize(rows, dry_run) do
     IO.puts(if dry_run, do: "\n== DRY RUN (nothing changed) ==", else: "\n== APPLIED ==")
-    IO.puts("accounts: #{length(results)}")
-    IO.puts("org_id | phone | password")
+    IO.puts("accounts: #{length(rows)}")
 
-    Enum.each(results, fn r ->
-      IO.puts("#{r.organization_id} | #{r.phone} | #{r.password}")
-    end)
+    IO.puts(
+      "Store the passwords printed above in your vault now; they are not saved anywhere else."
+    )
 
-    IO.puts("\nStore these in your password vault now; they are not saved anywhere else.")
     :ok
   end
 
-  @spec organizations() :: [Organization.t()]
-  defp organizations do
-    Repo.all(from(o in Organization, select: %{id: o.id, name: o.name}),
-      skip_organization_id: true
-    )
-  end
-
-  @spec admins_by_org(String.t()) :: %{optional(non_neg_integer()) => [map()]}
-  defp admins_by_org(name_match) do
-    Repo.all(
-      from(u in User,
-        where: ilike(u.name, ^"%#{name_match}%"),
-        select: %{
-          id: u.id,
-          organization_id: u.organization_id,
-          phone: u.phone,
-          name: u.name,
-          roles: u.roles
-        }
-      ),
-      skip_organization_id: true
-    )
-    |> Enum.group_by(& &1.organization_id, &Map.take(&1, [:id, :phone, :name, :roles]))
+  @spec organization_names() :: %{optional(non_neg_integer()) => String.t()}
+  defp organization_names do
+    Repo.all(from(o in Organization, select: {o.id, o.name}), skip_organization_id: true)
+    |> Map.new()
   end
 
   @spec phone_users_by_org(String.t()) :: %{optional(non_neg_integer()) => non_neg_integer()}
   defp phone_users_by_org(phone) do
     Repo.all(
       from(u in User, where: u.phone == ^phone, select: {u.organization_id, u.id}),
-      skip_organization_id: true
-    )
-    |> Map.new()
-  end
-
-  @spec phone_contacts_by_org(String.t()) :: %{optional(non_neg_integer()) => non_neg_integer()}
-  defp phone_contacts_by_org(phone) do
-    Repo.all(
-      from(c in "contacts", where: c.phone == ^phone, select: {c.organization_id, c.id}),
       skip_organization_id: true
     )
     |> Map.new()
