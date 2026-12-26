@@ -12,8 +12,6 @@ defmodule Glific.Scripts.SaasAdminRecoveryTest do
     Fixtures.user_fixture(Map.merge(%{name: "SaaS Admin", roles: ["glific_admin"]}, attrs))
   end
 
-  defp password_hash(user_id), do: Repo.get!(User, user_id).password_hash
-
   describe "identity filtering" do
     test "matches only accounts with both the glific_admin role and the name" do
       admin = saas_admin(%{phone: @current_phone})
@@ -58,29 +56,6 @@ defmodule Glific.Scripts.SaasAdminRecoveryTest do
     end
   end
 
-  describe "reset_passwords/2" do
-    test "dry run changes nothing and prints no real password" do
-      admin = saas_admin(%{phone: @current_phone})
-      before = password_hash(admin.id)
-
-      output = capture_io(fn -> SaasAdminRecovery.reset_passwords(@current_phone) end)
-
-      assert password_hash(admin.id) == before
-      assert output =~ "DRY RUN"
-      assert output =~ "would reset org #{admin.organization_id}"
-      refute output =~ "APPLIED"
-    end
-
-    test "apply sets a new password for accounts on the current number" do
-      admin = saas_admin(%{phone: @current_phone})
-      before = password_hash(admin.id)
-
-      capture_io(fn -> SaasAdminRecovery.reset_passwords(@current_phone, dry_run: false) end)
-
-      assert password_hash(admin.id) != before
-    end
-  end
-
   describe "migrate_old_numbers/2" do
     test "dry run does not move the account" do
       admin = saas_admin(%{phone: @old_phone})
@@ -91,15 +66,15 @@ defmodule Glific.Scripts.SaasAdminRecoveryTest do
       assert output =~ "DRY RUN"
     end
 
-    test "apply moves the account to the current number and resets its password" do
+    test "apply moves the account to the current number without touching the password" do
       admin = saas_admin(%{phone: @old_phone})
-      before = password_hash(admin.id)
+      before_hash = Repo.get!(User, admin.id).password_hash
 
       capture_io(fn -> SaasAdminRecovery.migrate_old_numbers(@current_phone, dry_run: false) end)
 
       moved = Repo.get!(User, admin.id)
       assert moved.phone == @current_phone
-      assert moved.password_hash != before
+      assert moved.password_hash == before_hash
     end
 
     test "skips a second same-org account instead of crashing on the unique phone index" do
