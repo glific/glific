@@ -36,14 +36,18 @@ jobs:
         with:
           python-version: "3.10"
 
-      # configure the gigalixir-actions with our credentials and app name
-      - uses: mhanberg/gigalixir-action@v0.6.2
+      # Resolved before the deploy so the action pushes the checked-out commit: its default,
+      # github.sha, is GitHub's synthetic merge commit on pull_request events.
+      - name: Resolve deployed sha
+        id: deployed
+        run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
+      - uses: gigalixir/gigalixir-action@v1
         with:
-          GIGALIXIR_USERNAME: ${{ secrets.GIGALIXIR_USERNAME }}
-          GIGALIXIR_PASSWORD: ${{ secrets.GIGALIXIR_PASSWORD }}
-          GIGALIXIR_APP: ${{ secrets.GIGALIXIR_APPNAME }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          MIGRATIONS: false
+          gigalixir_email: ${{ secrets.GIGALIXIR_EMAIL }}
+          gigalixir_api_key: ${{ secrets.GIGALIXIR_API_KEY }}
+          app_name: ${{ secrets.GIGALIXIR_APPNAME }}
+          git_ref: ${{ steps.deployed.outputs.sha }}
 
       # Remove unattended-upgrades
       - name: remove unattended-upgrades
@@ -53,20 +57,16 @@ jobs:
       # so a deploy that never took looks identical to one that worked. Everything below
       # exists to make that difference visible: the job goes red if the app does not hold
       # the new release for five minutes.
-      - name: Resolve deployed sha
-        id: deployed
-        run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
-
+      # The deploy action removes its credentials when it finishes, so the CLI logs in here.
       - name: Ensure gigalixir CLI is authenticated
         env:
-          GIGALIXIR_USERNAME: ${{ secrets.GIGALIXIR_USERNAME }}
-          GIGALIXIR_PASSWORD: ${{ secrets.GIGALIXIR_PASSWORD }}
+          GIGALIXIR_EMAIL: ${{ secrets.GIGALIXIR_EMAIL }}
+          GIGALIXIR_API_KEY: ${{ secrets.GIGALIXIR_API_KEY }}
         run: |
           command -v gigalixir >/dev/null 2>&1 || pip install gigalixir
-          # The deploy action above normally leaves a usable ~/.netrc; only log in if not.
-          if ! gigalixir account >/dev/null 2>&1; then
-            gigalixir login -e "$GIGALIXIR_USERNAME" -p "$GIGALIXIR_PASSWORD" -y
-          fi
+          printf 'machine api.gigalixir.com\n  login %s\n  password %s\n' \
+            "$GIGALIXIR_EMAIL" "$GIGALIXIR_API_KEY" > ~/.netrc
+          chmod 600 ~/.netrc
           gigalixir account >/dev/null
 
       - name: Verify deploy stayed healthy

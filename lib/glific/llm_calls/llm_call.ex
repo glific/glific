@@ -1,6 +1,7 @@
 defmodule Glific.LlmCalls.LlmCall do
   @moduledoc """
-  A Kaapi LLM call made from a flow node, recorded when Kaapi posts its callback.
+  A Kaapi LLM call made from a flow node, inserted when it is sent and completed when Kaapi
+  posts its callback.
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -8,6 +9,8 @@ defmodule Glific.LlmCalls.LlmCall do
   alias __MODULE__
 
   alias Glific.{
+    Assistants.Assistant,
+    Assistants.AssistantConfigVersion,
     Contacts.Contact,
     Flows.Flow,
     Partners.Organization
@@ -27,7 +30,12 @@ defmodule Glific.LlmCalls.LlmCall do
     :output_to_user,
     :input_guardrail,
     :output_guardrail,
-    :tokens
+    :tokens,
+    :assistant_id,
+    :assistant_config_version_id,
+    :latency,
+    :input_guardrail_triggered,
+    :output_guardrail_triggered
   ]
 
   @type t() :: %__MODULE__{
@@ -46,14 +54,22 @@ defmodule Glific.LlmCalls.LlmCall do
           input_guardrail: [map()] | nil,
           output_guardrail: [map()] | nil,
           tokens: map() | nil,
+          latency: non_neg_integer() | nil,
+          input_guardrail_triggered: boolean(),
+          output_guardrail_triggered: boolean(),
+          assistant_id: non_neg_integer | nil,
+          assistant: Assistant.t() | Ecto.Association.NotLoaded.t() | nil,
+          assistant_config_version_id: non_neg_integer | nil,
+          assistant_config_version:
+            AssistantConfigVersion.t() | Ecto.Association.NotLoaded.t() | nil,
           flow_id: non_neg_integer | nil,
           flow: Flow.t() | Ecto.Association.NotLoaded.t() | nil,
           contact_id: non_neg_integer | nil,
           contact: Contact.t() | Ecto.Association.NotLoaded.t() | nil,
           organization_id: non_neg_integer | nil,
           organization: Organization.t() | Ecto.Association.NotLoaded.t() | nil,
-          inserted_at: :utc_datetime | nil,
-          updated_at: :utc_datetime | nil
+          inserted_at: DateTime.t() | nil,
+          updated_at: DateTime.t() | nil
         }
 
   schema "llm_calls" do
@@ -70,12 +86,17 @@ defmodule Glific.LlmCalls.LlmCall do
     field :input_guardrail, {:array, :map}
     field :output_guardrail, {:array, :map}
     field :tokens, :map
+    field :latency, :integer
+    field :input_guardrail_triggered, :boolean, default: false
+    field :output_guardrail_triggered, :boolean, default: false
 
+    belongs_to :assistant, Assistant
+    belongs_to :assistant_config_version, AssistantConfigVersion
     belongs_to :flow, Flow
     belongs_to :contact, Contact
     belongs_to :organization, Organization
 
-    timestamps(type: :utc_datetime)
+    timestamps(type: :utc_datetime_usec)
   end
 
   @doc "Standard changeset pattern we use for all data types"
@@ -84,6 +105,8 @@ defmodule Glific.LlmCalls.LlmCall do
     llm_call
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
+    |> foreign_key_constraint(:assistant_id)
+    |> foreign_key_constraint(:assistant_config_version_id)
     |> foreign_key_constraint(:flow_id)
     |> foreign_key_constraint(:contact_id)
     |> foreign_key_constraint(:organization_id)

@@ -1001,7 +1001,6 @@ defmodule Glific.Partners do
   defp validate_secrets?(secrets, "gupshup"),
     do:
       non_nil_string(secrets["app_name"]) &&
-        non_nil_string(secrets["api_key"]) &&
         non_nil_string(secrets["app_id"])
 
   defp validate_secrets?(secrets, "gupshup_enterprise"),
@@ -1026,8 +1025,14 @@ defmodule Glific.Partners do
     remove_organization_cache(organization.id, organization.shortcode)
 
     credential = Repo.preload(credential, [:provider])
-    attrs = keep_gupshup_app_token(attrs, credential)
 
+    with {:ok, attrs} <- unmask_secrets(attrs, credential) do
+      save_credential(credential, keep_gupshup_app_token(attrs, credential))
+    end
+  end
+
+  @spec save_credential(Credential.t(), map()) :: {:ok, Credential.t()} | {:error, any}
+  defp save_credential(credential, attrs) do
     case validate_credential_permissions(credential.provider.shortcode, attrs) do
       :ok ->
         with {:ok, credential} <- credential |> Credential.changeset(attrs) |> Repo.update() do
@@ -1102,16 +1107,12 @@ defmodule Glific.Partners do
 
   defp credential_update_callback(organization, credential, "google_cloud_storage") do
     with true <- credential.is_active,
-         {:ok, _} <- GCS.refresh_gcs_setup(organization.id),
-         {:ok, _} <- GCS.enable_bucket_logs(organization.id) do
+         {:ok, _} <- GCS.refresh_gcs_setup(organization.id) do
       {:ok, credential}
     else
       false ->
         # credential set to inactive, so no further processing
         {:ok, credential}
-
-      {:error, %{body: %{"error" => %{"message" => message}}}} ->
-        {:error, message}
 
       _ ->
         {:error, "Invalid Credentials"}
@@ -1243,6 +1244,14 @@ defmodule Glific.Partners do
   end
 
   defp keep_gupshup_app_token(attrs, _credential), do: attrs
+
+  @spec unmask_secrets(map(), Credential.t()) :: {:ok, map()} | {:error, String.t()}
+  defp unmask_secrets(%{secrets: secrets} = attrs, credential) do
+    with {:ok, secrets} <- Credential.unmask_secrets(secrets, credential.secrets),
+         do: {:ok, %{attrs | secrets: secrets}}
+  end
+
+  defp unmask_secrets(attrs, _credential), do: {:ok, attrs}
 
   @doc """
   Stores the Gupshup partner app token in the organization's Gupshup credential secrets.

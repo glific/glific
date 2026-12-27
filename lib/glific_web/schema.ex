@@ -61,6 +61,7 @@ defmodule GlificWeb.Schema do
   import_types(__MODULE__.WaGroupTypes)
   import_types(__MODULE__.AssistantTypes)
   import_types(__MODULE__.AssistantChatTypes)
+  import_types(__MODULE__.LlmCallTypes)
   import_types(__MODULE__.PromptGeneratorTypes)
   import_types(__MODULE__.AIEvaluationTypes)
   import_types(__MODULE__.GuardrailTypes)
@@ -140,6 +141,8 @@ defmodule GlificWeb.Schema do
 
     import_fields(:assistant_queries)
 
+    import_fields(:llm_call_queries)
+
     import_fields(:wa_poll_queries)
 
     import_fields(:certificate_queries)
@@ -210,8 +213,6 @@ defmodule GlificWeb.Schema do
     import_fields(:notification_mutations)
 
     import_fields(:contacts_field_mutations)
-
-    import_fields(:extensions_mutations)
 
     import_fields(:interactive_template_mutations)
 

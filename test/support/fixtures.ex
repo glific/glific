@@ -42,6 +42,7 @@ defmodule Glific.Fixtures do
     Groups.WAGroups,
     Groups.WAGroupsCollection,
     Groups.WaGroupsCollections,
+    LlmCalls.LlmCall,
     Mails.MailLog,
     MessageConversations,
     Messages,
@@ -704,8 +705,8 @@ defmodule Glific.Fixtures do
       name: "some name",
       contact_id: contact_fixture(%{phone: phone}).id,
       phone: phone,
-      password: "Secret1234!",
-      password_confirmation: "Secret1234!",
+      password: "Secret12345!",
+      password_confirmation: "Secret12345!",
       roles: ["admin"],
       language_id: 1,
       # This should be static for all the user fixtures
@@ -742,19 +743,11 @@ defmodule Glific.Fixtures do
     end)
 
     session_template_fixture(%{
-      body: """
-      Hello {{1}},
-
-      Please find the verification number is {{2}} for resetting your account.
-      """,
+      body: "{{1}} is your verification code. For your security, do not share this code.",
       shortcode: "verify_otp",
       is_hsm: true,
       category: "AUTHENTICATION",
-      example: """
-      Hello [Anil],
-
-      Please find the verification number is [112233] for resetting your account.
-      """,
+      example: "[112233] is your verification code. For your security, do not share this code.",
       language_id: organization_fixture().default_language_id
     })
   end
@@ -978,17 +971,16 @@ defmodule Glific.Fixtures do
       end
       """,
       is_active: true,
-      module: "Glific.Test.Extension",
-      name: "Test extension",
-      organization_id: attrs.organization_id
+      is_valid: true,
+      module: "Elixir.Glific.Test.ExtensionFixture",
+      name: "Test extension"
     }
 
-    {:ok, extension} =
-      valid_attrs
-      |> Map.merge(attrs)
-      |> Extension.create_extension()
+    extension_attrs = Map.merge(valid_attrs, attrs)
 
-    extension
+    Extension
+    |> struct(extension_attrs)
+    |> Repo.insert!()
   end
 
   @doc false
@@ -1459,6 +1451,24 @@ defmodule Glific.Fixtures do
     :ok
   end
 
+  @doc """
+  Caches a partner universal token so V1 session sends can authorize without minting one.
+  """
+  @spec set_universal_token(String.t()) :: :ok
+  def set_universal_token(token \\ "test-universal-token") do
+    Glific.Caches.set(0, "universal_token", token)
+    :ok
+  end
+
+  @doc """
+  Removes the cached partner universal token.
+  """
+  @spec clear_universal_token() :: :ok
+  def clear_universal_token do
+    Glific.Caches.remove(0, ["universal_token"])
+    :ok
+  end
+
   @doc false
   @spec wa_poll_fixture(map()) :: Glific.WAGroup.WaPoll.t()
   def wa_poll_fixture(attrs \\ %{}) do
@@ -1548,6 +1558,42 @@ defmodule Glific.Fixtures do
       |> Repo.insert()
 
     config_version
+  end
+
+  @doc "An LLM call that got a successful callback; pass `inserted_at` to backdate it."
+  @spec llm_call_fixture(map()) :: LlmCall.t()
+  def llm_call_fixture(attrs) do
+    organization_id = Map.get(attrs, :organization_id, 1)
+
+    valid_attrs = %{
+      organization_id: organization_id,
+      contact_id:
+        Map.get_lazy(attrs, :contact_id, fn ->
+          contact_fixture(%{organization_id: organization_id}).id
+        end),
+      flow_id:
+        Map.get_lazy(attrs, :flow_id, fn ->
+          flow_fixture(%{
+            organization_id: organization_id,
+            name: "LLM Call Flow #{System.unique_integer([:positive])}",
+            keywords: []
+          }).id
+        end),
+      success: true,
+      conversation_id: "conv_#{Ecto.UUID.generate()}",
+      input_from_user: "What is Glific?",
+      output_to_user: "Glific is a communication platform.",
+      latency: 1_000
+    }
+
+    changeset = LlmCall.changeset(%LlmCall{}, Map.merge(valid_attrs, attrs))
+
+    changeset =
+      if attrs[:inserted_at],
+        do: Ecto.Changeset.force_change(changeset, :inserted_at, attrs[:inserted_at]),
+        else: changeset
+
+    Repo.insert!(changeset)
   end
 
   @doc false

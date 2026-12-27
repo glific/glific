@@ -13,7 +13,7 @@ defmodule Glific.MixProject do
   def project do
     [
       app: :glific,
-      version: "9.1.0",
+      version: "9.3.0",
       elixir: "~> 1.19.7",
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
@@ -174,7 +174,6 @@ defmodule Glific.MixProject do
       {:glific_forked_waffle_gcs, "~> 0.1.1"},
       {:pow, git: "https://github.com/glific/pow.git"},
       {:contex, "~> 0.5.0"},
-      {:password_validator, "~> 0.5"},
       {:resvg, "~> 0.3.0"},
       {:google_api_translate, "~> 0.15"},
       {:passgen, "~> 0.1.1"},

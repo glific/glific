@@ -49,8 +49,8 @@ defmodule GlificWeb.Flows.FlowResumeController do
   # The GCS round trip blocked the response and Kaapi timed out waiting on it.
   # put_process_state/1 is needed because the task runs outside the request process: the plug's
   # organization_id is out of scope, and the GCS error path writes org-scoped rows.
-  # TODO: move maybe_upload_tts_audio/1 out of this controller — it's TTS-specific and
-  # breaches the thin/generic contract; revisit during the speech-to-speech integration.
+  # maybe_upload_tts_audio/1 is TTS-specific and breaches the thin/generic contract; move it
+  # out of this controller during the speech-to-speech integration.
   @spec resume(Plug.Conn.t(), non_neg_integer(), map(), map(), integer()) :: Plug.Conn.t()
   defp resume(conn, organization_id, result, parsed, callback_received_ts) do
     run_supervised(fn ->

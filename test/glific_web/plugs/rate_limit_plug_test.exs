@@ -223,7 +223,7 @@ defmodule GlificWeb.RateLimitPlugTest do
         |> Plug.Conn.assign(:organization_id, organization_id)
         |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.42")
         |> post("/api/v1/session", %{
-          "user" => %{"phone" => user.phone, "password" => "Secret1234!"}
+          "user" => %{"phone" => user.phone, "password" => "Secret12345!"}
         })
 
       assert conn.status == 429

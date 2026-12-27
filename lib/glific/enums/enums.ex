@@ -224,6 +224,9 @@ defmodule Glific.Enums do
   defmacro ai_evaluation_status_const,
     do: Macro.expand(@ai_evaluation_status_const, __CALLER__)
 
+  defmacro llm_call_status_const,
+    do: Macro.expand(@llm_call_status_const, __CALLER__)
+
   defmacro glific_ai_message_status_const,
     do: Macro.expand(@glific_ai_message_status_const, __CALLER__)
 

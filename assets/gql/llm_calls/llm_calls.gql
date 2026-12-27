@@ -1,0 +1,7 @@
+#import "./llm_call_fields.frag.gql"
+
+query llmCalls($assistantId: ID!, $filter: LlmCallFilter, $opts: Opts) {
+  llmCalls(assistantId: $assistantId, filter: $filter, opts: $opts) {
+    ...LlmCallFields
+  }
+}

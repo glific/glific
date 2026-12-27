@@ -8,7 +8,7 @@ defmodule GlificWeb.RouterTest do
     Users.User
   }
 
-  @password "Secret1234!"
+  @password "Secret12345!"
   @valid_params %{
     "user" => %{"phone" => "+919820198765", "name" => "Jane Doe", "password" => @password}
   }

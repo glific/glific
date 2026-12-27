@@ -2834,7 +2834,7 @@ defmodule Glific.TemplatesTest do
            ]
   end
 
-  test "create_and_send_otp_template_message/2 validates parameters and sends OTP", attrs do
+  test "create_and_send_hsm_message/1 validates the number of parameters", attrs do
     contact = Fixtures.contact_fixture(attrs)
 
     template =

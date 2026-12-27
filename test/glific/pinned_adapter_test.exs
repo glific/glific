@@ -150,4 +150,26 @@ defmodule Glific.PinnedAdapterTest do
     assert :counters.get(lookups, 1) == 2
     refute_received {:request, _host, _path, _query}
   end
+
+  test "gives each lookup the configured DNS timeout, 2s by default", %{port: port} do
+    test_pid = self()
+
+    resolver = fn _host, family, timeout ->
+      send(test_pid, {:lookup, family, timeout})
+      if family == :inet, do: {:ok, [{127, 0, 0, 1}]}, else: {:error, :nxdomain}
+    end
+
+    allow_all = fn _address -> true end
+    url = "http://csv.example:#{port}/contacts.csv"
+
+    assert {:ok, %Req.Response{status: 200}} =
+             get(url, resolver: resolver, address_check: allow_all)
+
+    assert_received {:lookup, :inet, 2_000}
+
+    assert {:ok, %Req.Response{status: 200}} =
+             get(url, resolver: resolver, address_check: allow_all, dns_timeout: 5_000)
+
+    assert_received {:lookup, :inet, 5_000}
+  end
 end

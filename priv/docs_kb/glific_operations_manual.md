@@ -1041,7 +1041,6 @@ heading: 6. Webhooks — Complete Reference › 6B & 6F. Incoming Webhooks › A
 | `/kaapi/assistant_chat` | POST | Kaapi | Assistant-chat callback |
 | `/kaapi/improve_prompt` | POST | Kaapi | Improve-prompt callback |
 | `/kaapi/evaluation_run` | POST | Kaapi | AI-evaluation run callback |
-| `/dify/chatbot-diagnose` | POST | Dify | Diagnostic endpoint |
 
 --- entry
 heading: 6. Webhooks — Complete Reference › 6B & 6F. Incoming Webhooks › Gupshup routes
@@ -1750,7 +1749,6 @@ heading: 11. All Webhook Endpoints Reference › 11.2 Incoming (External → Gli
 | `POST /kaapi/assistant_chat` | Assistant-chat callback |
 | `POST /kaapi/improve_prompt` | Improve-prompt callback |
 | `POST /kaapi/evaluation_run` | AI-evaluation run callback |
-| `POST /dify/chatbot-diagnose` | Diagnostic (header `x-dify-api-key`) |
 
 There is **no `/kaapi/voice_flow_resume`** route. Every async flow node — STT, TTS, `filesearch-gpt` and `voice-filesearch-gpt` alike — resumes through `POST /webhook/flow_resume`.
 
@@ -2805,7 +2803,7 @@ source: https://glific.github.io/docs/docs/FAQ/Using%20Glific%20APIs%20for%20OTP
 
 | Endpoint | Behavior | Error strings |
 | --- | --- | --- |
-| `POST /api/v1/registration/send_otp` | Body `{phone, registration: "true"\|"false"}`. For register: checks `user exists? → error`, opts-in contact, validates can-send. For login: checks `user exists? → error`. Calls `create_and_send_verification_code/1` (sends HSM-based OTP via BSP). | `"Account with phone number #{phone} already exists"` (line 146), `"Account with phone number #{phone} does not exist"` (line 176), `"Cannot send the otp to #{phone}"` (156/172) |
+| `POST /api/v1/registration/send_otp` | Body `{phone, registration: "true"\|"false"}`. For register: checks `user exists? → error`, opts-in contact, validates can-send. For login: checks `user exists? → error`. Calls `create_and_send_verification_code/2` (sends the OTP via BSP as a session or HSM message, without storing it in `messages`). | `"Account with phone number #{phone} already exists"` (line 146), `"Account with phone number #{phone} does not exist"` (line 176), `"Cannot send the otp to #{phone}"` (156/172) |
 | `POST /api/v1/registration` (create) | Verifies OTP via `PasswordlessAuth.verify_code/2`; creates user via Pow; issues access + renewal tokens. | Error codes: `:attempt_blocked`, `:code_expired`, `:does_not_exist`, `:incorrect_code` (line 56), `"Couldn't create user"` (line 40) |
 | `POST /api/v1/registration/reset_password` | Verifies OTP + resets password; returns fresh tokens. | `"Couldn't update user password"` (line 229) |
 

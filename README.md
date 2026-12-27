@@ -412,7 +412,7 @@ SSL (Secure Sockets Layer) provides encrypted connections between Glific and you
 ### Frontend credentials
 
  * Phone: `917834811114`
- * Password: `Secret1234!`
+ * Password: `Secret12345678!`
 ## 7. Sync Gupshup Settings
   After setting up both backend and frontend repositories, you need to sync the Gupshup settings:
    - Login to the frontend using the credentials provided above
