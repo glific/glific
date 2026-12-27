@@ -9,7 +9,10 @@ defmodule Glific.Audio.Probe do
   @type stream :: %{type: String.t() | nil, codec: String.t() | nil}
   @type t :: %{container: :webm | :ogg | :mp4 | :other, streams: [stream()]}
 
+  # Only local files may be opened, so a playlist inside the media cannot make ffprobe fetch a URL.
   @ffprobe_args [
+    "-protocol_whitelist",
+    "file",
     "-v",
     "quiet",
     "-show_entries",

@@ -223,12 +223,15 @@ defmodule Glific.ThirdParty.Gemini do
     do: do_text_to_speech(organization_id, translated_text)
 
   @doc """
-  FFmpeg input flags for Gemini TTS audio: WAV (3.8 models) carries its own format, while
-  older models return headerless 24 kHz mono 16-bit PCM.
+  FFmpeg input flags for Gemini TTS audio: WAV (3.8 models) or headerless 24 kHz mono 16-bit PCM
+  (older models), read only from a local file.
   """
   @spec ffmpeg_input_args(binary()) :: [String.t()]
-  def ffmpeg_input_args(<<"RIFF", _size::binary-size(4), "WAVE", _rest::binary>>), do: ["-i"]
-  def ffmpeg_input_args(_raw_pcm), do: ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i"]
+  def ffmpeg_input_args(<<"RIFF", _size::binary-size(4), "WAVE", _rest::binary>>),
+    do: ["-protocol_whitelist", "file", "-f", "wav", "-i"]
+
+  def ffmpeg_input_args(_raw_pcm),
+    do: ["-protocol_whitelist", "file", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i"]
 
   @spec download_encoded_file(binary()) :: {:ok, String.t(), String.t()} | String.t()
   defp download_encoded_file(decoded_audio) do

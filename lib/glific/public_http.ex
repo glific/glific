@@ -1,4 +1,4 @@
-defmodule Glific.PinnedAdapter do
+defmodule Glific.PublicHttp do
   @moduledoc """
   A Req adapter that resolves the host once, refuses unless every address it resolves to is
   public, and connects to one of those checked addresses. The connection never resolves the name
@@ -10,8 +10,8 @@ defmodule Glific.PinnedAdapter do
 
   Each request opens and closes its own connection; there is no pool.
 
-      Req.new(url: url, adapter: Glific.PinnedAdapter)
-      |> Glific.PinnedAdapter.put_options(resolver: resolver)
+      Req.new(url: url, adapter: Glific.PublicHttp)
+      |> Glific.PublicHttp.put_options(resolver: resolver)
 
   Options:
 
@@ -34,18 +34,43 @@ defmodule Glific.PinnedAdapter do
   @receive_timeout 30_000
   @max_body_size 20_000_000
 
+  @doc """
+  Builds a Req request for a URL that a user chose. `ReqSSRF` checks the URL and every redirect
+  hop, and this adapter connects only to the public address it checked. TLS certificates are not
+  verified, as with the global Tesla config. `config :glific, :public_http` can add `:req` and
+  `:ssrf` options, which tests use for a `Req.Test` plug and an offline resolver.
+
+      [url: url, max_redirects: 5]
+      |> Glific.PublicHttp.request(max_body_size: 110_000_000)
+      |> Req.get()
+  """
+  @spec request(Keyword.t(), Keyword.t()) :: Req.Request.t()
+  def request(req_options, adapter_options \\ []) do
+    config = Application.get_env(:glific, :public_http, [])
+    ssrf_options = Keyword.get(config, :ssrf, [])
+
+    [adapter: __MODULE__, decode_body: false, retry: false]
+    |> Keyword.merge(req_options)
+    |> Keyword.merge(Keyword.get(config, :req, []))
+    |> Req.new()
+    |> put_options(
+      [verify: :verify_none] ++ adapter_options ++ Keyword.take(ssrf_options, [:resolver])
+    )
+    |> ReqSSRF.attach(ssrf_options)
+  end
+
   @doc "Sets the adapter's options on `request`."
   @spec put_options(Req.Request.t(), Keyword.t()) :: Req.Request.t()
   def put_options(request, opts) do
     request
-    |> Req.Request.register_options([:pinned_adapter])
-    |> Req.Request.merge_options(pinned_adapter: opts)
+    |> Req.Request.register_options([:public_http])
+    |> Req.Request.merge_options(public_http: opts)
   end
 
   @doc "Runs `request` over a connection to a checked public address of its host."
   @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t() | Exception.t()}
   def run(request) do
-    opts = Req.Request.get_option(request, :pinned_adapter, [])
+    opts = Req.Request.get_option(request, :public_http, [])
     resolver = Keyword.get(opts, :resolver, &:inet.getaddrs/3)
     address_check = Keyword.get(opts, :address_check, &ReqSSRF.public_address?/1)
 

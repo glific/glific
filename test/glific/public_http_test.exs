@@ -1,7 +1,7 @@
-defmodule Glific.PinnedAdapterTest do
+defmodule Glific.PublicHttpTest do
   use ExUnit.Case, async: true
 
-  alias Glific.PinnedAdapter
+  alias Glific.PublicHttp
 
   defmodule EchoPlug do
     @moduledoc false
@@ -55,9 +55,9 @@ defmodule Glific.PinnedAdapterTest do
   end
 
   defp get(url, adapter_options) do
-    [url: url, retry: false, adapter: PinnedAdapter]
+    [url: url, retry: false, adapter: PublicHttp]
     |> Req.new()
-    |> PinnedAdapter.put_options(adapter_options)
+    |> PublicHttp.put_options(adapter_options)
     |> Req.get()
   end
 
@@ -140,10 +140,10 @@ defmodule Glific.PinnedAdapterTest do
              [
                url: "http://csv.example:#{port}/contacts.csv",
                retry: false,
-               adapter: PinnedAdapter
+               adapter: PublicHttp
              ]
              |> Req.new()
-             |> PinnedAdapter.put_options(resolver: rebinding_resolver)
+             |> PublicHttp.put_options(resolver: rebinding_resolver)
              |> ReqSSRF.attach(resolver: rebinding_resolver)
              |> Req.get()
 
