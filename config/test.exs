@@ -34,6 +34,10 @@ config :glific, :csv_download,
   req: [plug: {Req.Test, Glific.CSV.Encoding}],
   ssrf: [resolver: &Glific.DnsResolverStub.getaddrs/3]
 
+config :glific, :public_http,
+  req: [plug: {Req.Test, Glific.PublicHttp}],
+  ssrf: [resolver: &Glific.DnsResolverStub.getaddrs/3]
+
 config :glific, :webhook_request,
   req: [plug: {Req.Test, Glific.Flows.Webhook}],
   ssrf: [resolver: &Glific.DnsResolverStub.getaddrs/3]

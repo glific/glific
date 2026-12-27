@@ -219,12 +219,13 @@ defmodule Glific.ThirdParty.GeminiTest do
 
   describe "ffmpeg_input_args/1" do
     test "lets ffmpeg read the header of WAV audio" do
-      assert Gemini.ffmpeg_input_args(sample_wav_audio()) == ["-i"]
+      assert Gemini.ffmpeg_input_args(sample_wav_audio()) ==
+               ["-protocol_whitelist", "file", "-f", "wav", "-i"]
     end
 
     test "declares the format of headerless PCM audio" do
       assert Gemini.ffmpeg_input_args(:binary.copy(<<0::16>>, 2400)) ==
-               ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i"]
+               ["-protocol_whitelist", "file", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i"]
     end
   end
 

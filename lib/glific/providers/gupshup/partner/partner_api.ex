@@ -10,6 +10,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     GCS.MediaUrl,
     Partners,
     Partners.Saas,
+    PublicHttp,
     Vault
   }
 
@@ -308,20 +309,21 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_resource_local_path(String.t(), String.t(), non_neg_integer() | nil) ::
           {:ok, String.t()} | {:error, String.t()}
   def get_resource_local_path(resource_url, media_name, org_id \\ nil) do
-    [{Tesla.Middleware.FollowRedirects, max_redirects: 5}]
-    |> Tesla.client()
-    |> Tesla.get(
+    signed_url =
       resource_url
       |> Glific.encode_url_path()
       |> MediaUrl.sign(org_id, expires_in: 300)
-    )
+
+    [url: signed_url, max_redirects: 5]
+    |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 30_000)
+    |> Req.get()
     |> case do
-      {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
+      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         path = local_media_path(resource_url, media_name)
         :ok = File.write!(path, body)
         {:ok, path}
 
-      {:ok, %Tesla.Env{status: status}} ->
+      {:ok, %Req.Response{status: status}} ->
         {:error, "Could not download the template media, status #{status}"}
 
       {:error, err} ->

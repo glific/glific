@@ -1857,55 +1857,47 @@ defmodule Glific.MessagesTest do
     test "validate_media/2 fetches the organization's bucket media through a signed URL",
          %{organization_id: organization_id} do
       bucket = enable_media_signing(organization_id)
-
-      raw_url =
-        "https://storage.googleapis.com/#{bucket}/outbound/check-#{System.unique_integer([:positive])}.png"
-
+      object = "outbound/check-#{System.unique_integer([:positive])}.png"
+      raw_url = "https://storage.googleapis.com/#{bucket}/#{object}"
       test_pid = self()
 
-      Tesla.Mock.mock(fn %{method: :get, url: url} ->
-        send(test_pid, {:fetched, url})
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(test_pid, {:fetched, conn.request_path, conn.query_string})
 
-        %Tesla.Env{
-          headers: [{"content-type", "image/png"}, {"content-length", "1024"}],
-          method: :get,
-          status: 200
-        }
+        conn
+        |> Plug.Conn.put_resp_content_type("image/png", nil)
+        |> Plug.Conn.send_resp(200, "png-bytes")
       end)
 
       assert %{is_valid: true} = Messages.validate_media(raw_url, "image")
       disable_media_signing(organization_id)
 
-      assert_received {:fetched, fetched_url}
-      assert String.starts_with?(fetched_url, raw_url <> "?")
-      assert fetched_url =~ "X-Goog-Signature="
+      assert_received {:fetched, path, query}
+      assert path == "/#{bucket}/#{object}"
+      assert query =~ "X-Goog-Signature="
     end
 
     test "validate_media/2 checks an already signed URL through a fresh signature on its stored form",
          %{organization_id: organization_id} do
       bucket = enable_media_signing(organization_id)
-
-      raw_url =
-        "https://storage.googleapis.com/#{bucket}/outbound/edit-#{System.unique_integer([:positive])}.png"
-
+      object = "outbound/edit-#{System.unique_integer([:positive])}.png"
+      raw_url = "https://storage.googleapis.com/#{bucket}/#{object}"
       signed_url = MediaUrl.sign(raw_url, organization_id, expires_in: 86_400)
       test_pid = self()
 
-      Tesla.Mock.mock(fn %{method: :get, url: url} ->
-        send(test_pid, {:fetched, url})
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(test_pid, {:fetched, conn.request_path, conn.query_string})
 
-        %Tesla.Env{
-          headers: [{"content-type", "image/png"}, {"content-length", "1024"}],
-          method: :get,
-          status: 200
-        }
+        conn
+        |> Plug.Conn.put_resp_content_type("image/png", nil)
+        |> Plug.Conn.send_resp(200, "png-bytes")
       end)
 
       assert %{is_valid: true} = Messages.validate_media(signed_url, "image")
       disable_media_signing(organization_id)
 
-      assert_received {:fetched, fetched_url}
-      assert fetched_url =~ "X-Goog-Expires=300"
+      assert_received {:fetched, "/" <> _path, query}
+      assert query =~ "X-Goog-Expires=300"
       assert {:ok, %{is_valid: true}} = Caches.get_global({:validate_media, raw_url, "image"})
     end
 
@@ -1928,18 +1920,56 @@ defmodule Glific.MessagesTest do
       assert message_media.source_url == raw_url
     end
 
-    test "validate media/2 check for nil or empty media url", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
+    test "validate media/2 refuses internal addresses, also behind a redirect", _attrs do
+      Req.Test.stub(Glific.PublicHttp, fn
+        %{host: "media.example.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin.png")
+          |> Plug.Conn.send_resp(302, "")
+
+        _conn ->
+          flunk("an internal URL was fetched")
       end)
+
+      for url <- [
+            "http://169.254.169.254/latest/meta-data/image.png",
+            "http://internal.example/image.png"
+          ] do
+        assert %{
+                 is_valid: false,
+                 message: "The media URL must be a public http or https address."
+               } ==
+                 Messages.validate_media(url, "image")
+      end
+
+      assert %{
+               is_valid: false,
+               message: "The media URL must be a public http or https address."
+             } == Messages.validate_media("https://media.example.com/redirect.png", "image")
+    end
+
+    test "validate media/2 follows a redirect to a public media file", _attrs do
+      Req.Test.stub(Glific.PublicHttp, fn
+        %{host: "short.example.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/photo.png")
+          |> Plug.Conn.send_resp(301, "")
+
+        %{host: "cdn.example.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_content_type("image/png", nil)
+          |> Plug.Conn.send_resp(200, "png-bytes")
+      end)
+
+      assert %{is_valid: true, message: "success"} ==
+               Messages.validate_media("https://short.example.com/p", "image")
+    end
+
+    test "validate media/2 check for nil or empty media url", _attrs do
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{is_valid: false, message: "Please provide a media URL"} ==
                Messages.validate_media(
@@ -1958,17 +1988,10 @@ defmodule Glific.MessagesTest do
     @valid_media_url "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg"
 
     test "validate media/2 check for size error", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581222"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581222"}
+      ])
 
       assert %{
                is_valid: false,
@@ -1981,16 +2004,7 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 check for invalid header", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [{"content-length", "3209581"}])
 
       assert %{
                is_valid: false,
@@ -2003,17 +2017,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 when media type and url are different", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{
                is_valid: false,
@@ -2026,17 +2033,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 check for type other than defined default types", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{
                is_valid: false,
@@ -2049,17 +2049,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 return valid as true", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       # we want this cached
       assert %{is_valid: true, message: "success"} ==
@@ -2086,15 +2079,10 @@ defmodule Glific.MessagesTest do
     @ogg_theora_video FakeMediaTools.media("ogg", ["video:theora", "audio:opus"])
 
     defp mock_audio_url(content_type, body) do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [{"content-type", content_type}, {"content-length", "3209581"}],
-            body: body,
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, body, [
+        {"content-type", content_type},
+        {"content-length", "3209581"}
+      ])
     end
 
     test "validate media/2 accepts Ogg audio carrying Opus", _attrs do
@@ -2123,7 +2111,7 @@ defmodule Glific.MessagesTest do
       webm_opus = FakeMediaTools.media("matroska,webm", ["audio:opus"])
 
       with_mocks([FakeMediaTools.system_mock(self())]) do
-        for body <- [webm_opus, "not media", nil] do
+        for body <- [webm_opus, "not media", ""] do
           mock_audio_url("audio/ogg", body)
 
           assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
@@ -2143,17 +2131,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 check for mp3 audio", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "audio/mp3"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "audio/mp3"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{
                is_valid: true,

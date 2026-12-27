@@ -7,6 +7,7 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
     Flows.FlowLabel,
     GcsFixtures,
     Groups,
+    PublicHttpStub,
     Seeds.SeedsDev,
     Settings,
     Templates,
@@ -605,12 +606,7 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
       raw_url =
         "https://storage.googleapis.com/#{bucket}/uploads/preview-#{System.unique_integer([:positive])}.png"
 
-      Tesla.Mock.mock(fn %{method: :get} ->
-        %Tesla.Env{
-          headers: [{"content-type", "image/png"}, {"content-length", "1024"}],
-          status: 200
-        }
-      end)
+      PublicHttpStub.respond(200, "png-bytes", [{"content-type", "image/png"}])
 
       FunWithFlags.enable(:gcs_signed_urls_enabled,
         for_actor: %{organization_id: organization_id}
@@ -634,7 +630,7 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
       conn: conn,
       access_token: token
     } do
-      Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 404} end)
+      PublicHttpStub.respond(404)
 
       response =
         get_auth_token(conn, token)
