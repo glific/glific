@@ -6,6 +6,7 @@ defmodule Glific.Sheets.ApiClient do
   alias Glific.PinnedAdapter
 
   @telemetry_metadata %{provider: "google_sheets", sampling_scale: 10}
+  @retry_statuses [408, 429, 500, 502, 503, 504]
 
   @doc """
   Get the CSV content from the url.
@@ -28,7 +29,7 @@ defmodule Glific.Sheets.ApiClient do
     started_at = System.monotonic_time()
 
     result =
-      [url: url, retry: :transient, max_retries: 2]
+      [url: url, retry: &retry?/2, max_retries: 2]
       |> PinnedAdapter.public_request()
       |> Req.get()
 
@@ -40,6 +41,16 @@ defmodule Glific.Sheets.ApiClient do
 
     result
   end
+
+  # Req's :transient preset only knows Req.TransportError, not PinnedAdapter's Mint errors.
+  @spec retry?(Req.Request.t(), Req.Response.t() | Exception.t()) :: boolean()
+  defp retry?(_request, %Req.Response{status: status}), do: status in @retry_statuses
+
+  defp retry?(_request, %{__struct__: struct, reason: reason})
+       when struct in [Mint.TransportError, Req.TransportError],
+       do: reason in [:timeout, :econnrefused, :closed]
+
+  defp retry?(_request, _error), do: false
 
   @spec telemetry_metadata(String.t(), {:ok, Req.Response.t()} | {:error, Exception.t()}) ::
           map()

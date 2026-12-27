@@ -47,6 +47,72 @@ defmodule Glific.Sheets.ApiClientTest do
     assert_received {:tesla_stop, _measurement, %{env: %Tesla.Env{status: 503}}}
   end
 
+  describe "retries" do
+    setup do
+      original = Application.get_env(:glific, :public_http)
+      attempts = :counters.new(1, [:atomics])
+
+      counting_resolver = fn host, family, timeout ->
+        if family == :inet, do: :counters.add(attempts, 1, 1)
+        Glific.DnsResolverStub.getaddrs(host, family, timeout)
+      end
+
+      Application.put_env(:glific, :public_http,
+        req: [plug: {Req.Test, Glific.PinnedAdapter}, retry_delay: 0],
+        ssrf: [resolver: counting_resolver]
+      )
+
+      on_exit(fn -> Application.put_env(:glific, :public_http, original) end)
+      %{attempts: attempts}
+    end
+
+    defp stub_failing_first(failure) do
+      calls = :counters.new(1, [:atomics])
+
+      Req.Test.stub(Glific.PinnedAdapter, fn conn ->
+        :counters.add(calls, 1, 1)
+
+        if :counters.get(calls, 1) == 1,
+          do: failure.(conn),
+          else: Plug.Conn.send_resp(conn, 200, "Key,Value\r\nk1,v1")
+      end)
+    end
+
+    test "retries a 503 and then reads the sheet", %{attempts: attempts} do
+      stub_failing_first(&Plug.Conn.send_resp(&1, 503, ""))
+
+      assert [ok: %{"Key" => "k1"}] = ApiClient.get_csv_content(url: @url) |> Enum.to_list()
+      assert :counters.get(attempts, 1) == 2
+    end
+
+    test "retries a timeout and then reads the sheet", %{attempts: attempts} do
+      stub_failing_first(&Req.Test.transport_error(&1, :timeout))
+
+      assert [ok: %{"Key" => "k1"}] = ApiClient.get_csv_content(url: @url) |> Enum.to_list()
+      assert :counters.get(attempts, 1) == 2
+    end
+
+    test "does not retry a failed DNS lookup, a refused internal address or a 404", %{
+      attempts: attempts
+    } do
+      assert_raise MatchError, fn ->
+        ApiClient.get_csv_content(url: "https://missing.example/export.csv")
+      end
+
+      assert :counters.get(attempts, 1) == 1
+
+      assert_raise MatchError, fn ->
+        ApiClient.get_csv_content(url: "https://internal.example/export.csv")
+      end
+
+      assert :counters.get(attempts, 1) == 2
+
+      Glific.PublicHttpStub.respond(404, "")
+      ApiClient.get_csv_content(url: @url) |> Enum.to_list()
+      assert :counters.get(attempts, 1) == 3
+    end
+  end
+
   test "refuses an export that redirects to an internal address and reports the reason" do
     Req.Test.stub(Glific.PinnedAdapter, fn
       %{host: "docs.google.com"} = conn ->
