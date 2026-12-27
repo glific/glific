@@ -53,7 +53,12 @@ defmodule Glific.Audio.ConversionTest do
         flag_pairs = Enum.chunk_every(args, 2, 1)
         assert ["-map_metadata", "-1"] in flag_pairs
         assert ["-ar", "48000"] in flag_pairs == (@expected_codec == "libopus")
-        refute args |> Enum.at(2) |> File.exists?()
+        assert ["-protocol_whitelist", "file"] in flag_pairs
+
+        assert Enum.find_index(args, &(&1 == "-protocol_whitelist")) <
+                 Enum.find_index(args, &(&1 == "-i"))
+
+        refute args |> Enum.drop_while(&(&1 != "-i")) |> Enum.at(1) |> File.exists?()
       end
     end
   end

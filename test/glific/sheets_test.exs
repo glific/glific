@@ -19,17 +19,10 @@ defmodule Glific.SheetsTest do
 
   describe "sheets" do
     setup do
-      Tesla.Mock.mock(fn
-        %{method: :get, url: nil} ->
-          {:error, :invalid_url}
-
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              "Key,Day,Message English,Video link,Message Hindi\r\n1/10/2022,1,Hi welcome to Glific. ,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,Glific में आपका स्वागत है।\r\n2/10/2022,2,Do you want to explore various programs that we have?,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,क्या आप हमारे पास मौजूद विभिन्न कार्यक्रमों का पता लगाना चाहते हैं?\r\n3/10/2022,3,Click on this link to know more about Glific,,Glific के बारे में अधिक जानने के लिए इस लिंक पर क्लिक करें\r\n4/10/2022,4,Please share your usecase,,कृपया अपना उपयोगकेस साझा करें"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Day,Message English,Video link,Message Hindi\r\n1/10/2022,1,Hi welcome to Glific. ,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,Glific में आपका स्वागत है।\r\n2/10/2022,2,Do you want to explore various programs that we have?,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,क्या आप हमारे पास मौजूद विभिन्न कार्यक्रमों का पता लगाना चाहते हैं?\r\n3/10/2022,3,Click on this link to know more about Glific,,Glific के बारे में अधिक जानने के लिए इस लिंक पर क्लिक करें\r\n4/10/2022,4,Please share your usecase,,कृपया अपना उपयोगकेस साझा करें"
+      )
 
       :ok
     end
@@ -85,6 +78,37 @@ defmodule Glific.SheetsTest do
       assert {:error, "Invalid sheet URL"} = Sheets.create_sheet(@invalid_attrs)
     end
 
+    test "changeset/2 refuses a URL that only mentions a Google Sheets address", attrs do
+      changeset =
+        Sheet.changeset(%Sheet{}, %{
+          type: "READ",
+          label: "internal sheet",
+          url: "http://169.254.169.254/latest/?u=https://docs.google.com/spreadsheets/d/x/edit",
+          organization_id: attrs.organization_id
+        })
+
+      assert %{url: ["Sheet URL is invalid"]} = errors_on(changeset)
+    end
+
+    test "create_sheet/1 refuses a sheet whose export redirects to an internal address", attrs do
+      Req.Test.stub(Glific.PinnedAdapter, fn
+        %{host: "docs.google.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "http://10.0.0.1/export.csv")
+          |> Plug.Conn.send_resp(307, "")
+
+        _conn ->
+          flunk("the internal redirect target was fetched")
+      end)
+
+      assert {:error, message} =
+               @valid_attrs
+               |> Map.merge(%{organization_id: attrs.organization_id})
+               |> Sheets.create_sheet()
+
+      assert message == "The sheet URL must be a public http or https address."
+    end
+
     test "update_sheet/2 with valid data updates the sheet", attrs do
       sheet = Fixtures.sheet_fixture(attrs)
       assert {:ok, %Sheet{} = sheet} = Sheets.update_sheet(sheet, @update_attrs)
@@ -113,14 +137,10 @@ defmodule Glific.SheetsTest do
     test "create_sheet/1 with valid data creates a sheet, where Key has invisible characters", %{
       organization_id: organization_id
     } do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              "Key,Day,Message English\r\n1/10/\u202C2022,1,Hi welcome to Glific.\r\n1/10/2023\u200B,1,Hi welcome to Glific 2.\r\n1/10/2024,1,Hi welcome to Glific 3\r\n1/10/2026 ,1,Hi welcome to Glific 4  "
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Day,Message English\r\n1/10/\u202C2022,1,Hi welcome to Glific.\r\n1/10/2023\u200B,1,Hi welcome to Glific 2.\r\n1/10/2024,1,Hi welcome to Glific 3\r\n1/10/2026 ,1,Hi welcome to Glific 4  "
+      )
 
       valid_attrs = %{
         type: "READ",
@@ -154,13 +174,10 @@ defmodule Glific.SheetsTest do
   describe "sync_sheet_data/1" do
     setup do
       # Default success mock for CSV content
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Key,Value,Message\r\nkey1,val1,Hello\r\nkey2,val2,World"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Value,Message\r\nkey1,val1,Hello\r\nkey2,val2,World"
+      )
 
       :ok
     end
@@ -221,13 +238,7 @@ defmodule Glific.SheetsTest do
 
     test "handles repeated headers", %{organization_id: organization_id} do
       # Mock a CSV with invalid headers (repeated headers)
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Key,Key,Value\r\nkey1,val1,Hello\r\nkey2,val2,World"
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "Key,Key,Value\r\nkey1,val1,Hello\r\nkey2,val2,World")
 
       attrs = %{
         type: "READ",
@@ -254,13 +265,7 @@ defmodule Glific.SheetsTest do
 
     test "handles missing headers", %{organization_id: organization_id} do
       # Mock a CSV with invalid headers (missing headers)
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Key,,\r\nkey1,val1,Hello\r\nkey2,val2,World"
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "Key,,\r\nkey1,val1,Hello\r\nkey2,val2,World")
 
       attrs = %{
         type: "READ",
@@ -287,13 +292,10 @@ defmodule Glific.SheetsTest do
 
     test "handles duplicate key errors", %{organization_id: organization_id} do
       # Mock a CSV with duplicate keys
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Key,Value,Message\r\nkey1,val1,Hello\r\nkey1,val2,World"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Value,Message\r\nkey1,val1,Hello\r\nkey1,val2,World"
+      )
 
       attrs = %{
         type: "READ",
@@ -332,18 +334,14 @@ defmodule Glific.SheetsTest do
         end
       end)
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              "Key,Value,Message\r\n" <>
-                "key1,val1,Hello\r\n" <>
-                "key2,val2,World\r\n" <>
-                "key3,val3,Foo\r\n" <>
-                "key4,val4,Bar"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Value,Message\r\n" <>
+          "key1,val1,Hello\r\n" <>
+          "key2,val2,World\r\n" <>
+          "key3,val3,Foo\r\n" <>
+          "key4,val4,Bar"
+      )
 
       attrs = %{
         type: "READ",
@@ -380,18 +378,14 @@ defmodule Glific.SheetsTest do
         end
       end)
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              "Key,Value,Message\r\n" <>
-                "key1,val1,Hello\r\n" <>
-                "key2,val2,World\r\n" <>
-                "key1,val3,Again\r\n" <>
-                "key3,val4,Ok"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Value,Message\r\n" <>
+          "key1,val1,Hello\r\n" <>
+          "key2,val2,World\r\n" <>
+          "key1,val3,Again\r\n" <>
+          "key3,val4,Ok"
+      )
 
       attrs = %{
         type: "READ",
@@ -418,13 +412,7 @@ defmodule Glific.SheetsTest do
 
     test "handles errors when key is missing", %{organization_id: organization_id} do
       # Mock a CSV with missing "key" column
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Value,Message\r\nval1,Hello\r\nval2,World"
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "Value,Message\r\nval1,Hello\r\nval2,World")
 
       attrs = %{
         type: "READ",
@@ -451,13 +439,10 @@ defmodule Glific.SheetsTest do
 
     test "handles CSV parsing errors", %{organization_id: organization_id} do
       # Mock a CSV with parsing error
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Key,Value,Message\r\n\"unclosed quote,val1,Hello\r\nkey2,val2,World"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Value,Message\r\n\"unclosed quote,val1,Hello\r\nkey2,val2,World"
+      )
 
       attrs = %{
         type: "READ",
@@ -477,13 +462,7 @@ defmodule Glific.SheetsTest do
 
     test "handles HTTP errors when fetching CSV", %{organization_id: organization_id} do
       # Mock an HTTP failure
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 500,
-            body: "Internal Server Error"
-          }
-      end)
+      Glific.PublicHttpStub.respond(500, "Internal Server Error")
 
       attrs = %{
         type: "READ",
@@ -586,13 +565,10 @@ defmodule Glific.SheetsTest do
       }
 
       # Setup initial successful sync
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "Key,Value,Message\r\nkey1,val1,Initial data\r\nkey2,val2,Should be preserved"
-          }
-      end)
+      Glific.PublicHttpStub.respond(
+        200,
+        "Key,Value,Message\r\nkey1,val1,Initial data\r\nkey2,val2,Should be preserved"
+      )
 
       # Create and sync the sheet for the first time
       {:ok, sheet} = %Sheet{} |> Sheet.changeset(attrs) |> Repo.insert()
@@ -606,14 +582,7 @@ defmodule Glific.SheetsTest do
       initial_data_ids = Enum.map(initial_data, fn data -> data.id end)
 
       # Now mock a failing sync
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            # This invalid format will cause the sync to fail
-            body: "Invalid CSV format that will cause a failure"
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "Invalid CSV format that will cause a failure")
 
       # Attempt to resync which should fail
       {:ok, sheet_after_failed_sync} = Sheets.sync_sheet_data(sheet_after_first_sync)
@@ -894,10 +863,7 @@ defmodule Glific.SheetsTest do
     test "falls back to public CSV when Google API is not active", %{
       organization_id: organization_id
     } do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{status: 200, body: "name,age\r\nAlice,30\r\nBob,25"}
-      end)
+      Glific.PublicHttpStub.respond(200, "name,age\r\nAlice,30\r\nBob,25")
 
       assert {:ok, rows} = GoogleSheets.read_sheet_data(organization_id, @export_url)
       assert length(rows) == 2

@@ -41,6 +41,7 @@ defmodule Glific.Audio.ProbeTest do
 
       assert_received {:ffprobe, args}
       assert "format=format_name:stream=codec_type,codec_name" in args
+      assert ["-protocol_whitelist", "file"] in Enum.chunk_every(args, 2, 1)
     end
 
     test "names WebM, MP4 and other containers from ffprobe's format names" do

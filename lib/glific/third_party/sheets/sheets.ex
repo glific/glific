@@ -16,6 +16,7 @@ defmodule Glific.Sheets do
     Flows.MessageVarParser,
     Messages,
     Notifications,
+    PinnedAdapter,
     Repo,
     Sheets.GoogleSheets,
     Sheets.Sheet,
@@ -125,8 +126,6 @@ defmodule Glific.Sheets do
 
   @spec check_public_access(String.t()) :: {:ok, true} | {:error, String.t()}
   defp check_public_access(url) do
-    client = Tesla.client([{Tesla.Middleware.FollowRedirects, max_redirects: 5}])
-
     header_url =
       try do
         build_export_url(url) <> "&range=A1:ZZ1"
@@ -134,9 +133,13 @@ defmodule Glific.Sheets do
         MatchError -> url
       end
 
-    case Tesla.get(client, header_url) do
-      {:ok, %Tesla.Env{status: status}} when status in 200..399 ->
+    case [url: header_url, max_redirects: 5] |> PinnedAdapter.public_request() |> Req.get() do
+      {:ok, %Req.Response{status: status}} when status in 200..399 ->
         {:ok, true}
+
+      {:error, %ReqSSRF.BlockedError{reason: reason}}
+      when reason not in [:unresolvable_host, :resolution_failed] ->
+        {:error, "The sheet URL must be a public http or https address."}
 
       _ ->
         {:error,

@@ -9,9 +9,9 @@ defmodule Glific.Sheets.ApiClient do
   @spec get_csv_content(Keyword.t()) :: Keyword.t()
   def get_csv_content([url: url] = _opts) do
     {:ok, response} =
-      get_tesla_middlewares()
-      |> Tesla.client()
-      |> Tesla.get(url)
+      [url: url, retry: :transient, max_retries: 2]
+      |> Glific.PinnedAdapter.public_request()
+      |> Req.get()
 
     {:ok, stream} = StringIO.open(response.body)
 
@@ -20,13 +20,4 @@ defmodule Glific.Sheets.ApiClient do
   end
 
   def get_csv_content(_opts), do: [ok: %{}]
-
-  @spec get_tesla_middlewares :: list()
-  defp get_tesla_middlewares do
-    [
-      Tesla.Middleware.FollowRedirects,
-      {Tesla.Middleware.Telemetry, metadata: %{provider: "google_sheets", sampling_scale: 10}}
-    ] ++
-      Glific.get_tesla_retry_middleware()
-  end
 end

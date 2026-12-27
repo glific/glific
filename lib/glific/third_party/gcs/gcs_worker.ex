@@ -27,6 +27,7 @@ defmodule Glific.GCS.GcsWorker do
     Messages,
     Messages.MessageMedia,
     Partners,
+    PinnedAdapter,
     Repo,
     RepoReplica,
     SafeLog
@@ -465,11 +466,11 @@ defmodule Glific.GCS.GcsWorker do
     Logger.info("GCSWORKER: Downloading file: org_id: #{org_id}, url: #{url}")
 
     # The provider CDN serves deduplicated media behind a 302 to a shared content URL.
-    [{Tesla.Middleware.FollowRedirects, max_redirects: 5}]
-    |> Tesla.client()
-    |> Tesla.get(url, opts: [adapter: [recv_timeout: 10_000]])
+    [url: url, max_redirects: 5]
+    |> PinnedAdapter.public_request(max_body_size: 110_000_000, receive_timeout: 120_000)
+    |> Req.get()
     |> case do
-      {:ok, %Tesla.Env{status: status, body: body} = _env} when status in 200..299 ->
+      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         File.write!(path, body)
         {:ok, path}
 
@@ -477,20 +478,21 @@ defmodule Glific.GCS.GcsWorker do
       # provider — permanent, so signal the caller to stop retrying it. Other 4xx
       # (401/403 auth, 408 timeout, 429 rate-limit) are transient and fall through
       # to the catch-all below so they get retried.
-      {:ok, %Tesla.Env{status: status} = _env} when status in [400, 404, 410] ->
+      {:ok, %Req.Response{status: status}} when status in [400, 404, 410] ->
+        {:error, :invalid_media_id}
+
+      # A URL refused for its address is refused on every retry, so it is permanent too.
+      {:error, %ReqSSRF.BlockedError{reason: reason}}
+      when reason not in [:unresolvable_host, :resolution_failed] ->
         {:error, :invalid_media_id}
 
       # Any other non-2xx (401/403 auth, 408 timeout, 429 rate-limit, 5xx, …) is
-      # transient — return the bare env so the caller retries and so safe_inspect/1
-      # can strip its credentials when logging (it only sanitizes a raw %Tesla.Env{}).
-      {:ok, %Tesla.Env{} = env} ->
-        {:error, env}
+      # transient, so the caller retries it.
+      {:ok, %Req.Response{status: status}} ->
+        {:error, "media download returned status #{status}"}
 
-      {:error, :timeout} ->
+      {:error, %Mint.TransportError{reason: :timeout}} ->
         {:error, :timeout}
-
-      {:error, %Tesla.Error{reason: reason}} ->
-        {:error, reason}
 
       error ->
         {:error, error}

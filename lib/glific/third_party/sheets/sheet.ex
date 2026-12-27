@@ -79,7 +79,7 @@ defmodule Glific.Sheets.Sheet do
     url = changeset.changes[:url]
 
     if Glific.URI.cast(url) == :ok &&
-         String.contains?(url, "https://docs.google.com/spreadsheets/") do
+         String.starts_with?(url, "https://docs.google.com/spreadsheets/") do
       changeset
     else
       add_error(
