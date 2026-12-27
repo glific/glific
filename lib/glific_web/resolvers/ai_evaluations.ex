@@ -422,7 +422,8 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
   def create_evaluation(_, %{input: input}, %{context: %{current_user: user}}) do
     duplication_factor = Map.get(input, :duplication_factor) || 1
 
-    with :ok <- validate_duplication_factor(duplication_factor),
+    with {:duplication_factor, :ok} <-
+           {:duplication_factor, validate_duplication_factor(duplication_factor)},
          {:name, {:error, _}} <-
            {:name,
             Repo.fetch_by(AIEvaluation, %{
@@ -476,6 +477,16 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
 
       {:ok, %{evaluation: evaluation}}
     else
+      {:duplication_factor, {:error, msg}} ->
+        Metrics.increment(@ai_evaluation_create_failure_metric, user.organization_id)
+
+        PostHog.capture("eval_create_failed", %{
+          organization_id: user.organization_id,
+          reason: "validation_error"
+        })
+
+        {:error, msg}
+
       {:name, {:ok, _}} ->
         {:error, "An evaluation with this name already exists. Please choose a different name."}
 
