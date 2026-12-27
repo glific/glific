@@ -168,6 +168,82 @@ defmodule Glific.GcsWorkerTest do
     end
   end
 
+  test "perform/1 skips recording the GCS copy when the media url changed during upload",
+       attrs do
+    Tesla.Mock.mock(fn %{method: :get} ->
+      %Tesla.Env{status: 200, body: "fake-media-bytes"}
+    end)
+
+    two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day) |> DateTime.truncate(:second)
+
+    media =
+      Fixtures.message_media_fixture(%{organization_id: attrs.organization_id})
+      |> Ecto.Changeset.change(%{inserted_at: two_days_ago, updated_at: two_days_ago})
+      |> Repo.update!()
+
+    with_mocks([
+      {Goth.Token, [],
+       [
+         fetch: fn _url ->
+           {:ok, %{token: "mock_access_token", expires: System.system_time(:second) + 120}}
+         end
+       ]},
+      {Waffle.Storage.Google.CloudStorage, [],
+       [
+         put: fn _, _, _ ->
+           media
+           |> MessageMedia.changeset(%{url: "https://example.com/replaced.png"})
+           |> Repo.update!()
+
+           {:ok,
+            %{
+              id: "mock-bucket/1/remote.png",
+              generation: "1",
+              selfLink: "https://www.googleapis.com/storage/v1/b/mock-bucket/o/remote.png"
+            }}
+         end
+       ]}
+    ]) do
+      GCS.insert_gcs_jobs(attrs.organization_id)
+      assert :ok = GcsWorker.perform_periodic(attrs.organization_id, %{phase: "incremental"})
+      assert %{success: 1} = Oban.drain_queue(queue: :gcs)
+
+      assert %MessageMedia{gcs_url: nil, url: "https://example.com/replaced.png"} =
+               Repo.get!(MessageMedia, media.id)
+    end
+  end
+
+  test "perform/1 does not mark replaced media invalid when the old file is gone", attrs do
+    two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day) |> DateTime.truncate(:second)
+
+    media =
+      Fixtures.message_media_fixture(%{organization_id: attrs.organization_id})
+      |> Ecto.Changeset.change(%{inserted_at: two_days_ago, updated_at: two_days_ago})
+      |> Repo.update!()
+
+    Tesla.Mock.mock(fn %{method: :get} ->
+      media
+      |> MessageMedia.changeset(%{url: "https://example.com/replaced.png"})
+      |> Repo.update!()
+
+      %Tesla.Env{status: 404, body: "gone"}
+    end)
+
+    with_mock(
+      Goth.Token,
+      [],
+      fetch: fn _url ->
+        {:ok, %{token: "mock_access_token", expires: System.system_time(:second) + 120}}
+      end
+    ) do
+      GCS.insert_gcs_jobs(attrs.organization_id)
+      assert :ok = GcsWorker.perform_periodic(attrs.organization_id, %{phase: "incremental"})
+      assert %{discard: 1} = Oban.drain_queue(queue: :gcs)
+
+      assert %MessageMedia{gcs_error: nil} = Repo.get!(MessageMedia, media.id)
+    end
+  end
+
   test "perform_periodic/2, queuing only media_ids not older than a month, unsynced", attrs do
     with_mock(
       Goth.Token,
@@ -268,7 +344,18 @@ defmodule Glific.GcsWorkerTest do
 
       # A sync failure records its reason on the message_media row via gcs_error.
       [media | _] = media_ids
-      assert {1, _} = GcsWorker.add_message_media_error(%{"id" => media.id}, "GCSWORKER failed")
+
+      assert {1, _} =
+               GcsWorker.add_message_media_error(
+                 %{"id" => media.id, "url" => media.url},
+                 "GCSWORKER failed"
+               )
+
+      assert {0, _} =
+               GcsWorker.add_message_media_error(
+                 %{"id" => media.id, "url" => "https://example.com/replaced.png"},
+                 "GCSWORKER stale failure"
+               )
 
       assert %Glific.Messages.MessageMedia{gcs_error: "GCSWORKER failed"} =
                Repo.get(Glific.Messages.MessageMedia, media.id)

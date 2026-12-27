@@ -72,5 +72,14 @@ defmodule Glific.Messages.MessageMedia do
     message_media
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
+    |> reset_gcs_copy_on_url_change()
+  end
+
+  # the GCS copy is of the old file; clearing it lets the GCS worker copy the new one
+  @spec reset_gcs_copy_on_url_change(Ecto.Changeset.t()) :: Ecto.Changeset.t()
+  defp reset_gcs_copy_on_url_change(changeset) do
+    if changeset.data.id && changed?(changeset, :url) && not changed?(changeset, :gcs_url),
+      do: change(changeset, gcs_url: nil, gcs_error: nil),
+      else: changeset
   end
 end
