@@ -55,9 +55,12 @@ defmodule GlificWeb.Plugs.LogMetadataTest do
     |> LogMetadata.call([])
 
     log =
-      capture_log([format: "$metadata$message", metadata: [:user_agent]], fn ->
-        Logger.error("request")
-      end)
+      capture_log(
+        [format: "$metadata$message", metadata: [:user_agent], colors: [enabled: false]],
+        fn ->
+          Logger.error("request")
+        end
+      )
 
     assert log =~ "user_agent=evil\\x1B[31mred request"
     refute log =~ "\e"
