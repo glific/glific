@@ -893,10 +893,12 @@ defmodule Glific.Messages do
     # read the cast value: cast stores a blank caption as nil, so matching on the raw
     # "" never finds the stored row and every caption-less send inserts a new one
     caption = Ecto.Changeset.get_field(changeset, :caption)
+    # the changeset holds the stored (unsigned) form of a URL echoed back from a display
+    url = Ecto.Changeset.get_field(changeset, :url)
 
     message_media =
       MessageMedia
-      |> where([mm], mm.url == ^attrs.url)
+      |> where([mm], mm.url == ^url)
       |> where_caption(caption)
       |> where([mm], mm.organization_id == ^attrs.organization_id)
       |> limit(1)

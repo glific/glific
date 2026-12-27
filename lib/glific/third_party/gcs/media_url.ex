@@ -23,9 +23,17 @@ defmodule Glific.GCS.MediaUrl do
   @flag :gcs_signed_urls_enabled
   @gcs_prefix "https://storage.googleapis.com/"
 
+  # Keys whose string value is a media URL in provider payloads, message content and form
+  # responses. Text bodies, captions, button URLs and template parameters sit under other keys.
+  @media_keys ~w(url originalUrl previewUrl media_url gcs_url link)
+  # Maytapi puts the file URL under "message" for these types; for text, "message" is the body.
+  @maytapi_media_types ~w(image media sticker)
+  # Gupshup and Gupshup Enterprise send the message as a JSON string under this key.
+  @json_envelope_key "message"
+
   # Long enough for a provider to fetch a queued send and for a just-in-time download; the
   # inbox gets longer because the page can stay open, and it re-signs on every query.
-  @fetch_expires_in 1_800
+  @fetch_expires_in 3_600
   @display_expires_in 86_400
 
   @doc "Whether stored GCS media URLs are signed for the organization."
@@ -54,9 +62,9 @@ defmodule Glific.GCS.MediaUrl do
   def sign(url, _organization_id, _opts), do: url
 
   @doc """
-  Signs every organization-bucket URL found in a provider payload or message content: map and
-  list values, and JSON-encoded string values (Gupshup sends its message body as a JSON string).
-  Other strings, including text that only contains a bucket URL, are left as they are.
+  Signs the organization-bucket URLs held in media fields of a provider payload, message
+  content or form response, including inside the JSON-encoded `message` Gupshup sends.
+  Text bodies and captions are never signed, even when they are just a bucket URL.
   """
   @spec sign_all(any(), non_neg_integer() | nil, Keyword.t()) :: any()
   def sign_all(term, organization_id, opts \\ []) do
@@ -72,6 +80,8 @@ defmodule Glific.GCS.MediaUrl do
   Any other value is returned unchanged.
   """
   @spec unsign(any(), non_neg_integer() | nil) :: any()
+  def unsign(url, nil), do: url
+
   def unsign(url, organization_id) when is_binary(url) do
     with %URI{scheme: "https", host: "storage.googleapis.com", path: "/" <> path, query: query}
          when is_binary(query) <- URI.parse(url),
@@ -108,26 +118,39 @@ defmodule Glific.GCS.MediaUrl do
   @spec walk(any(), non_neg_integer(), String.t(), Keyword.t()) :: any()
   defp walk(%_{} = struct, _organization_id, _bucket, _opts), do: struct
 
-  defp walk(map, organization_id, bucket, opts) when is_map(map),
-    do: Map.new(map, fn {key, value} -> {key, walk(value, organization_id, bucket, opts)} end)
+  defp walk(map, organization_id, bucket, opts) when is_map(map) do
+    media_keys = media_keys(map)
+
+    Map.new(map, fn {key, value} ->
+      {key, walk_field(to_string(key), media_keys, value, organization_id, bucket, opts)}
+    end)
+  end
 
   defp walk(list, organization_id, bucket, opts) when is_list(list),
     do: Enum.map(list, &walk(&1, organization_id, bucket, opts))
 
-  defp walk(value, organization_id, bucket, opts) when is_binary(value) do
+  defp walk(value, _organization_id, _bucket, _opts), do: value
+
+  @spec media_keys(map()) :: [String.t()]
+  defp media_keys(map) do
+    if to_string(map["type"] || map[:type]) in @maytapi_media_types,
+      do: [@json_envelope_key | @media_keys],
+      else: @media_keys
+  end
+
+  @spec walk_field(String.t(), [String.t()], any(), non_neg_integer(), String.t(), Keyword.t()) ::
+          any()
+  defp walk_field(key, media_keys, value, organization_id, bucket, opts) when is_binary(value) do
     cond do
-      not String.contains?(value, @gcs_prefix <> bucket <> "/") ->
-        value
-
-      String.starts_with?(value, @gcs_prefix) ->
-        do_sign(value, organization_id, bucket, opts)
-
-      true ->
-        walk_json(value, organization_id, bucket, opts)
+      not String.contains?(value, @gcs_prefix <> bucket <> "/") -> value
+      key in media_keys -> do_sign(value, organization_id, bucket, opts)
+      key == @json_envelope_key -> walk_json(value, organization_id, bucket, opts)
+      true -> value
     end
   end
 
-  defp walk(value, _organization_id, _bucket, _opts), do: value
+  defp walk_field(_key, _media_keys, value, organization_id, bucket, opts),
+    do: walk(value, organization_id, bucket, opts)
 
   @spec walk_json(String.t(), non_neg_integer(), String.t(), Keyword.t()) :: String.t()
   defp walk_json(value, organization_id, bucket, opts) do

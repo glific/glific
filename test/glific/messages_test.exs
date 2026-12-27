@@ -1728,6 +1728,39 @@ defmodule Glific.MessagesTest do
       assert Messages.count_messages_media() == 2
     end
 
+    test "create_message_media/1 reuses the stored row when given its signed URL", attrs do
+      organization_id = attrs.organization_id
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "media@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      raw_url = "https://storage.googleapis.com/#{bucket}/uploads/photo.png"
+      media_attrs = Map.merge(@valid_attrs, %{organization_id: organization_id, url: raw_url})
+      {:ok, stored_media} = Messages.create_message_media(media_attrs)
+
+      FunWithFlags.enable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      signed_url = MediaUrl.sign(raw_url, organization_id)
+      result = Messages.create_message_media(%{media_attrs | url: signed_url})
+
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      assert signed_url =~ "X-Goog-Signature="
+      assert {:ok, %MessageMedia{id: id, url: ^raw_url}} = result
+      assert id == stored_media.id
+      assert Messages.count_messages_media() == 1
+    end
+
     test "create_message_media/1 reuses the row for a blank caption", attrs do
       attrs = Map.merge(@valid_attrs, %{organization_id: attrs.organization_id, caption: ""})
 

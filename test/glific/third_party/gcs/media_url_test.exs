@@ -49,7 +49,7 @@ defmodule Glific.GCS.MediaUrlTest do
              )
 
       assert signed_url =~ "X-Goog-Signature="
-      assert signed_url =~ "X-Goog-Expires=1800"
+      assert signed_url =~ "X-Goog-Expires=3600"
       assert MediaUrl.sign(raw_url, organization_id, expires_in: 60) =~ "X-Goog-Expires=60"
     end
 
@@ -82,7 +82,7 @@ defmodule Glific.GCS.MediaUrlTest do
   end
 
   describe "sign_all/3" do
-    test "signs bucket URLs in nested maps, lists and JSON strings only", %{
+    test "signs bucket URLs in media fields, nested maps, lists and the JSON message", %{
       organization_id: organization_id,
       raw_url: raw_url
     } do
@@ -105,6 +105,37 @@ defmodule Glific.GCS.MediaUrlTest do
       assert item_url =~ "X-Goog-Signature="
       assert signed_payload["body"] == text
       assert signed_payload["phone_id"] == 42
+    end
+
+    test "never signs text bodies or captions, even when they are a bucket URL", %{
+      organization_id: organization_id,
+      raw_url: raw_url
+    } do
+      enable(organization_id)
+
+      gupshup_text = %{
+        "message" => Jason.encode!(%{"type" => "text", "text" => raw_url, "previewUrl" => true})
+      }
+
+      gupshup_image = %{
+        "message" => Jason.encode!(%{"type" => "image", "url" => raw_url, "caption" => raw_url})
+      }
+
+      maytapi_text = %{"type" => "text", "message" => raw_url}
+      maytapi_image = %{"type" => "image", "message" => raw_url, "text" => raw_url}
+
+      assert MediaUrl.sign_all(gupshup_text, organization_id) == gupshup_text
+      assert MediaUrl.sign_all(maytapi_text, organization_id) == maytapi_text
+      assert MediaUrl.sign_all(%{"body" => raw_url}, organization_id) == %{"body" => raw_url}
+
+      signed_image = gupshup_image |> MediaUrl.sign_all(organization_id) |> Map.get("message")
+      signed_image = Jason.decode!(signed_image)
+      assert signed_image["url"] =~ "X-Goog-Signature="
+      assert signed_image["caption"] == raw_url
+
+      signed_maytapi_image = MediaUrl.sign_all(maytapi_image, organization_id)
+      assert signed_maytapi_image["message"] =~ "X-Goog-Signature="
+      assert signed_maytapi_image["text"] == raw_url
     end
 
     test "returns the payload unchanged when the flag is off", %{
@@ -137,6 +168,16 @@ defmodule Glific.GCS.MediaUrlTest do
       assert MediaUrl.unsign(other, organization_id) == other
       assert MediaUrl.unsign(plain, organization_id) == plain
       assert MediaUrl.unsign(nil, organization_id) == nil
+    end
+
+    test "returns the URL unchanged without an organization", %{
+      organization_id: organization_id,
+      raw_url: raw_url
+    } do
+      enable(organization_id)
+      signed_url = MediaUrl.sign(raw_url, organization_id)
+
+      assert MediaUrl.unsign(signed_url, nil) == signed_url
     end
   end
 
