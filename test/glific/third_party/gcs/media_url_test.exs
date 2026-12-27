@@ -139,4 +139,27 @@ defmodule Glific.GCS.MediaUrlTest do
       assert MediaUrl.unsign(nil, organization_id) == nil
     end
   end
+
+  describe "unsign_all/2" do
+    test "strips signatures from the organization's bucket URLs inside nested content", %{
+      organization_id: organization_id,
+      raw_url: raw_url
+    } do
+      enable(organization_id)
+      signed_url = MediaUrl.sign(raw_url, organization_id)
+      other = "https://storage.googleapis.com/other/a.png?X-Goog-Signature=abc"
+
+      content = %{
+        "content" => %{"type" => "image", "url" => signed_url, "text" => "hello"},
+        "options" => [%{"title" => "Yes"}, signed_url, other],
+        "count" => 2
+      }
+
+      assert MediaUrl.unsign_all(content, organization_id) == %{
+               "content" => %{"type" => "image", "url" => raw_url, "text" => "hello"},
+               "options" => [%{"title" => "Yes"}, raw_url, other],
+               "count" => 2
+             }
+    end
+  end
 end

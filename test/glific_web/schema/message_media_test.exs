@@ -184,7 +184,7 @@ defmodule GlificWeb.Schema.MessageMediaTest do
     assert message == "Resource not found"
   end
 
-  test "media URLs in the organization's bucket are returned signed, and stored raw",
+  test "display URLs in the organization's bucket are returned signed; sourceUrl and storage stay raw",
        %{staff: user} do
     organization_id = user.organization_id
     {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
@@ -202,7 +202,7 @@ defmodule GlificWeb.Schema.MessageMediaTest do
     message_media =
       Fixtures.message_media_fixture(%{
         url: raw_url,
-        source_url: "https://filemanager.gupshup.io/wa/voice",
+        source_url: raw_url,
         gcs_url: raw_url,
         organization_id: organization_id
       })
@@ -219,7 +219,7 @@ defmodule GlificWeb.Schema.MessageMediaTest do
       assert media[field] =~ "X-Goog-Signature="
     end
 
-    assert media["sourceUrl"] == "https://filemanager.gupshup.io/wa/voice"
+    assert media["sourceUrl"] == raw_url
     assert Repo.get!(MessageMedia, message_media.id).gcs_url == raw_url
   end
 end

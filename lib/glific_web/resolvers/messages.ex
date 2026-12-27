@@ -216,6 +216,19 @@ defmodule GlificWeb.Resolvers.Messages do
   end
 
   @doc """
+  A sent message's JSON content (interactive content) with its media URLs signed for display.
+  """
+  @spec signed_media_content(map(), map(), Absinthe.Resolution.t()) :: {:ok, any()}
+  def signed_media_content(parent, _args, %{definition: %{schema_node: %{identifier: field}}}) do
+    {:ok,
+     parent
+     |> Map.get(field)
+     |> MediaUrl.sign_all(Map.get(parent, :organization_id),
+       expires_in: MediaUrl.display_expires_in()
+     )}
+  end
+
+  @doc """
   Validate a media url and type
   """
   @spec validate_media(Absinthe.Resolution.t(), map(), %{context: map()}) :: {:ok, map()}

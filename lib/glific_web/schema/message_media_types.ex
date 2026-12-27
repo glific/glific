@@ -19,9 +19,8 @@ defmodule GlificWeb.Schema.MessageMediaTypes do
       resolve(&Resolvers.Messages.signed_media_url/3)
     end
 
-    field :source_url, :string do
-      resolve(&Resolvers.Messages.signed_media_url/3)
-    end
+    # Stored form: editors load it into their URL field and save it back.
+    field :source_url, :string
 
     field :thumbnail, :string
 

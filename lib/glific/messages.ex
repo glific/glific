@@ -1324,6 +1324,9 @@ defmodule Glific.Messages do
     do: %{is_valid: false, message: "Please provide a media URL"}
 
   def validate_media(url, type) do
+    # The editor holds signed URLs for existing media; validate (and cache) the stored form.
+    url = MediaUrl.unsign(url, Repo.get_organization_id())
+
     # ensure that this is approximately a url before we send to downstream functions
     if Glific.URI.cast(url) == :ok do
       # We can cache this across all organizations

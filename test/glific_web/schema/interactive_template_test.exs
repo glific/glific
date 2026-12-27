@@ -4,6 +4,8 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
 
   alias Glific.{
     Fixtures,
+    GCS.MediaUrl,
+    GcsFixtures,
     Repo,
     Seeds.SeedsDev,
     Templates.InteractiveTemplate
@@ -296,5 +298,65 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
 
     assert "Copy of Quick Reply Text" ==
              get_in(query_data, [:data, "copyInteractiveTemplate", "interactiveTemplate", "label"])
+  end
+
+  test "content and translations are returned as stored, and signed URLs are saved raw",
+       %{manager: user} do
+    organization_id = user.organization_id
+    {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+    bucket = "org-#{organization_id}-media"
+
+    GcsFixtures.create_gcs_credential(
+      organization_id,
+      bucket,
+      "media@example.iam.gserviceaccount.com",
+      private_key_pem
+    )
+
+    raw_url = "https://storage.googleapis.com/#{bucket}/uploads/header.png"
+    hindi_url = "https://storage.googleapis.com/#{bucket}/uploads/header-hi.png"
+
+    content = fn url ->
+      %{"type" => "quick_reply", "content" => %{"type" => "image", "url" => url}}
+    end
+
+    interactive =
+      Fixtures.interactive_fixture(%{
+        organization_id: organization_id,
+        interactive_content: content.(raw_url),
+        translations: %{"2" => content.(hindi_url)}
+      })
+
+    FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+    result = auth_query_gql_by(:by_id, user, variables: %{"id" => interactive.id})
+    signed_url = MediaUrl.sign(raw_url, organization_id)
+    signed_hindi_url = MediaUrl.sign(hindi_url, organization_id)
+
+    assert {:ok, query_data} = result
+    template = get_in(query_data, [:data, "interactiveTemplate", "interactiveTemplate"])
+
+    assert template["interactiveContent"] |> Jason.decode!() |> get_in(["content", "url"]) ==
+             raw_url
+
+    assert template["translations"] |> Jason.decode!() |> get_in(["2", "content", "url"]) ==
+             hindi_url
+
+    result =
+      auth_query_gql_by(:update, user,
+        variables: %{
+          "id" => interactive.id,
+          "input" => %{
+            "interactiveContent" => Jason.encode!(content.(signed_url)),
+            "translations" => Jason.encode!(%{"2" => content.(signed_hindi_url)})
+          }
+        }
+      )
+
+    FunWithFlags.disable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+
+    assert {:ok, _query_data} = result
+    stored = Repo.get!(InteractiveTemplate, interactive.id)
+    assert get_in(stored.interactive_content, ["content", "url"]) == raw_url
+    assert get_in(stored.translations, ["2", "content", "url"]) == hindi_url
   end
 end

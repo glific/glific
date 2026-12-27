@@ -86,6 +86,20 @@ defmodule Glific.GCS.MediaUrl do
 
   def unsign(url, _organization_id), do: url
 
+  @doc """
+  `unsign/2` applied to every string in a map or list, such as interactive message content.
+  """
+  @spec unsign_all(any(), non_neg_integer() | nil) :: any()
+  def unsign_all(%_{} = struct, _organization_id), do: struct
+
+  def unsign_all(map, organization_id) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {key, unsign_all(value, organization_id)} end)
+
+  def unsign_all(list, organization_id) when is_list(list),
+    do: Enum.map(list, &unsign_all(&1, organization_id))
+
+  def unsign_all(value, organization_id), do: unsign(value, organization_id)
+
   @spec bucket(non_neg_integer() | nil) :: String.t() | nil
   defp bucket(organization_id) do
     if enabled?(organization_id), do: GCS.bucket_name(organization_id)

@@ -7,6 +7,7 @@ defmodule Glific.MessagesTest do
   alias Faker.Phone
 
   alias Glific.{
+    Caches,
     Contacts,
     FakeMediaTools,
     Fixtures,
@@ -1878,6 +1879,34 @@ defmodule Glific.MessagesTest do
       assert_received {:fetched, fetched_url}
       assert String.starts_with?(fetched_url, raw_url <> "?")
       assert fetched_url =~ "X-Goog-Signature="
+    end
+
+    test "validate_media/2 checks an already signed URL through a fresh signature on its stored form",
+         %{organization_id: organization_id} do
+      bucket = enable_media_signing(organization_id)
+
+      raw_url =
+        "https://storage.googleapis.com/#{bucket}/outbound/edit-#{System.unique_integer([:positive])}.png"
+
+      signed_url = MediaUrl.sign(raw_url, organization_id, expires_in: 86_400)
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{method: :get, url: url} ->
+        send(test_pid, {:fetched, url})
+
+        %Tesla.Env{
+          headers: [{"content-type", "image/png"}, {"content-length", "1024"}],
+          method: :get,
+          status: 200
+        }
+      end)
+
+      assert %{is_valid: true} = Messages.validate_media(signed_url, "image")
+      disable_media_signing(organization_id)
+
+      assert_received {:fetched, fetched_url}
+      assert fetched_url =~ "X-Goog-Expires=300"
+      assert {:ok, %{is_valid: true}} = Caches.get_global({:validate_media, raw_url, "image"})
     end
 
     test "create_message_media/1 stores a signed URL for the organization's bucket in raw form",

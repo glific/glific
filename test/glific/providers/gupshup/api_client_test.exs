@@ -1,5 +1,5 @@
 defmodule Glific.Providers.Gupshup.ApiClientTest do
-  use ExUnit.Case
+  use Glific.DataCase
 
   alias Glific.Providers.Gupshup.ApiClient
 
