@@ -2,6 +2,7 @@ defmodule Glific.Providers.Gupshup.ApiClient do
   @moduledoc """
   Https API client to interact with Gupshup
   """
+  alias Glific.GCS.MediaUrl
   alias Glific.Providers.Gupshup.PartnerAPI
   alias Plug.Conn.Query
 
@@ -53,7 +54,7 @@ defmodule Glific.Providers.Gupshup.ApiClient do
       )
 
     client
-    |> Tesla.get(audio_url)
+    |> Tesla.get(MediaUrl.sign(audio_url, organization_id, expires_in: 300))
     |> case do
       {:ok, %Tesla.Env{status: 200, body: content} = env} ->
         {:ok, Base.encode64(content), Tesla.get_header(env, "content-type")}

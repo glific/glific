@@ -3,6 +3,8 @@ defmodule GlificWeb.Schema.MessageMediaTest do
   use Wormwood.GQLCase
 
   alias Glific.{
+    Fixtures,
+    GcsFixtures,
     Messages.MessageMedia,
     Repo,
     Seeds.SeedsDev
@@ -180,5 +182,44 @@ defmodule GlificWeb.Schema.MessageMediaTest do
 
     message = get_in(query_data, [:data, "deleteMessageMedia", "errors", Access.at(0), "message"])
     assert message == "Resource not found"
+  end
+
+  test "media URLs in the organization's bucket are returned signed, and stored raw",
+       %{staff: user} do
+    organization_id = user.organization_id
+    {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+    bucket = "org-#{organization_id}-media"
+
+    GcsFixtures.create_gcs_credential(
+      organization_id,
+      bucket,
+      "media@example.iam.gserviceaccount.com",
+      private_key_pem
+    )
+
+    raw_url = "https://storage.googleapis.com/#{bucket}/inbound/voice.ogg"
+
+    message_media =
+      Fixtures.message_media_fixture(%{
+        url: raw_url,
+        source_url: "https://filemanager.gupshup.io/wa/voice",
+        gcs_url: raw_url,
+        organization_id: organization_id
+      })
+
+    FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+    result = auth_query_gql_by(:by_id, user, variables: %{"id" => message_media.id})
+    FunWithFlags.disable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+
+    assert {:ok, query_data} = result
+    media = get_in(query_data, [:data, "messageMedia", "messageMedia"])
+
+    for field <- ["url", "gcsUrl"] do
+      assert String.starts_with?(media[field], raw_url <> "?")
+      assert media[field] =~ "X-Goog-Signature="
+    end
+
+    assert media["sourceUrl"] == "https://filemanager.gupshup.io/wa/voice"
+    assert Repo.get!(MessageMedia, message_media.id).gcs_url == raw_url
   end
 end

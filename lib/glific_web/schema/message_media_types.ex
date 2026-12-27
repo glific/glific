@@ -14,10 +14,21 @@ defmodule GlificWeb.Schema.MessageMediaTypes do
 
   object :message_media do
     field :id, :id
-    field :url, :string
-    field :source_url, :string
+
+    field :url, :string do
+      resolve(&Resolvers.Messages.signed_media_url/3)
+    end
+
+    field :source_url, :string do
+      resolve(&Resolvers.Messages.signed_media_url/3)
+    end
+
     field :thumbnail, :string
-    field :gcs_url, :string
+
+    field :gcs_url, :string do
+      resolve(&Resolvers.Messages.signed_media_url/3)
+    end
+
     field :caption, :string
     field :is_template_media, :boolean
   end

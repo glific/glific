@@ -8,6 +8,7 @@ defmodule GlificWeb.Resolvers.Messages do
 
   alias Glific.{
     Contacts.Contact,
+    GCS.MediaUrl,
     Groups.ContactGroups,
     Groups.Group,
     Groups.WAGroup,
@@ -199,6 +200,19 @@ defmodule GlificWeb.Resolvers.Messages do
   @spec count_messages_media(Absinthe.Resolution.t(), map(), %{context: map()}) :: {:ok, integer}
   def count_messages_media(_, args, _) do
     {:ok, Messages.count_messages_media(args)}
+  end
+
+  @doc """
+  A media URL field, signed for display when the organization signs its GCS media URLs.
+  """
+  @spec signed_media_url(map(), map(), Absinthe.Resolution.t()) :: {:ok, String.t() | nil}
+  def signed_media_url(media, _args, %{definition: %{schema_node: %{identifier: field}}}) do
+    {:ok,
+     media
+     |> Map.get(field)
+     |> MediaUrl.sign(Map.get(media, :organization_id),
+       expires_in: MediaUrl.display_expires_in()
+     )}
   end
 
   @doc """

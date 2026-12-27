@@ -17,6 +17,7 @@ defmodule Glific.Messages do
     Flows.Broadcast,
     Flows.FlowContext,
     Flows.MessageVarParser,
+    GCS.MediaUrl,
     Groups.Group,
     Messages.Message,
     Messages.MessageMedia,
@@ -1397,7 +1398,7 @@ defmodule Glific.Messages do
     # once decoded we encode the string
     url = url |> URI.decode() |> URI.encode()
 
-    case Tesla.get(url, opts: [adapter: [recv_timeout: 10_000]]) do
+    case Tesla.get(fetch_url(url), opts: [adapter: [recv_timeout: 10_000]]) do
       {:ok, %Tesla.Env{status: status, headers: headers, body: body}} when status in 200..299 ->
         headers
         |> Enum.reduce(%{}, fn header, acc -> Map.put(acc, elem(header, 0), elem(header, 1)) end)
@@ -1409,6 +1410,10 @@ defmodule Glific.Messages do
         %{is_valid: false, message: "This media URL is invalid"}
     end
   end
+
+  # Signed after normalising: decoding a signed URL would break its signature.
+  @spec fetch_url(String.t()) :: String.t()
+  defp fetch_url(url), do: MediaUrl.sign(url, Repo.get_organization_id(), expires_in: 300)
 
   @spec do_validate_media(map(), String.t(), String.t(), integer(), any()) :: map()
   defp do_validate_media(headers, type, url, size_limit, body) do

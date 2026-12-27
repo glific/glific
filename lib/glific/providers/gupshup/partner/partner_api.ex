@@ -7,6 +7,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
   alias Glific.{
     Caches,
+    GCS.MediaUrl,
     Partners,
     Partners.Saas,
     Vault
@@ -123,7 +124,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_media_handle_id(non_neg_integer, binary, String.t()) ::
           {:ok, String.t()} | {:error, String.t()}
   def get_media_handle_id(org_id, url, media_name) do
-    with {:ok, path} <- get_resource_local_path(url, media_name) do
+    with {:ok, path} <- get_resource_local_path(url, media_name, org_id) do
       try do
         upload_media(org_id, url, path)
       after
@@ -304,12 +305,16 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @doc """
   Downloads the resource from the given url to a unique temporary file and returns its path
   """
-  @spec get_resource_local_path(String.t(), String.t()) ::
+  @spec get_resource_local_path(String.t(), String.t(), non_neg_integer() | nil) ::
           {:ok, String.t()} | {:error, String.t()}
-  def get_resource_local_path(resource_url, media_name) do
+  def get_resource_local_path(resource_url, media_name, org_id \\ nil) do
     [{Tesla.Middleware.FollowRedirects, max_redirects: 5}]
     |> Tesla.client()
-    |> Tesla.get(Glific.encode_url_path(resource_url))
+    |> Tesla.get(
+      resource_url
+      |> Glific.encode_url_path()
+      |> MediaUrl.sign(org_id, expires_in: 300)
+    )
     |> case do
       {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
         path = local_media_path(resource_url, media_name)
