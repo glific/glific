@@ -216,7 +216,7 @@ defmodule GlificWeb.Resolvers.Messages do
   end
 
   @doc """
-  A sent message's JSON content (interactive content) with its media URLs signed for display.
+  A JSON field (interactive content, form response) with its media URLs signed for display.
   """
   @spec signed_media_content(map(), map(), Absinthe.Resolution.t()) :: {:ok, any()}
   def signed_media_content(parent, _args, %{definition: %{schema_node: %{identifier: field}}}) do
