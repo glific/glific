@@ -22,7 +22,7 @@ defmodule Glific.Messages do
     Messages.MessageMedia,
     Notifications,
     Partners,
-    PinnedAdapter,
+    PublicHttp,
     Repo,
     Tags,
     Tags.MessageTag,
@@ -1402,7 +1402,7 @@ defmodule Glific.Messages do
     url = url |> URI.decode() |> URI.encode()
 
     [url: url, max_redirects: 5]
-    |> PinnedAdapter.public_request(@media_download)
+    |> PublicHttp.request(@media_download)
     |> Req.get()
     |> case do
       {:ok, %Req.Response{status: status, headers: headers, body: body}}

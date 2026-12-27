@@ -16,7 +16,7 @@ defmodule Glific.Sheets do
     Flows.MessageVarParser,
     Messages,
     Notifications,
-    PinnedAdapter,
+    PublicHttp,
     Repo,
     Sheets.GoogleSheets,
     Sheets.Sheet,
@@ -133,7 +133,7 @@ defmodule Glific.Sheets do
         MatchError -> url
       end
 
-    case [url: header_url, max_redirects: 5] |> PinnedAdapter.public_request() |> Req.get() do
+    case [url: header_url, max_redirects: 5] |> PublicHttp.request() |> Req.get() do
       {:ok, %Req.Response{status: status}} when status in 200..399 ->
         {:ok, true}
 

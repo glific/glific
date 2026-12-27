@@ -2272,14 +2272,14 @@ defmodule Glific.PartnersTest do
     end
 
     test "file download to local failed" do
-      Req.Test.stub(Glific.PinnedAdapter, &Req.Test.transport_error(&1, :econnrefused))
+      Req.Test.stub(Glific.PublicHttp, &Req.Test.transport_error(&1, :econnrefused))
 
       assert {:error, "Could not download the template media" <> _} =
                PartnerAPI.get_resource_local_path("https://example.com/sample.png", "sample")
     end
 
     test "refuses template media on an internal address" do
-      Req.Test.stub(Glific.PinnedAdapter, fn _conn -> flunk("an internal URL was fetched") end)
+      Req.Test.stub(Glific.PublicHttp, fn _conn -> flunk("an internal URL was fetched") end)
 
       assert {:error, "Could not download the template media" <> _} =
                PartnerAPI.get_resource_local_path(
@@ -2298,7 +2298,7 @@ defmodule Glific.PartnersTest do
     end
 
     test "follows a redirect to the media" do
-      Req.Test.stub(Glific.PinnedAdapter, fn
+      Req.Test.stub(Glific.PublicHttp, fn
         %{host: "example.com", request_path: "/moved.png"} = conn ->
           conn
           |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/media.png")
@@ -2316,7 +2316,7 @@ defmodule Glific.PartnersTest do
     end
 
     test "encodes spaces and non-ASCII characters in the url, but not existing escapes" do
-      Req.Test.stub(Glific.PinnedAdapter, fn conn ->
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
         send(self(), {:requested_url, Plug.Conn.request_url(conn)})
         Plug.Conn.send_resp(conn, 200, "sample data")
       end)

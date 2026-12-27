@@ -21,7 +21,7 @@ defmodule GlificWeb.Schema.SheetTest do
   load_gql(:sync_sheet, GlificWeb.Schema, "assets/gql/sheets/sync_sheet.gql")
 
   setup do
-    Req.Test.stub(Glific.PinnedAdapter, fn
+    Req.Test.stub(Glific.PublicHttp, fn
       %{request_path: "/spreadsheets/d/partial" <> _} = conn ->
         Plug.Conn.send_resp(
           conn,
@@ -255,7 +255,7 @@ defmodule GlificWeb.Schema.SheetTest do
   end
 
   test "validate_sheet returns appropriate error for inaccessible URL", %{manager: user} do
-    Req.Test.stub(Glific.PinnedAdapter, fn
+    Req.Test.stub(Glific.PublicHttp, fn
       %{request_path: "/spreadsheets/d/restricted_id/export", query_string: query} = conn ->
         assert query == "format=csv&gid=0&range=A1:ZZ1"
         Plug.Conn.send_resp(conn, 403, "Forbidden")

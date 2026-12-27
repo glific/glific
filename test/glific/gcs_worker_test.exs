@@ -122,7 +122,7 @@ defmodule Glific.GcsWorkerTest do
   end
 
   test "perform_periodic/2, queuing only media_ids not older than 7 days", attrs do
-    Req.Test.stub(Glific.PinnedAdapter, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
 
     with_mocks([
       {Goth.Token, [],
@@ -358,7 +358,7 @@ defmodule Glific.GcsWorkerTest do
   test "download_file_to_temp/3 follows a provider redirect to the media file" do
     path = Path.join(System.tmp_dir!(), "gcs_redirect_test.mp4")
 
-    Req.Test.stub(Glific.PinnedAdapter, fn
+    Req.Test.stub(Glific.PublicHttp, fn
       %{request_path: "/api_media/abc"} = conn ->
         conn
         |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/content/hash")
@@ -377,7 +377,7 @@ defmodule Glific.GcsWorkerTest do
 
   test "download_file_to_temp/3 treats an internal media URL as invalid media" do
     path = Path.join(System.tmp_dir!(), "gcs_blocked_test.mp4")
-    Req.Test.stub(Glific.PinnedAdapter, fn _conn -> flunk("an internal URL was fetched") end)
+    Req.Test.stub(Glific.PublicHttp, fn _conn -> flunk("an internal URL was fetched") end)
 
     for url <- ["http://169.254.169.254/latest/meta-data/", "http://internal.example/media.mp4"] do
       assert {:error, :invalid_media_id} == GcsWorker.download_file_to_temp(url, path, 1)
@@ -389,7 +389,7 @@ defmodule Glific.GcsWorkerTest do
   test "download_file_to_temp/3 refuses a redirect to an internal address" do
     path = Path.join(System.tmp_dir!(), "gcs_redirect_blocked_test.mp4")
 
-    Req.Test.stub(Glific.PinnedAdapter, fn conn ->
+    Req.Test.stub(Glific.PublicHttp, fn conn ->
       conn
       |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin")
       |> Plug.Conn.send_resp(302, "")
@@ -408,7 +408,7 @@ defmodule Glific.GcsWorkerTest do
 
   test "download_file_to_temp/3 retries a transient provider status" do
     path = Path.join(System.tmp_dir!(), "gcs_transient_test.mp4")
-    Req.Test.stub(Glific.PinnedAdapter, &Plug.Conn.send_resp(&1, 503, ""))
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 503, ""))
 
     assert {:error, "media download returned status 503"} ==
              GcsWorker.download_file_to_temp("https://cdn.example.com/media.mp4", path, 1)

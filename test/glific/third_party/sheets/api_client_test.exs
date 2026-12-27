@@ -58,7 +58,7 @@ defmodule Glific.Sheets.ApiClientTest do
       end
 
       Application.put_env(:glific, :public_http,
-        req: [plug: {Req.Test, Glific.PinnedAdapter}, retry_delay: 0],
+        req: [plug: {Req.Test, Glific.PublicHttp}, retry_delay: 0],
         ssrf: [resolver: counting_resolver]
       )
 
@@ -69,7 +69,7 @@ defmodule Glific.Sheets.ApiClientTest do
     defp stub_failing_first(failure) do
       calls = :counters.new(1, [:atomics])
 
-      Req.Test.stub(Glific.PinnedAdapter, fn conn ->
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
         :counters.add(calls, 1, 1)
 
         if :counters.get(calls, 1) == 1,
@@ -114,7 +114,7 @@ defmodule Glific.Sheets.ApiClientTest do
   end
 
   test "refuses an export that redirects to an internal address and reports the reason" do
-    Req.Test.stub(Glific.PinnedAdapter, fn
+    Req.Test.stub(Glific.PublicHttp, fn
       %{host: "docs.google.com"} = conn ->
         conn
         |> Plug.Conn.put_resp_header("location", "http://169.254.169.254/latest/meta-data/")

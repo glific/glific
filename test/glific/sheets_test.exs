@@ -91,7 +91,7 @@ defmodule Glific.SheetsTest do
     end
 
     test "create_sheet/1 refuses a sheet whose export redirects to an internal address", attrs do
-      Req.Test.stub(Glific.PinnedAdapter, fn
+      Req.Test.stub(Glific.PublicHttp, fn
         %{host: "docs.google.com"} = conn ->
           conn
           |> Plug.Conn.put_resp_header("location", "http://10.0.0.1/export.csv")

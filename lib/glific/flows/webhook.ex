@@ -12,7 +12,7 @@ defmodule Glific.Flows.Webhook do
     LlmCalls,
     Messages,
     Partners,
-    PinnedAdapter,
+    PublicHttp,
     Repo,
     SafeLog
   }
@@ -389,7 +389,7 @@ defmodule Glific.Flows.Webhook do
     end
   end
 
-  # ReqSSRF checks the URL and PinnedAdapter connects only to the public address it resolved, so a
+  # ReqSSRF checks the URL and PublicHttp connects only to the public address it resolved, so a
   # flow cannot reach loopback, private networks or cloud metadata, even through DNS rebinding.
   # Redirects are not followed and certificates are not verified, as with the Tesla client before.
   @spec public_request(:get | :post, String.t(), list(), String.t() | nil) ::
@@ -403,14 +403,14 @@ defmodule Glific.Flows.Webhook do
       url: url,
       headers: headers,
       body: body,
-      adapter: PinnedAdapter,
+      adapter: PublicHttp,
       decode_body: false,
       retry: false,
       redirect: false
     ]
     |> Keyword.merge(Keyword.get(options, :req, []))
     |> Req.new()
-    |> PinnedAdapter.put_options(
+    |> PublicHttp.put_options(
       [verify: :verify_none, receive_timeout: @http_timeout, dns_timeout: @dns_timeout] ++
         Keyword.take(ssrf_options, [:resolver])
     )

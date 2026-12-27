@@ -27,7 +27,7 @@ defmodule Glific.GCS.GcsWorker do
     Messages,
     Messages.MessageMedia,
     Partners,
-    PinnedAdapter,
+    PublicHttp,
     Repo,
     RepoReplica,
     SafeLog
@@ -467,7 +467,7 @@ defmodule Glific.GCS.GcsWorker do
 
     # The provider CDN serves deduplicated media behind a 302 to a shared content URL.
     [url: url, max_redirects: 5]
-    |> PinnedAdapter.public_request(max_body_size: 110_000_000, receive_timeout: 120_000)
+    |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 120_000)
     |> Req.get()
     |> case do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->

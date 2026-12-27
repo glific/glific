@@ -12,7 +12,7 @@ defmodule Glific.ThirdParty.Sheets.WorkerTest do
     organization_id: organization_id,
     global_schema: global_schema
   } do
-    Req.Test.stub(Glific.PinnedAdapter, fn
+    Req.Test.stub(Glific.PublicHttp, fn
       %{host: "invalid-domain-for-testing.xyz"} = conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/octet-stream", nil)

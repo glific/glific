@@ -1852,7 +1852,7 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 refuses internal addresses, also behind a redirect", _attrs do
-      Req.Test.stub(Glific.PinnedAdapter, fn
+      Req.Test.stub(Glific.PublicHttp, fn
         %{host: "media.example.com"} = conn ->
           conn
           |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin.png")
@@ -1880,7 +1880,7 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 follows a redirect to a public media file", _attrs do
-      Req.Test.stub(Glific.PinnedAdapter, fn
+      Req.Test.stub(Glific.PublicHttp, fn
         %{host: "short.example.com"} = conn ->
           conn
           |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/photo.png")

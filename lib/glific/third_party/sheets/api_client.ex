@@ -3,7 +3,7 @@ defmodule Glific.Sheets.ApiClient do
   Http API client to interact with Gupshup
   """
 
-  alias Glific.PinnedAdapter
+  alias Glific.PublicHttp
 
   @telemetry_metadata %{provider: "google_sheets", sampling_scale: 10}
   @retry_statuses [408, 429, 500, 502, 503, 504]
@@ -30,7 +30,7 @@ defmodule Glific.Sheets.ApiClient do
 
     result =
       [url: url, retry: &retry?/2, max_retries: 2]
-      |> PinnedAdapter.public_request()
+      |> PublicHttp.request()
       |> Req.get()
 
     :telemetry.execute(
@@ -42,7 +42,7 @@ defmodule Glific.Sheets.ApiClient do
     result
   end
 
-  # Req's :transient preset only knows Req.TransportError, not PinnedAdapter's Mint errors.
+  # Req's :transient preset only knows Req.TransportError, not PublicHttp's Mint errors.
   @spec retry?(Req.Request.t(), Req.Response.t() | Exception.t()) :: boolean()
   defp retry?(_request, %Req.Response{status: status}), do: status in @retry_statuses
 
