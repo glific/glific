@@ -170,7 +170,7 @@ defmodule GlificWeb.Resolvers.Assistants do
     with {:ok, result} <- Assistants.set_live_version(assistant_id, version_id) do
       PostHog.capture("assistant_version_set_live", %{
         assistant_id: assistant_id,
-        version_id: version_id
+        version_id: result.active_config_version_id
       })
 
       {:ok, %{assistant: result}}

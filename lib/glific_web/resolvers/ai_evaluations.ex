@@ -93,47 +93,50 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
          :ok <- normalize_csv_encoding(file),
          {:ok, row_count} <- validate_csv_structure(file),
          :ok <- validate_golden_qa_question_limit(row_count),
-         {:ok, kaapi_dataset} <- upload_dataset(dataset, user.organization_id) do
-      create_golden_qa_record(kaapi_dataset, name, file, factor, row_count, user)
+         {:upload, {:ok, kaapi_dataset}} <-
+           {:upload, upload_dataset(dataset, user.organization_id)} do
+      case create_golden_qa_record(kaapi_dataset, name, file, factor, row_count, user) do
+        {:ok, %{errors: _} = data} -> {data, "changeset_error"}
+        {:ok, data} -> {data, nil}
+      end
     else
-      {:error, :timeout} ->
-        {:ok, %{errors: [%{message: "Timeout occurred, please try again."}]}}
-
-      {:error, %{status: _, body: %{:error => error}}} ->
-        {:ok, %{errors: [%{message: error}]}}
-
-      {:error, %Ecto.Changeset{} = changeset} ->
-        errors = format_changeset_errors(changeset)
-        {:ok, %{errors: errors}}
-
-      {:error, msg} when is_binary(msg) ->
-        {:ok, %{errors: [%{message: msg}]}}
-
-      {:error, _err} ->
-        {:ok,
-         %{errors: [%{message: "An unknown error occurred, please contact Glific support."}]}}
+      {:upload, err} -> golden_qa_error_result(err, "kaapi_error")
+      err -> golden_qa_error_result(err, "validation_error")
     end
     |> case do
-      {:ok, %{errors: [%{message: msg} | _]} = data} ->
+      {%{errors: _} = data, reason_code} ->
         Metrics.increment(@create_golden_qa_failure_metric, user.organization_id)
 
         PostHog.capture("golden_qa_upload_failed", %{
           organization_id: user.organization_id,
-          reason: msg
+          reason: reason_code
         })
 
         {:ok, data}
 
-      {:ok, %{errors: _} = data} ->
-        Metrics.increment(@create_golden_qa_failure_metric, user.organization_id)
-        PostHog.capture("golden_qa_upload_failed", %{organization_id: user.organization_id})
-        {:ok, data}
-
-      {:ok, data} ->
+      {data, nil} ->
         Metrics.increment(@create_golden_qa_success_metric, user.organization_id)
         PostHog.capture("golden_qa_uploaded", %{organization_id: user.organization_id})
         {:ok, data}
     end
+  end
+
+  @spec golden_qa_error_result(any(), String.t()) :: {map(), String.t()}
+  defp golden_qa_error_result({:error, :timeout}, _default_reason),
+    do: {%{errors: [%{message: "Timeout occurred, please try again."}]}, "timeout"}
+
+  defp golden_qa_error_result({:error, %{status: _, body: %{:error => error}}}, _default_reason),
+    do: {%{errors: [%{message: error}]}, "kaapi_error"}
+
+  defp golden_qa_error_result({:error, %Ecto.Changeset{} = changeset}, _default_reason),
+    do: {%{errors: format_changeset_errors(changeset)}, "changeset_error"}
+
+  defp golden_qa_error_result({:error, msg}, default_reason) when is_binary(msg),
+    do: {%{errors: [%{message: msg}]}, default_reason}
+
+  defp golden_qa_error_result(_err, _default_reason) do
+    {%{errors: [%{message: "An unknown error occurred, please contact Glific support."}]},
+     "unknown"}
   end
 
   @spec upload_dataset(map(), non_neg_integer()) :: {:ok, map()} | {:error, any()}
@@ -491,12 +494,22 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
 
       {:kaapi_response, {:error, msg}} ->
         Metrics.increment(@ai_evaluation_create_failure_metric, user.organization_id)
-        PostHog.capture("eval_create_failed", %{organization_id: user.organization_id, reason: msg})
+
+        PostHog.capture("eval_create_failed", %{
+          organization_id: user.organization_id,
+          reason: "invalid_kaapi_response"
+        })
+
         {:error, msg}
 
       {:status, {:error, msg}} ->
         Metrics.increment(@ai_evaluation_create_failure_metric, user.organization_id)
-        PostHog.capture("eval_create_failed", %{organization_id: user.organization_id, reason: msg})
+
+        PostHog.capture("eval_create_failed", %{
+          organization_id: user.organization_id,
+          reason: "invalid_evaluation_status"
+        })
+
         {:error, msg}
 
       {:error, :timeout} ->
@@ -514,14 +527,19 @@ defmodule GlificWeb.Resolvers.AIEvaluations do
 
         PostHog.capture("eval_create_failed", %{
           organization_id: user.organization_id,
-          reason: error
+          reason: "kaapi_error"
         })
 
         {:error, error}
 
       {:error, msg} when is_binary(msg) ->
         Metrics.increment(@ai_evaluation_create_failure_metric, user.organization_id)
-        PostHog.capture("eval_create_failed", %{organization_id: user.organization_id, reason: msg})
+
+        PostHog.capture("eval_create_failed", %{
+          organization_id: user.organization_id,
+          reason: "kaapi_error"
+        })
+
         {:error, msg}
 
       {:error, _} ->
