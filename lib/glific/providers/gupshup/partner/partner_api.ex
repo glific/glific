@@ -309,7 +309,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
           {:ok, String.t()} | {:error, String.t()}
   def get_resource_local_path(resource_url, media_name) do
     [url: Glific.encode_url_path(resource_url), max_redirects: 5]
-    |> PinnedAdapter.public_request(max_body_size: 110_000_000, receive_timeout: 120_000)
+    |> PinnedAdapter.public_request(max_body_size: 110_000_000, receive_timeout: 30_000)
     |> Req.get()
     |> case do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
