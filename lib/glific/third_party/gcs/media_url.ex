@@ -1,17 +1,9 @@
 defmodule Glific.GCS.MediaUrl do
   @moduledoc """
-  Turns an organization's stored GCS media URL into a short-lived signed URL at the moment it is
-  handed to someone who has to fetch it: a WhatsApp provider sending the file, Glific itself
-  downloading or validating it, the staff inbox, or a web-channel browser.
-
-  The raw `https://storage.googleapis.com/<bucket>/<object>` URL stays what is stored and what
-  goes out in webhooks, BigQuery and flow results; those consumers either hold credentials or
-  process media long after a signed URL would expire. Signing only happens behind the
-  `:gcs_signed_urls_enabled` flag, so an organization's bucket can be made private once the flag
-  is on, and turning the flag off restores today's behaviour.
-
-  Only URLs in the organization's own configured bucket are signed. Anything else (provider
-  URLs, other buckets, local uploads, text that merely contains a link) passes through untouched.
+  Signs an organization's stored GCS media URLs at the moment they are handed to a fetcher, behind
+  the `:gcs_signed_urls_enabled` flag, so the bucket can be private. Only URLs in the
+  organization's own bucket are signed; the raw URL stays what is stored, and what webhooks and
+  BigQuery receive.
   """
 
   alias Glific.{
@@ -23,16 +15,12 @@ defmodule Glific.GCS.MediaUrl do
   @flag :gcs_signed_urls_enabled
   @gcs_prefix "https://storage.googleapis.com/"
 
-  # Keys whose string value is a media URL in provider payloads, message content and form
-  # responses. Text bodies, captions, button URLs and template parameters sit under other keys.
   @media_keys ~w(url originalUrl previewUrl media_url gcs_url link)
   # Maytapi puts the file URL under "message" for these types; for text, "message" is the body.
   @maytapi_media_types ~w(image media sticker)
-  # Gupshup and Gupshup Enterprise send the message as a JSON string under this key.
+  # Gupshup sends the message as a JSON string under this key.
   @json_envelope_key "message"
 
-  # Long enough for a provider to fetch a queued send and for a just-in-time download; the
-  # inbox gets longer because the page can stay open, and it re-signs on every query.
   @fetch_expires_in 3_600
   @display_expires_in 86_400
 
@@ -45,10 +33,7 @@ defmodule Glific.GCS.MediaUrl do
   @spec display_expires_in() :: pos_integer()
   def display_expires_in, do: @display_expires_in
 
-  @doc """
-  The signed form of `url` if it is an object in the organization's own bucket and the flag is
-  on; otherwise `url` unchanged. Signing failures are logged and fall back to `url`.
-  """
+  @doc "Signs `url` if it is in the organization's bucket and signing is on, else returns it."
   @spec sign(any(), non_neg_integer() | nil, Keyword.t()) :: any()
   def sign(url, organization_id, opts \\ [])
 
@@ -61,11 +46,7 @@ defmodule Glific.GCS.MediaUrl do
 
   def sign(url, _organization_id, _opts), do: url
 
-  @doc """
-  Signs the organization-bucket URLs held in media fields of a provider payload, message
-  content or form response, including inside the JSON-encoded `message` Gupshup sends.
-  Text bodies and captions are never signed, even when they are just a bucket URL.
-  """
+  @doc "Signs bucket URLs in the media fields of a payload, never text or captions."
   @spec sign_all(any(), non_neg_integer() | nil, Keyword.t()) :: any()
   def sign_all(term, organization_id, opts \\ []) do
     case bucket(organization_id) do
@@ -74,11 +55,7 @@ defmodule Glific.GCS.MediaUrl do
     end
   end
 
-  @doc """
-  The raw stored form of a URL this module signed for the organization's bucket (the signature
-  query dropped), so a signed URL echoed back by a client is never persisted and left to expire.
-  Any other value is returned unchanged.
-  """
+  @doc "Strips the signature from a signed URL in the organization's bucket."
   @spec unsign(any(), non_neg_integer() | nil) :: any()
   def unsign(url, nil), do: url
 
@@ -96,9 +73,7 @@ defmodule Glific.GCS.MediaUrl do
 
   def unsign(url, _organization_id), do: url
 
-  @doc """
-  `unsign/2` applied to every string in a map or list, such as interactive message content.
-  """
+  @doc "Applies `unsign/2` to every string in a map or list."
   @spec unsign_all(any(), non_neg_integer() | nil) :: any()
   def unsign_all(%_{} = struct, _organization_id), do: struct
 
@@ -187,7 +162,6 @@ defmodule Glific.GCS.MediaUrl do
     end
   end
 
-  # Exact-match only: a stored URL is `<prefix><bucket>/<percent-encoded object>` with no query.
   @spec object_name(String.t(), String.t()) :: {:ok, String.t()} | :error
   defp object_name(url, bucket) do
     case URI.parse(url) do
