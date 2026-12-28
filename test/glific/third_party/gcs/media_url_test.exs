@@ -159,6 +159,18 @@ defmodule Glific.GCS.MediaUrlTest do
       assert MediaUrl.unsign(raw_url, organization_id) == raw_url
     end
 
+    test "restores sub-delimiters the signer escapes, so the stored form matches", %{
+      organization_id: organization_id,
+      bucket: bucket
+    } do
+      enable(organization_id)
+      stored_url = "https://storage.googleapis.com/#{bucket}/uploads/a+b(1)%20c.png"
+      signed_url = MediaUrl.sign(stored_url, organization_id)
+
+      assert signed_url =~ "a%2Bb%281%29%20c.png?"
+      assert MediaUrl.unsign(signed_url, organization_id) == stored_url
+    end
+
     test "leaves another bucket's signed URL and ordinary query strings alone", %{
       organization_id: organization_id
     } do

@@ -64,8 +64,10 @@ defmodule Glific.GCS.MediaUrl do
          when is_binary(query) <- URI.parse(url),
          true <- Map.has_key?(URI.decode_query(query), "X-Goog-Signature"),
          bucket when is_binary(bucket) <- GCS.bucket_name(organization_id),
-         [^bucket, _object] <- String.split(path, "/", parts: 2) do
-      @gcs_prefix <> path
+         [^bucket, object] <- String.split(path, "/", parts: 2) do
+      # The signer escapes sub-delims such as `+` that stored URLs keep raw; rebuild with the
+      # stored-URL encoder so the result matches the persisted row.
+      Glific.encode_url_path(@gcs_prefix <> bucket <> "/" <> URI.decode(object))
     else
       _ -> url
     end
