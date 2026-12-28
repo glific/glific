@@ -71,7 +71,7 @@ defmodule Glific.PartnersTest do
 
     test "list_providers/0 returns all providers" do
       _provider = provider_fixture()
-      assert length(Partners.list_providers()) >= 1
+      assert [_ | _] = Partners.list_providers()
     end
 
     test "list_providers/1 with multiple provider filteres" do
@@ -483,7 +483,7 @@ defmodule Glific.PartnersTest do
 
     test "list_organizations/0 returns all organizations" do
       _organization = Fixtures.organization_fixture()
-      assert length(Partners.list_organizations()) >= 1
+      assert [_ | _] = Partners.list_organizations()
     end
 
     test "count_organizations/0 returns count of all organizations" do
@@ -1113,6 +1113,32 @@ defmodule Glific.PartnersTest do
                )
 
       assert credential.secrets == valid_update_attrs.secrets
+    end
+
+    test "update_credential/2 for google_cloud_storage saves without changing bucket settings",
+         %{organization_id: organization_id} = _attrs do
+      {:ok, credential} =
+        Partners.create_credential(%{
+          shortcode: "google_cloud_storage",
+          secrets: %{
+            "bucket" => "old-bucket",
+            "service_account" => Jason.encode!(%{"client_email" => "gcs@example.com"})
+          },
+          is_active: true,
+          organization_id: organization_id
+        })
+
+      Tesla.Mock.mock(fn %{method: :patch} -> flunk("saving GCS settings patched the bucket") end)
+
+      updated_secrets = %{
+        "bucket" => "new-bucket",
+        "service_account" => Jason.encode!(%{"client_email" => "gcs@example.com"})
+      }
+
+      assert {:ok, %Credential{} = updated_credential} =
+               Partners.update_credential(credential, %{secrets: updated_secrets})
+
+      assert updated_credential.secrets == updated_secrets
     end
 
     test "update_credential/2 for gupshup enterprise should update credentials",
@@ -2230,16 +2256,11 @@ defmodule Glific.PartnersTest do
 
   describe "get_resource_local_path/2" do
     test "downloads to a unique file in the temp dir" do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "sample data"
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "sample data")
+      url = "https://example.com/sample.png"
 
-      assert {:ok, first_path} = PartnerAPI.get_resource_local_path("sample.png", "sample")
-      assert {:ok, second_path} = PartnerAPI.get_resource_local_path("sample.png", "sample")
+      assert {:ok, first_path} = PartnerAPI.get_resource_local_path(url, "sample")
+      assert {:ok, second_path} = PartnerAPI.get_resource_local_path(url, "sample")
 
       assert Path.dirname(first_path) == Path.expand(System.tmp_dir!())
       assert Path.extname(first_path) == ".png"
@@ -2251,34 +2272,40 @@ defmodule Glific.PartnersTest do
     end
 
     test "file download to local failed" do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          {:error, "error"}
-      end)
+      Req.Test.stub(Glific.PublicHttp, &Req.Test.transport_error(&1, :econnrefused))
 
       assert {:error, "Could not download the template media" <> _} =
-               PartnerAPI.get_resource_local_path("sample.png", "sample")
+               PartnerAPI.get_resource_local_path("https://example.com/sample.png", "sample")
+    end
+
+    test "refuses template media on an internal address" do
+      Req.Test.stub(Glific.PublicHttp, fn _conn -> flunk("an internal URL was fetched") end)
+
+      assert {:error, "Could not download the template media" <> _} =
+               PartnerAPI.get_resource_local_path(
+                 "http://169.254.169.254/latest/meta-data/x.png",
+                 "sample"
+               )
     end
 
     test "returns an error and writes no file when the download is not successful" do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{status: 404, body: "<Error><Code>NoSuchKey</Code></Error>"}
-      end)
+      Glific.PublicHttpStub.respond(404, "<Error><Code>NoSuchKey</Code></Error>")
 
       assert {:error, "Could not download the template media, status 404"} =
-               PartnerAPI.get_resource_local_path("sample.png", "no_file")
+               PartnerAPI.get_resource_local_path("https://example.com/sample.png", "no_file")
 
       assert Path.wildcard(Path.join(System.tmp_dir!(), "template-asset-no_file-*")) == []
     end
 
     test "follows a redirect to the media" do
-      Tesla.Mock.mock(fn
-        %{method: :get, url: "https://example.com/moved.png"} ->
-          %Tesla.Env{status: 302, headers: [{"location", "https://cdn.example.com/media.png"}]}
+      Req.Test.stub(Glific.PublicHttp, fn
+        %{host: "example.com", request_path: "/moved.png"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/media.png")
+          |> Plug.Conn.send_resp(302, "")
 
-        %{method: :get, url: "https://cdn.example.com/media.png"} ->
-          %Tesla.Env{status: 200, body: "sample data"}
+        %{host: "cdn.example.com", request_path: "/media.png"} = conn ->
+          Plug.Conn.send_resp(conn, 200, "sample data")
       end)
 
       assert {:ok, path} =
@@ -2289,10 +2316,9 @@ defmodule Glific.PartnersTest do
     end
 
     test "encodes spaces and non-ASCII characters in the url, but not existing escapes" do
-      Tesla.Mock.mock(fn
-        %{method: :get, url: url} ->
-          send(self(), {:requested_url, url})
-          %Tesla.Env{status: 200, body: "sample data"}
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(self(), {:requested_url, Plug.Conn.request_url(conn)})
+        Plug.Conn.send_resp(conn, 200, "sample data")
       end)
 
       assert {:ok, path} =
@@ -2709,7 +2735,7 @@ defmodule Glific.PartnersTest do
       {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
 
       assert {:ok, %{partner_app_token: "new-app-token"}} =
-               PartnerAPI.get_partner_app_token(organization_id)
+               PartnerAPI.get_app_token(organization_id)
     end
 
     test "update_credential/2 keeps the stored app token when the app id is unchanged",

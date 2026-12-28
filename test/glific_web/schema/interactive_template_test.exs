@@ -30,7 +30,7 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
       )
 
     interactives = get_in(query_data, [:data, "interactiveTemplates"])
-    assert length(interactives) > 0
+    assert [_ | _] = interactives
 
     res =
       interactives
@@ -44,7 +44,7 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
     result = auth_query_gql_by(:list, user)
     assert {:ok, query_data} = result
     interactives = get_in(query_data, [:data, "interactiveTemplates"])
-    assert length(interactives) > 0
+    assert [_ | _] = interactives
 
     res =
       interactives
@@ -78,7 +78,7 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
     assert {:ok, query_data} = result
 
     interactives = get_in(query_data, [:data, "interactiveTemplates"])
-    assert length(interactives) > 0
+    assert [_ | _] = interactives
 
     [interactive | _] = interactives
     assert get_in(interactive, ["label"]) == "Are you excited for *Glific*?"
@@ -91,7 +91,7 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
     assert {:ok, query_data} = result
 
     interactives = get_in(query_data, [:data, "interactiveTemplates"])
-    assert length(interactives) > 0
+    assert [_ | _] = interactives
 
     [interactive | _] = interactives
     assert get_in(interactive, ["label"]) == "Send Location"

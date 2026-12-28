@@ -282,7 +282,7 @@ defmodule GlificWeb.Schema.WhatsappFormTest do
     manager: user,
     organization_id: organization_id
   } do
-    Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: ""} end)
+    Glific.PublicHttpStub.respond(200)
 
     {:ok, sheet} =
       Glific.Sheets.create_sheet(%{
@@ -325,7 +325,7 @@ defmodule GlificWeb.Schema.WhatsappFormTest do
     manager: user,
     organization_id: organization_id
   } do
-    Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: ""} end)
+    Glific.PublicHttpStub.respond(200)
 
     {:ok, sheet1} =
       Glific.Sheets.create_sheet(%{

@@ -8,6 +8,7 @@ defmodule Glific.Messages do
   require Logger
 
   alias Glific.{
+    Audio.Probe,
     Caches,
     Communications,
     Contacts,
@@ -21,6 +22,7 @@ defmodule Glific.Messages do
     Messages.MessageMedia,
     Notifications,
     Partners,
+    PublicHttp,
     Repo,
     Tags,
     Tags.MessageTag,
@@ -468,31 +470,33 @@ defmodule Glific.Messages do
     |> then(&Map.merge(attrs, %{interactive_content: &1}))
   end
 
-  @doc false
-  @spec create_and_send_otp_verification_message(Contact.t(), String.t(), map()) ::
-          {:ok, Message.t()}
-  def create_and_send_otp_verification_message(contact, otp, opts \\ %{}) do
+  @doc """
+  Sends a verification code straight through the provider, without creating a message for it.
+  """
+  @spec send_verification_code(Contact.t(), String.t(), map()) :: {:ok, any()} | {:error, any()}
+  def send_verification_code(contact, code, opts \\ %{}) do
+    if Contacts.simulator_contact?(contact.phone),
+      do: {:ok, :simulator},
+      else: post_verification_code(contact, code, opts)
+  end
+
+  @spec post_verification_code(Contact.t(), String.t(), map()) :: {:ok, any()} | {:error, any()}
+  defp post_verification_code(contact, code, opts) do
     case Contacts.can_send_message_to?(contact, false) do
-      {:ok, _} -> create_and_send_otp_session_message(contact, otp)
-      _ -> create_and_send_otp_template_message(contact, otp, opts)
+      {:ok, _} ->
+        Communications.provider_handler(contact.organization_id).post_text(
+          contact,
+          "#{code} is your verification code. For your security, do not share this code."
+        )
+
+      _ ->
+        post_verification_template(contact, code, opts)
     end
   end
 
-  @doc false
-  @spec create_and_send_otp_session_message(Contact.t(), String.t()) ::
-          {:ok, Message.t()}
-  def create_and_send_otp_session_message(contact, otp) do
-    body =
-      "#{otp} is your verification code. For your security, do not share this code."
-
-    send_default_message(contact, body)
-  end
-
-  @doc false
-  @spec create_and_send_otp_template_message(Contact.t(), String.t(), map()) ::
-          {:ok, Message.t()}
-  def create_and_send_otp_template_message(contact, otp, opts \\ %{}) do
-    # fetch session template by shortcode "verification"
+  @spec post_verification_template(Contact.t(), String.t(), map()) ::
+          {:ok, any()} | {:error, any()}
+  defp post_verification_template(contact, code, opts) do
     {:ok, session_template} =
       Repo.fetch_by(SessionTemplate, %{
         shortcode: "verify_otp",
@@ -500,11 +504,22 @@ defmodule Glific.Messages do
         organization_id: contact.organization_id
       })
 
-    parameters = [otp]
+    {_is_translated, template} = fetch_language_specific_template(session_template, contact.id)
 
-    %{template_id: session_template.id, receiver_id: contact.id, parameters: parameters}
-    |> Map.merge(opts)
-    |> create_and_send_hsm_message()
+    with {:ok, _} <- Contacts.can_send_message_to?(contact, true, opts),
+         %{type: :text, number_parameters: 1} <- template do
+      Communications.provider_handler(contact.organization_id).post_template(
+        contact,
+        template,
+        [code]
+      )
+    else
+      {:error, reason} ->
+        {:error, reason}
+
+      _template ->
+        {:error, "The verify_otp template must be a text template with exactly one parameter."}
+    end
   end
 
   @doc """
@@ -1281,13 +1296,13 @@ defmodule Glific.Messages do
       }
   end
 
-  @spec send_default_message(Contact.t(), String.t()) ::
+  @spec send_default_message(Contact.t()) ::
           {:ok, Message.t()} | {:error, atom() | String.t()}
-  defp send_default_message(contact, body \\ "Default message body") do
+  defp send_default_message(contact) do
     org = Partners.organization(contact.organization_id)
 
     attrs = %{
-      body: body,
+      body: "Default message body",
       flow: :outbound,
       media_id: nil,
       organization_id: contact.organization_id,
@@ -1302,6 +1317,9 @@ defmodule Glific.Messages do
 
   # cache ttl is 1 hour
   @ttl_limit 1
+
+  # Above the 100 MB document limit, and long enough for a file that size to arrive.
+  @media_download [max_body_size: 110_000_000, receive_timeout: 120_000]
 
   @doc false
   @spec validate_media(String.t(), String.t()) :: map()
@@ -1353,15 +1371,21 @@ defmodule Glific.Messages do
   @doc """
   Whether `content_type` is one accepted for media `type`, using the same content-type
   families `do_validate_headers/3` checks for a fetched media URL — so a file accepted here
-  (e.g. the web channel's upload endpoint) cannot later fail that validation.
+  (e.g. the web channel's upload endpoint) cannot later fail that validation. Ogg audio is
+  refused: a fetched URL is accepted only when its bytes show Opus, which a content type alone
+  cannot.
   """
   @spec valid_media_content_type?(String.t(), String.t() | nil) :: boolean()
   def valid_media_content_type?("audio", content_type) when is_binary(content_type) do
     # do_validate_headers/3's audio clause destructures on "/" and MatchErrors on a malformed
     # content-type; a client-supplied upload can send anything, so guard the shape first.
     case String.split(content_type, "/") do
-      [_mime_type, _ext] -> do_validate_headers(%{"content-type" => content_type}, "audio", "")
-      _ -> false
+      [_mime_type, _ext] ->
+        !ogg_content_type?(content_type) and
+          do_validate_headers(%{"content-type" => content_type}, "audio", "")
+
+      _ ->
+        false
     end
   end
 
@@ -1377,24 +1401,35 @@ defmodule Glific.Messages do
     # once decoded we encode the string
     url = url |> URI.decode() |> URI.encode()
 
-    case Tesla.get(url, opts: [adapter: [recv_timeout: 10_000]]) do
-      {:ok, %Tesla.Env{status: status, headers: headers}} when status in 200..299 ->
+    [url: url, max_redirects: 5]
+    |> PublicHttp.request(@media_download)
+    |> Req.get()
+    |> case do
+      {:ok, %Req.Response{status: status, headers: headers, body: body}}
+      when status in 200..299 ->
         headers
-        |> Enum.reduce(%{}, fn header, acc -> Map.put(acc, elem(header, 0), elem(header, 1)) end)
+        |> Map.new(fn {name, values} -> {name, Enum.join(values, ", ")} end)
         |> Map.put_new("content-type", "")
         |> Map.put_new("content-length", 0)
-        |> do_validate_media(type, url, @size_limit[type])
+        |> do_validate_media(type, url, @size_limit[type], body)
+
+      {:error, %ReqSSRF.BlockedError{reason: reason}}
+      when reason not in [:unresolvable_host, :resolution_failed] ->
+        %{is_valid: false, message: "The media URL must be a public http or https address."}
 
       _ ->
         %{is_valid: false, message: "This media URL is invalid"}
     end
   end
 
-  @spec do_validate_media(map(), String.t(), String.t(), integer()) :: map()
-  defp do_validate_media(headers, type, url, size_limit) do
+  @spec do_validate_media(map(), String.t(), String.t(), integer(), any()) :: map()
+  defp do_validate_media(headers, type, url, size_limit, body) do
     cond do
       !do_validate_headers(headers, type, url) ->
         %{is_valid: false, message: "Media content-type is not valid"}
+
+      ogg_audio_without_opus?(type, headers["content-type"], body) ->
+        %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"}
 
       !do_validate_size(size_limit, headers["content-length"]) ->
         %{
@@ -1423,10 +1458,9 @@ defmodule Glific.Messages do
     do:
       String.contains?(url, [".webp"]) && String.contains?(headers["content-type"], ["image", ""])
 
-  # accept audio file excluding ogg
   defp do_validate_headers(headers, type, _url) when type == "audio" do
-    [mime_type, ext] = String.split(headers["content-type"], "/")
-    mime_type == "audio" && ext != "ogg"
+    [mime_type, _ext] = String.split(headers["content-type"], "/")
+    mime_type == "audio"
   end
 
   defp do_validate_headers(headers, type, _url) when type in ["image", "video"] do
@@ -1434,6 +1468,29 @@ defmodule Glific.Messages do
   end
 
   defp do_validate_headers(_, _, _), do: false
+
+  # WhatsApp accepts Ogg only with the Opus codec, and drops other Ogg audio (such as Vorbis)
+  # without an error, so the file itself is probed, not just its content type. If it cannot be
+  # probed it is rejected, as every Ogg file was before probing.
+  @spec ogg_audio_without_opus?(String.t(), String.t(), any()) :: boolean()
+  defp ogg_audio_without_opus?("audio", content_type, body) do
+    ogg_content_type?(content_type) and !ogg_opus?(body)
+  end
+
+  defp ogg_audio_without_opus?(_type, _content_type, _body), do: false
+
+  @spec ogg_opus?(any()) :: boolean()
+  defp ogg_opus?(body) when is_binary(body) do
+    case Probe.binary(body) do
+      {:ok, probe} -> Probe.ogg_opus?(probe)
+      {:error, _reason} -> false
+    end
+  end
+
+  defp ogg_opus?(_body), do: false
+
+  @spec ogg_content_type?(String.t() | nil) :: boolean()
+  defp ogg_content_type?(content_type), do: base_content_type(content_type) == "audio/ogg"
 
   @spec base_content_type(String.t() | nil) :: String.t()
   defp base_content_type(nil), do: ""

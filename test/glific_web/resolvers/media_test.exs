@@ -5,6 +5,7 @@ defmodule GlificWeb.Resolvers.MediaTest do
 
   import Mock
 
+  alias Glific.FakeMediaTools
   alias Glific.GCS.GcsWorker
   alias GlificWeb.Resolvers.Media
 
@@ -169,6 +170,62 @@ defmodule GlificWeb.Resolvers.MediaTest do
                args(missing, %{max_size_kb: 200}, organization_id) |> upload(user)
 
       assert message =~ "Could not read the uploaded file"
+    end
+  end
+
+  describe "upload_blob/3" do
+    @webm_opus FakeMediaTools.media("matroska,webm", ["audio:opus"])
+
+    defp upload_blob(blob, extension, user, organization_id) do
+      Media.upload_blob(
+        nil,
+        %{media: Base.encode64(blob), extension: extension, organization_id: organization_id},
+        %{context: %{current_user: user}}
+      )
+    end
+
+    defp recording_gcs(test_pid) do
+      {GcsWorker, [:passthrough],
+       upload_media: fn local, remote, _org ->
+         send(test_pid, {:uploaded, local, File.read!(local)})
+         {:ok, %{url: remote, type: :audio}}
+       end}
+    end
+
+    test "uploads a converted recording under its new extension", %{
+      user: user,
+      organization_id: organization_id
+    } do
+      test_pid = self()
+
+      with_mocks([recording_gcs(test_pid), FakeMediaTools.system_mock(test_pid)]) do
+        assert {:ok, remote} = upload_blob(@webm_opus, "mp3", user, organization_id)
+        assert String.starts_with?(remote, "outbound/")
+        assert String.ends_with?(remote, ".ogg")
+        assert_received {:uploaded, _local, "OggS converted"}
+      end
+    end
+
+    test "returns the conversion error and uploads nothing", %{
+      user: user,
+      organization_id: organization_id
+    } do
+      # No GCS mock: a failed conversion must never reach the upload.
+      with_mocks([FakeMediaTools.system_mock(self(), :fails)]) do
+        assert {:error, "Could not convert the recording to a supported audio format"} =
+                 upload_blob(@webm_opus, "mp3", user, organization_id)
+      end
+    end
+
+    test "keeps the given extension for anything that is not a recording", %{
+      user: user,
+      organization_id: organization_id
+    } do
+      with_mocks([recording_gcs(self()), FakeMediaTools.system_mock(self())]) do
+        assert {:ok, remote} = upload_blob("RIFF webp", "webp", user, organization_id)
+        assert String.ends_with?(remote, ".webp")
+        assert_received {:uploaded, _local, "RIFF webp"}
+      end
     end
   end
 end

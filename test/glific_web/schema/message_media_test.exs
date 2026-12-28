@@ -11,18 +11,11 @@ defmodule GlificWeb.Schema.MessageMediaTest do
   setup do
     SeedsDev.seed_messages_media()
 
-    Tesla.Mock.mock(fn
-      %{method: :get} ->
-        %Tesla.Env{
-          status: 200,
-          headers: %{"content-type" => "image"},
-          body:
-            Jason.encode!(%{
-              "is_valid" => true,
-              "message" => "success"
-            })
-        }
-    end)
+    Glific.PublicHttpStub.respond(
+      200,
+      Jason.encode!(%{"is_valid" => true, "message" => "success"}),
+      [{"content-type", "image"}]
+    )
 
     :ok
   end
@@ -40,7 +33,7 @@ defmodule GlificWeb.Schema.MessageMediaTest do
     assert {:ok, query_data} = result
 
     messages_media = get_in(query_data, [:data, "messagesMedia"])
-    assert length(messages_media) > 0
+    assert [_ | _] = messages_media
 
     # the list has no default order, so assert membership rather than position
     captions = Enum.map(messages_media, &get_in(&1, ["caption"]))

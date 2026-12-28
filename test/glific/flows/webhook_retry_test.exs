@@ -120,16 +120,15 @@ defmodule Glific.Flows.WebhookRetryTest do
     job
   end
 
-  # Stands in for every HTTP webhook node (POST and GET): they share the Tesla response path in
+  # Stands in for every HTTP webhook node (POST and GET): they share the HTTP response path in
   # Webhook.perform/1, so the retry guard behaves the same for all of them.
   describe "POST webhook" do
     setup attrs do
       test_pid = self()
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post} ->
-          send(test_pid, :webhook_called)
-          %Tesla.Env{status: 200, body: Jason.encode!(@results)}
+      Req.Test.stub(Webhook, fn conn ->
+        send(test_pid, :webhook_called)
+        Plug.Conn.send_resp(conn, 200, Jason.encode!(@results))
       end)
 
       flow = published_flow_fixture("retried webhook")
@@ -146,7 +145,7 @@ defmodule Glific.Flows.WebhookRetryTest do
       action = %Action{
         headers: %{"Accept" => "application/json"},
         method: "POST",
-        url: "some url",
+        url: "https://example.com/webhook",
         body: Jason.encode!(%{contact: "@contact"})
       }
 

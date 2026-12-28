@@ -35,24 +35,22 @@ docs: |
 
   | Field            | Description                                                                        |
   | ---------------- | ---------------------------------------------------------------------------------- |
-  | `success`        | Always `0` (see below).                                                            |
-  | `failed`         | Always `0` (see below).                                                            |
-  | `pending`        | Always `0` (see below).                                                            |
+  | `success`        | Contacts the flow or message was started for.                                      |
+  | `failed`         | Contacts attempted without a recorded success: the start failed or, while the broadcast is still running, it is in progress. |
+  | `pending`        | Contacts not yet attempted.                                                        |
   | `msg_categories` | Counts of the broadcast's messages: `sent` by Glific status, and `delivered`, `read`, `enqueued` and `error` by the WhatsApp provider's status. |
 
   ```json
   {
     "data": {
-      "broadcastStats": "{\"success\":0,\"pending\":0,\"msg_categories\":{\"sent\":120,\"read\":64,\"error\":3,\"enqueued\":0,\"delivered\":41},\"failed\":0}"
+      "broadcastStats": "{\"success\":120,\"pending\":0,\"msg_categories\":{\"sent\":120,\"read\":64,\"error\":3,\"enqueued\":0,\"delivered\":41},\"failed\":3}"
     }
   }
   ```
 
-  The code computes per-contact `success`, `failed` and `pending` counts but stores them with
-  `Map.put_new` on keys that already hold `0`, so the zeros are never replaced. Rely on
-  `msg_categories`.
-
   ## Errors
 
-  An unknown broadcast ID is not an error: every count is `0`. A user without the manager
-  role gets a top-level `Unauthorized` error.
+  A broadcast ID that is not a number, does not exist, or belongs to another organization
+  returns the error inside the `Json` string, decoded as
+  `{"errors": [{"key": "MessageBroadcast", "message": ["Message broadcast not found or permission denied."]}]}`.
+  A user without the manager role gets a top-level `Unauthorized` error.

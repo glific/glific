@@ -594,16 +594,10 @@ defmodule Glific.TemplatesTest do
          attrs do
       whatspp_hsm_uuid = "16e84186-97fa-454e-ac3b-8c9b94e53b4b"
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            headers: %{
-              "content-type" => "image",
-              "content-length" => "1232"
-            }
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
 
       data =
         "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample101.jpg,FALSE,,,,,,,,,,"
@@ -684,16 +678,10 @@ defmodule Glific.TemplatesTest do
          attrs do
       whatspp_hsm_uuid = "16e84186-97fa-454e-ac3b-8c9b94e53b4b"
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            headers: %{
-              "content-type" => "image",
-              "content-length" => "1232"
-            }
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
 
       data =
         "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg,FALSE,,,,,,,,,,"
@@ -770,13 +758,10 @@ defmodule Glific.TemplatesTest do
          attrs do
       media_url = "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg"
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            headers: %{"content-type" => "image", "content-length" => "1232"}
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
 
       data =
         "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,#{media_url},FALSE,,,,,,,,,,"
@@ -837,13 +822,10 @@ defmodule Glific.TemplatesTest do
          attrs do
       media_url = "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg"
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            headers: %{"content-type" => "image", "content-length" => "1232"}
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
 
       data =
         "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,#{media_url},FALSE,,,,,,,,,,"
@@ -1388,6 +1370,11 @@ defmodule Glific.TemplatesTest do
     end
 
     test "bulk_apply_templates/2 should bulk apply templates", attrs do
+      Glific.PublicHttpStub.respond(200, "{}", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
+
       Tesla.Mock.mock(fn
         %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
           %Tesla.Env{
@@ -2834,7 +2821,7 @@ defmodule Glific.TemplatesTest do
            ]
   end
 
-  test "create_and_send_otp_template_message/2 validates parameters and sends OTP", attrs do
+  test "create_and_send_hsm_message/1 validates the number of parameters", attrs do
     contact = Fixtures.contact_fixture(attrs)
 
     template =

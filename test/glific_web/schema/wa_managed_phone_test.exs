@@ -27,7 +27,7 @@ defmodule GlificWeb.Schema.WAManagedPhoneTest do
     result = auth_query_gql_by(:list, user, variables: %{})
     assert {:ok, query_data} = result
     wa_managed_phones = get_in(query_data, [:data, "wa_managed_phones"])
-    assert length(wa_managed_phones) > 0
+    assert [_ | _] = wa_managed_phones
     [wa_managed_phone | _] = wa_managed_phones
     assert wa_managed_phone["label"] == seed_wa_managed_phone.label
     assert wa_managed_phone["phone"] == seed_wa_managed_phone.phone
@@ -47,7 +47,7 @@ defmodule GlificWeb.Schema.WAManagedPhoneTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "DESC"}})
     assert {:ok, query_data} = result
     wa_managed_phones = get_in(query_data, [:data, "wa_managed_phones"])
-    assert length(wa_managed_phones) > 0
+    assert [_ | _] = wa_managed_phones
     [wa_managed_phone | _] = wa_managed_phones
     assert wa_managed_phone["phone"] == seed_wa_managed_phone_2.phone
   end
@@ -68,7 +68,7 @@ defmodule GlificWeb.Schema.WAManagedPhoneTest do
 
     assert {:ok, query_data} = result
     wa_managed_phones = get_in(query_data, [:data, "wa_managed_phones"])
-    assert length(wa_managed_phones) > 0
+    assert [_ | _] = wa_managed_phones
     [wa_managed_phone | _] = wa_managed_phones
     assert get_in(wa_managed_phone, ["phone"]) == seed_wa_managed_phone_1.phone
 
@@ -79,7 +79,7 @@ defmodule GlificWeb.Schema.WAManagedPhoneTest do
 
     assert {:ok, query_data} = result
     wa_managed_phones = get_in(query_data, [:data, "wa_managed_phones"])
-    assert length(wa_managed_phones) > 0
+    assert [_ | _] = wa_managed_phones
     [wa_managed_phone | _] = wa_managed_phones
     assert get_in(wa_managed_phone, ["label"]) == seed_wa_managed_phone_1.label
   end

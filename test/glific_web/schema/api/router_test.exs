@@ -8,7 +8,7 @@ defmodule GlificWeb.RouterTest do
     Users.User
   }
 
-  @password "Secret1234!"
+  @password "Secret12345!"
   @valid_params %{
     "user" => %{"phone" => "+919820198765", "name" => "Jane Doe", "password" => @password}
   }
@@ -63,7 +63,7 @@ defmodule GlificWeb.RouterTest do
 
       response = json_response(response, 200)
       tags = get_in(response, ["data", "tags"])
-      assert length(tags) > 0
+      assert [_ | _] = tags
 
       # grab the graphiql end point to ensure it is present and running
       response =

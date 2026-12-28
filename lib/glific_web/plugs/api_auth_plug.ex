@@ -109,7 +109,7 @@ defmodule GlificWeb.APIAuthPlug do
       PersistentSessionCache.delete(store_config, metadata[:renewal_token])
       CredentialsCache.delete(store_config, token)
 
-      Endpoint.broadcast("users_socket:" <> metadata[:fingerprint], "disconnect", %{})
+      Endpoint.broadcast(session_socket_topic(metadata[:fingerprint]), "disconnect", %{})
     else
       _any -> :ok
     end
@@ -172,11 +172,41 @@ defmodule GlificWeb.APIAuthPlug do
 
     CredentialsCache.sessions(store_config, user)
     |> Enum.each(fn token ->
-      {_user, metadata} = CredentialsCache.get(store_config, token)
-      PersistentSessionCache.delete(store_config, metadata[:renewal_token])
-      CredentialsCache.delete(store_config, token)
+      # The token can expire between listing and reading it.
+      with {_user, metadata} <- CredentialsCache.get(store_config, token),
+           do: PersistentSessionCache.delete(store_config, metadata[:renewal_token])
 
-      Endpoint.broadcast("users_socket:" <> metadata[:renewal_token], "disconnect", %{})
+      CredentialsCache.delete(store_config, token)
+    end)
+
+    delete_renewal_tokens(store_config, user)
+    Endpoint.broadcast(user_socket_topic(user.id), "disconnect", %{})
+  end
+
+  @doc """
+  PubSub topic on which the websockets opened with one login session are told to close
+  """
+  @spec session_socket_topic(String.t()) :: String.t()
+  def session_socket_topic(fingerprint), do: "users_socket:" <> fingerprint
+
+  @doc """
+  PubSub topic on which every websocket of a user is told to close
+  """
+  @spec user_socket_topic(non_neg_integer()) :: String.t()
+  def user_socket_topic(user_id), do: "users_socket:user:#{user_id}"
+
+  # A renewal token lives 30 days but is only reachable above through its 30 minute access
+  # token, so once that expires the renewal token must be found by its user id.
+  @spec delete_renewal_tokens(Keyword.t(), map()) :: :ok
+  defp delete_renewal_tokens(store_config, %{id: user_id}) do
+    store_config
+    |> PersistentSessionCache.all([:_])
+    |> Enum.each(fn
+      {renewal_token, {%{id: ^user_id}, _metadata}} ->
+        PersistentSessionCache.delete(store_config, renewal_token)
+
+      _other ->
+        :ok
     end)
   end
 

@@ -2,6 +2,7 @@ defmodule Glific.RateLimitTest do
   use Glific.DataCase, async: false
 
   import ExUnit.CaptureLog
+  import Mock
 
   alias Glific.RateLimit
 
@@ -65,6 +66,42 @@ defmodule Glific.RateLimitTest do
 
       assert log =~ "Rate limit exceeded"
       refute log =~ key
+    end)
+  end
+
+  test "tags the breach counter with the current organization" do
+    with_limit(0, fn ->
+      with_mock Appsignal, [:passthrough],
+        increment_counter: fn _metric, _count, _tags -> :ok end do
+        Glific.Repo.put_organization_id(78)
+        capture_log(fn -> RateLimit.check(@limit, unique_key()) end)
+
+        assert_called(
+          Appsignal.increment_counter("rate_limit_exceeded", 1, %{
+            name: "a_test_limit",
+            count: 0,
+            organization_id: "78"
+          })
+        )
+      end
+    end)
+  end
+
+  test "tags the breach counter with none when no organization is set" do
+    with_limit(0, fn ->
+      with_mock Appsignal, [:passthrough],
+        increment_counter: fn _metric, _count, _tags -> :ok end do
+        Process.delete({Glific.Repo, :organization_id})
+        capture_log(fn -> RateLimit.check(@limit, unique_key()) end)
+
+        assert_called(
+          Appsignal.increment_counter("rate_limit_exceeded", 1, %{
+            name: "a_test_limit",
+            count: 0,
+            organization_id: "none"
+          })
+        )
+      end
     end)
   end
 

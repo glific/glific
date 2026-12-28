@@ -1,7 +1,10 @@
 defmodule GlificWeb.API.V1.TrialAccountControllerTest do
   use GlificWeb.ConnCase
 
+  import Ecto.Query
+
   alias Glific.{
+    AccessControl.Role,
     Contacts.Contact,
     Mails.MailLog,
     OTP,
@@ -15,7 +18,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
   alias GlificWeb.API.V1.TrialAccountController
 
   @valid_phone "9876543210"
-  @password "Secret1234!"
+  @password "Secret12345!"
 
   setup do
     default_provider = SeedsDev.seed_providers()
@@ -37,7 +40,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
 
       trial_user = insert_trial_user(@valid_phone)
 
-      valid_otp = OTP.generate_code(:trial, @valid_phone)
+      valid_otp = OTP.generate_code(:trial, 1, @valid_phone)
 
       %{
         trial_org_1: trial_org_1,
@@ -133,6 +136,60 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
                )
     end
 
+    test "allocates one account per applicant even with a valid code from each of two organizations",
+         %{conn: conn, trial_org_2: trial_org_2, valid_otp: valid_otp} do
+      other_org_id = 2
+
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => @password
+      }
+
+      other_params = %{params | "otp" => OTP.generate_code(:trial, other_org_id, @valid_phone)}
+
+      assert conn |> TrialAccountController.trial(params) |> json_response(200)
+
+      assert conn
+             |> assign(:organization_id, other_org_id)
+             |> TrialAccountController.trial(other_params)
+             |> json_response(500)
+
+      assert Repo.get!(Organization, trial_org_2.id, skip_organization_id: true).trial_expiration_date ==
+               nil
+
+      refute Repo.get_by(User, [phone: @valid_phone, organization_id: trial_org_2.id],
+               skip_organization_id: true
+             )
+    end
+
+    test "a repeat claim is not reported as a lack of trial accounts",
+         %{conn: conn, trial_org_2: trial_org_2, valid_otp: valid_otp} do
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => @password
+      }
+
+      other_params = %{params | "otp" => OTP.generate_code(:trial, 2, @valid_phone)}
+
+      assert conn |> TrialAccountController.trial(params) |> json_response(200)
+
+      Organization
+      |> Repo.get!(trial_org_2.id, skip_organization_id: true)
+      |> Ecto.Changeset.change(%{
+        trial_expiration_date: DateTime.utc_now() |> DateTime.truncate(:second)
+      })
+      |> Repo.update!(skip_organization_id: true)
+
+      assert conn
+             |> assign(:organization_id, 2)
+             |> TrialAccountController.trial(other_params)
+             |> json_response(500)
+    end
+
     test "returns error with invalid OTP", %{conn: conn} do
       params = %{
         "phone" => @valid_phone,
@@ -152,7 +209,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
     test "rejects an OTP minted by the authentication flow", %{conn: conn} do
       params = %{
         "phone" => @valid_phone,
-        "otp" => OTP.generate_code(:auth, @valid_phone),
+        "otp" => OTP.generate_code(:auth, 1, @valid_phone),
         "username" => "Test User",
         "password" => @password
       }
@@ -264,6 +321,35 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert user == nil, "User should not exist when transaction fails"
     end
 
+    test "rejects a password that fails the policy without spending the OTP", %{
+      conn: conn,
+      trial_org_1: trial_org_1,
+      valid_otp: valid_otp
+    } do
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => valid_otp,
+        "username" => "Test User",
+        "password" => "weak"
+      }
+
+      response = conn |> TrialAccountController.trial(params) |> json_response(400)
+
+      assert response["success"] == false
+      assert response["error"] =~ ~r/^Password /
+      assert response["error"] =~ "should be at least 12 character(s)"
+
+      org = Repo.get!(Organization, trial_org_1.id, skip_organization_id: true)
+      assert org.trial_expiration_date == nil
+
+      response =
+        conn
+        |> TrialAccountController.trial(Map.put(params, "password", @password))
+        |> json_response(200)
+
+      assert response["success"] == true
+    end
+
     test "rolls back organization allocation when user creation fails", %{
       conn: conn,
       trial_org_1: trial_org_1,
@@ -272,11 +358,16 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       org_before = Repo.get!(Organization, trial_org_1.id, skip_organization_id: true)
       assert org_before.trial_expiration_date == nil
 
+      Repo.delete_all(
+        from(r in Role, where: r.label == "Admin" and r.organization_id == ^trial_org_1.id),
+        skip_organization_id: true
+      )
+
       params = %{
         "phone" => @valid_phone,
         "otp" => valid_otp,
         "username" => "Test User",
-        "password" => "weak"
+        "password" => @password
       }
 
       conn = TrialAccountController.trial(conn, params)

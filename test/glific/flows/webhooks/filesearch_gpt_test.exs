@@ -4,6 +4,8 @@ defmodule Glific.Flows.Webhooks.FilesearchGptTest do
 
   import Glific.WebhookTestHelpers
 
+  alias Glific.Flows.Webhooks.Kaapi, as: KaapiSupport
+
   alias Glific.{
     Assistants.Assistant,
     Assistants.AssistantConfigVersion,
@@ -285,7 +287,21 @@ defmodule Glific.Flows.Webhooks.FilesearchGptTest do
       [webhook_log | _] =
         WebhookLog.list_webhook_logs(%{filter: %{organization_id: organization_id}})
 
-      %{contact: contact, flow: flow, webhook_log: webhook_log}
+      llm_call = Repo.get_by!(LlmCall, contact_id: contact.id)
+
+      %{contact: contact, flow: flow, webhook_log: webhook_log, llm_call: llm_call}
+    end
+
+    test "the send inserts a pending row with the assistant, version and question",
+         %{assistant: assistant} = setup_context do
+      %{llm_call: llm_call, flow: flow} = setup_context
+
+      assert llm_call.success == nil
+      assert llm_call.assistant_id == assistant.id
+      assert llm_call.assistant_config_version_id == assistant.active_config_version_id
+      assert llm_call.flow_id == flow.id
+      assert llm_call.input_from_user == "What is Glific?"
+      assert llm_call.conversation_id == nil
     end
 
     test "with input and output guardrails", %{conn: conn} = setup_context do
@@ -298,15 +314,20 @@ defmodule Glific.Flows.Webhooks.FilesearchGptTest do
 
       assert json_response(conn, 200) == ""
 
-      llm_call = await_llm_call(setup_context.contact.id)
+      llm_call = await_llm_call(setup_context.llm_call.id)
+      assert Repo.aggregate(LlmCall, :count) == 1
       assert llm_call.flow_id == setup_context.flow.id
       assert llm_call.success
+      assert llm_call.conversation_id == "conv_6acdc4f7e8b487d2"
+      assert llm_call.input_guardrail_triggered
+      refute llm_call.output_guardrail_triggered
+      assert is_integer(llm_call.latency) and llm_call.latency >= 0
 
       assert llm_call.provider_response_id ==
                "resp_0ac70facbc55fd98006acdc4f7e8b487d2808cf2a7ccfa1d97"
 
       assert llm_call.model == "gpt-5.4-mini-2026-03-17"
-      assert llm_call.input_from_user == "call me kutta at 8979220110 from Ram village"
+      assert llm_call.input_from_user == "What is Glific?"
       assert llm_call.input_to_llm == "call me [REDACTED_SLUR] at <phone_number> from <location>"
 
       assert llm_call.output_from_llm ==
@@ -318,24 +339,32 @@ defmodule Glific.Flows.Webhooks.FilesearchGptTest do
       assert llm_call.tokens["total_tokens"] == 485
     end
 
-    test "without guardrails falls back to the question the node sent",
+    test "without guardrails keeps the question saved at send",
          %{conn: conn} = setup_context do
       conn =
         post(conn, "/webhook/flow_resume", signed_callback(:without_guardrail, setup_context))
 
       assert json_response(conn, 200) == ""
 
-      llm_call = await_llm_call(setup_context.contact.id)
+      llm_call = await_llm_call(setup_context.llm_call.id)
+      assert Repo.aggregate(LlmCall, :count) == 1
       assert llm_call.input_from_user == "What is Glific?"
       assert llm_call.input_to_llm == "What is Glific?"
       assert llm_call.output_to_user =~ "I’m not sure what you’d like to know"
       assert llm_call.input_guardrail == nil
       assert llm_call.output_guardrail == nil
+      refute llm_call.input_guardrail_triggered
+      refute llm_call.output_guardrail_triggered
       assert llm_call.tokens["total_tokens"] == 384
     end
   end
 
-  defp signed_callback(sample, %{contact: contact, flow: flow, webhook_log: webhook_log}) do
+  defp signed_callback(sample, %{
+         contact: contact,
+         flow: flow,
+         webhook_log: webhook_log,
+         llm_call: llm_call
+       }) do
     %{"metadata" => request_metadata} =
       build_unified_callback_params(
         webhook_log.organization_id,
@@ -348,19 +377,19 @@ defmodule Glific.Flows.Webhooks.FilesearchGptTest do
       )
 
     sample
-    |> kaapi_llm_callback()
+    |> kaapi_llm_callback(llm_call.id)
     |> Map.update!("metadata", &Map.merge(&1, request_metadata))
   end
 
-  # The callback is processed in a supervised task, so poll for the row.
-  defp await_llm_call(contact_id, attempts \\ 50)
-  defp await_llm_call(_contact_id, 0), do: flunk("Timed out waiting for the LLM call row")
+  # The callback is processed in a supervised task, so poll until it completes the row.
+  defp await_llm_call(id, attempts \\ 50)
+  defp await_llm_call(_id, 0), do: flunk("Timed out waiting for the LLM call callback")
 
-  defp await_llm_call(contact_id, attempts) do
-    case Repo.get_by(LlmCall, contact_id: contact_id) do
-      nil ->
+  defp await_llm_call(id, attempts) do
+    case Repo.get!(LlmCall, id) do
+      %LlmCall{success: nil} ->
         Process.sleep(100)
-        await_llm_call(contact_id, attempts - 1)
+        await_llm_call(id, attempts - 1)
 
       llm_call ->
         llm_call
@@ -380,6 +409,55 @@ defmodule Glific.Flows.Webhooks.FilesearchGptTest do
       "webhook_log_id" => 1,
       "result_name" => "response"
     }
+  end
+
+  describe "filesearch-gpt dispatch — LLM call row" do
+    setup do
+      contact = Fixtures.contact_fixture(%{organization_id: 1})
+      flow = Fixtures.flow_fixture(%{organization_id: 1})
+
+      fields =
+        "asst_test123"
+        |> lookup_fields()
+        |> Map.merge(%{"flow_id" => "#{flow.id}", "contact_id" => "#{contact.id}"})
+
+      %{contact: contact, fields: fields}
+    end
+
+    test "a Kaapi rejection marks the row as failed", %{contact: contact, fields: fields} do
+      Tesla.Mock.mock(fn %{method: :post} ->
+        %Tesla.Env{status: 400, body: %{"error" => "Invalid config"}}
+      end)
+
+      assert {:error, _type, _reason} = FilesearchGpt.call(fields, %{})
+
+      llm_call = Repo.get_by!(LlmCall, contact_id: contact.id)
+      assert llm_call.success == false
+      assert llm_call.error =~ "Invalid config"
+      assert llm_call.input_from_user == "test"
+    end
+
+    test "a non-llm call type records nothing", %{contact: contact, fields: fields} do
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200, body: %{success: true}} end)
+
+      {callback_url, request_metadata} =
+        KaapiSupport.build_flow_resume_metadata(
+          1,
+          String.to_integer(fields["flow_id"]),
+          contact.id,
+          fields
+        )
+
+      assert %{success: true} =
+               KaapiSupport.call_llm(
+                 fields,
+                 [{"X-API-KEY", "sk_test_key"}],
+                 callback_url,
+                 Map.put(request_metadata, :call_type, "voice_llm")
+               )
+
+      refute Repo.get_by(LlmCall, contact_id: contact.id)
+    end
   end
 
   describe "filesearch-gpt dispatch — blank question" do

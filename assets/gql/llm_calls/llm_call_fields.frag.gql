@@ -1,0 +1,25 @@
+fragment LlmCallFields on LlmCall {
+  id
+  status
+  error
+  conversationId
+  inputFromUser
+  inputToLlm
+  outputFromLlm
+  outputToUser
+  inputGuardrail
+  outputGuardrail
+  inputGuardrailTriggered
+  outputGuardrailTriggered
+  latency
+  insertedAt
+  contact {
+    id
+    name
+    phone
+  }
+  assistantConfigVersion {
+    id
+    versionLabel
+  }
+}

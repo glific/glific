@@ -2,10 +2,13 @@ defmodule Glific.MessagesTest do
   use Glific.DataCase
   use Oban.Pro.Testing, repo: Glific.Repo
 
+  import Mock
+
   alias Faker.Phone
 
   alias Glific.{
     Contacts,
+    FakeMediaTools,
     Fixtures,
     Flows.Broadcast,
     Flows.MessageBroadcast,
@@ -31,6 +34,8 @@ defmodule Glific.MessagesTest do
     SeedsDev.hsm_templates(organization)
     SeedsDev.seed_users(organization)
     SeedsDev.seed_interactives(organization)
+    Fixtures.set_universal_token()
+    on_exit(&Fixtures.clear_universal_token/0)
     :ok
   end
 
@@ -1846,18 +1851,56 @@ defmodule Glific.MessagesTest do
       assert {:text, nil} == Messages.get_media_type_from_url("any url")
     end
 
-    test "validate media/2 check for nil or empty media url", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
+    test "validate media/2 refuses internal addresses, also behind a redirect", _attrs do
+      Req.Test.stub(Glific.PublicHttp, fn
+        %{host: "media.example.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin.png")
+          |> Plug.Conn.send_resp(302, "")
+
+        _conn ->
+          flunk("an internal URL was fetched")
       end)
+
+      for url <- [
+            "http://169.254.169.254/latest/meta-data/image.png",
+            "http://internal.example/image.png"
+          ] do
+        assert %{
+                 is_valid: false,
+                 message: "The media URL must be a public http or https address."
+               } ==
+                 Messages.validate_media(url, "image")
+      end
+
+      assert %{
+               is_valid: false,
+               message: "The media URL must be a public http or https address."
+             } == Messages.validate_media("https://media.example.com/redirect.png", "image")
+    end
+
+    test "validate media/2 follows a redirect to a public media file", _attrs do
+      Req.Test.stub(Glific.PublicHttp, fn
+        %{host: "short.example.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/photo.png")
+          |> Plug.Conn.send_resp(301, "")
+
+        %{host: "cdn.example.com"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_content_type("image/png", nil)
+          |> Plug.Conn.send_resp(200, "png-bytes")
+      end)
+
+      assert %{is_valid: true, message: "success"} ==
+               Messages.validate_media("https://short.example.com/p", "image")
+    end
+
+    test "validate media/2 check for nil or empty media url", _attrs do
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{is_valid: false, message: "Please provide a media URL"} ==
                Messages.validate_media(
@@ -1876,17 +1919,10 @@ defmodule Glific.MessagesTest do
     @valid_media_url "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg"
 
     test "validate media/2 check for size error", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581222"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581222"}
+      ])
 
       assert %{
                is_valid: false,
@@ -1899,16 +1935,7 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 check for invalid header", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [{"content-length", "3209581"}])
 
       assert %{
                is_valid: false,
@@ -1921,17 +1948,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 when media type and url are different", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{
                is_valid: false,
@@ -1944,17 +1964,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 check for type other than defined default types", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{
                is_valid: false,
@@ -1967,17 +1980,10 @@ defmodule Glific.MessagesTest do
     end
 
     test "validate media/2 return valid as true", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "image/png"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image/png"},
+        {"content-length", "3209581"}
+      ])
 
       # we want this cached
       assert %{is_valid: true, message: "success"} ==
@@ -1999,41 +2005,67 @@ defmodule Glific.MessagesTest do
 
     @valid_audio_media_url "https://www.buildquickbots.com/whatsapp/media/sample/audio/sample02"
 
-    test "validate media/2 check for ogg audio", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "audio/ogg"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+    @ogg_opus_audio FakeMediaTools.media("ogg", ["audio:opus"])
+    @ogg_vorbis_audio FakeMediaTools.media("ogg", ["audio:vorbis"])
+    @ogg_theora_video FakeMediaTools.media("ogg", ["video:theora", "audio:opus"])
 
-      assert %{
-               is_valid: false,
-               message: "Media content-type is not valid"
-             } ==
-               Messages.validate_media(
-                 @valid_audio_media_url <> ".ogg",
-                 "audio"
-               )
+    defp mock_audio_url(content_type, body) do
+      Glific.PublicHttpStub.respond(200, body, [
+        {"content-type", content_type},
+        {"content-length", "3209581"}
+      ])
+    end
+
+    test "validate media/2 accepts Ogg audio carrying Opus", _attrs do
+      mock_audio_url("audio/ogg", @ogg_opus_audio)
+
+      with_mocks([FakeMediaTools.system_mock(self())]) do
+        assert %{is_valid: true, message: "success"} ==
+                 Messages.validate_media(@valid_audio_media_url <> "_opus.ogg", "audio")
+      end
+    end
+
+    test "validate media/2 rejects Ogg carrying another codec or a video stream", _attrs do
+      # The codecs parameter is the server's claim, not the file's: the file decides.
+      with_mocks([FakeMediaTools.system_mock(self())]) do
+        for content_type <- ["audio/ogg", "audio/ogg; codecs=opus"],
+            body <- [@ogg_vorbis_audio, @ogg_theora_video] do
+          mock_audio_url(content_type, body)
+
+          assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                   Messages.validate_media(@valid_audio_media_url <> "_other.ogg", "audio")
+        end
+      end
+    end
+
+    test "validate media/2 rejects Ogg audio whose file is not Ogg", _attrs do
+      webm_opus = FakeMediaTools.media("matroska,webm", ["audio:opus"])
+
+      with_mocks([FakeMediaTools.system_mock(self())]) do
+        for body <- [webm_opus, "not media", ""] do
+          mock_audio_url("audio/ogg", body)
+
+          assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                   Messages.validate_media(@valid_audio_media_url <> "_not_ogg.ogg", "audio")
+        end
+      end
+    end
+
+    test "validate media/2 rejects Ogg audio when ffprobe cannot be started", _attrs do
+      mock_audio_url("audio/ogg", @ogg_opus_audio)
+
+      with_mock System, [:passthrough],
+        cmd: fn "ffprobe", _args, _opts -> raise ErlangError, original: :enoent end do
+        assert %{is_valid: false, message: "Ogg audio is accepted only with the Opus codec"} ==
+                 Messages.validate_media(@valid_audio_media_url <> "_unprobed.ogg", "audio")
+      end
     end
 
     test "validate media/2 check for mp3 audio", _attrs do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            headers: [
-              {"content-type", "audio/mp3"},
-              {"content-length", "3209581"}
-            ],
-            method: :get,
-            status: 200
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "audio/mp3"},
+        {"content-length", "3209581"}
+      ])
 
       assert %{
                is_valid: true,
@@ -2049,15 +2081,119 @@ defmodule Glific.MessagesTest do
       message_media = message_media_fixture(%{organization_id: attrs.organization_id})
       assert %Ecto.Changeset{} = Messages.change_message_media(message_media)
     end
+  end
 
-    test "create_and_send_otp_session_message/2 should send the correct session otp message",
-         attrs do
+  describe "send_verification_code/3" do
+    @code "112233"
+
+    setup do
+      Fixtures.set_bsp_partner_tokens()
+      mock_provider(202)
+      :ok
+    end
+
+    defp mock_provider(status) do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{method: :post, url: url, body: body} ->
+        send(test_pid, {:provider_request, url, URI.decode_query(body)})
+        %Tesla.Env{status: status, body: Jason.encode!(%{"status" => "submitted"})}
+      end)
+    end
+
+    defp verify_otp_template(attrs) do
+      Fixtures.otp_hsm_fixture()
+      mock_provider(202)
+
+      SessionTemplate
+      |> Repo.get_by!(shortcode: "verify_otp", organization_id: attrs.organization_id)
+    end
+
+    # Any job, not one worker's: whichever job sent the code would hold it in its arguments.
+    defp any_job_queued?, do: Repo.exists?(Oban.Job, prefix: "global", skip_organization_id: true)
+
+    test "sends a session text inside the 24 hour window without storing a message", attrs do
       contact = Fixtures.contact_fixture(attrs)
-      otp = "112233"
-      {:ok, %Message{} = message} = Messages.create_and_send_otp_session_message(contact, otp)
+      stored = Repo.aggregate(Message, :count)
 
-      assert message.body ==
-               "112233 is your verification code. For your security, do not share this code."
+      assert {:ok, _response} = Messages.send_verification_code(contact, @code)
+
+      assert_received {:provider_request, "https://api.gupshup.io/wa/api/v1/msg", request}
+      assert request["destination"] == contact.phone
+      assert request["src.name"] == "Glific42"
+      assert request["source"] == Partners.organization(attrs.organization_id).contact.phone
+
+      assert Jason.decode!(request["message"]) == %{
+               "type" => "text",
+               "text" =>
+                 "112233 is your verification code. For your security, do not share this code."
+             }
+
+      assert Repo.aggregate(Message, :count) == stored
+      refute any_job_queued?()
+    end
+
+    test "sends the verify_otp template outside the window without storing a message", attrs do
+      template = verify_otp_template(attrs)
+      contact = Fixtures.contact_fixture(Map.put(attrs, :bsp_status, :hsm))
+      stored = Repo.aggregate(Message, :count)
+
+      assert {:ok, _response} = Messages.send_verification_code(contact, @code)
+
+      assert_received {:provider_request, url, request}
+      assert String.ends_with?(url, "/template/msg")
+      assert request["destination"] == contact.phone
+
+      assert Jason.decode!(request["template"]) == %{"id" => template.uuid, "params" => [@code]}
+
+      assert Repo.aggregate(Message, :count) == stored
+      refute any_job_queued?()
+    end
+
+    test "does not send a verify_otp template with the wrong number of parameters", attrs do
+      template = verify_otp_template(attrs)
+      contact = Fixtures.contact_fixture(Map.put(attrs, :bsp_status, :hsm))
+
+      for number_parameters <- [0, 2] do
+        template
+        |> Ecto.Changeset.change(number_parameters: number_parameters)
+        |> Repo.update!()
+
+        assert {:error, _reason} = Messages.send_verification_code(contact, @code)
+        refute_received {:provider_request, _url, _request}
+      end
+    end
+
+    test "returns an error when the provider refuses the send", attrs do
+      mock_provider(400)
+      contact = Fixtures.contact_fixture(attrs)
+
+      assert {:error, _body} = Messages.send_verification_code(contact, @code)
+    end
+
+    test "returns an error when the provider cannot be reached", attrs do
+      Tesla.Mock.mock(fn %{method: :post} -> {:error, :timeout} end)
+      contact = Fixtures.contact_fixture(attrs)
+
+      assert {:error, :timeout} == Messages.send_verification_code(contact, @code)
+    end
+
+    test "does not send to a contact that can receive neither kind of message", attrs do
+      verify_otp_template(attrs)
+      contact = Fixtures.contact_fixture(Map.put(attrs, :status, :blocked))
+
+      assert {:error, _reason} = Messages.send_verification_code(contact, @code)
+      refute_received {:provider_request, _url, _request}
+    end
+
+    test "does not call the provider for a simulator contact", attrs do
+      contact =
+        Fixtures.contact_fixture(
+          Map.put(attrs, :phone, Contacts.simulator_phone_prefix() <> "_9")
+        )
+
+      assert {:ok, :simulator} == Messages.send_verification_code(contact, @code)
+      refute_received {:provider_request, _url, _request}
     end
   end
 
@@ -2157,8 +2293,9 @@ defmodule Glific.MessagesTest do
       refute Messages.valid_media_content_type?("image", nil)
     end
 
-    test "excludes audio/ogg, matching do_validate_media's existing exclusion" do
+    test "refuses Ogg audio, since a content type alone cannot show the Opus codec" do
       refute Messages.valid_media_content_type?("audio", "audio/ogg")
+      refute Messages.valid_media_content_type?("audio", "audio/ogg; codecs=opus")
     end
 
     test "does not crash on a malformed audio content type" do

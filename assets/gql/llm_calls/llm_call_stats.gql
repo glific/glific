@@ -1,0 +1,10 @@
+query llmCallStats($assistantId: ID!, $filter: LlmCallFilter) {
+  llmCallStats(assistantId: $assistantId, filter: $filter) {
+    inputCount
+    outputCount
+    inputGuardrailTriggeredCount
+    outputGuardrailTriggeredCount
+    uniqueContactsCount
+    latencyP90
+  }
+}

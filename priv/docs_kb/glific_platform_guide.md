@@ -657,7 +657,7 @@ heading: Glific Platform Guide › Screens › Organizations (multi-tenant — G
 ---
 
 - **URL:** `/organizations`, `/organizations/:id/extensions`, `/organizations/:id/customer`
-- **Purpose:** Manage all NGOs on the Glific platform; install extensions; access customer info.
+- **Purpose:** Manage all NGOs on the Glific platform; view extensions; access customer info.
 
 ---
 
