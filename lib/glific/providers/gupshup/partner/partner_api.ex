@@ -315,11 +315,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
       |> MediaUrl.sign(org_id, expires_in: 300)
 
     [url: signed_url, max_redirects: 5]
-    |> PublicHttp.request(
-      max_body_size: 110_000_000,
-      receive_timeout: 30_000,
-      verify: MediaUrl.tls_verify(signed_url)
-    )
+    |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 30_000)
     |> Req.get()
     |> case do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->

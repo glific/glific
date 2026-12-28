@@ -23,7 +23,6 @@ defmodule Glific.GCS.GcsWorker do
     BigQuery.BigQueryWorker,
     GCS,
     GCS.GcsJob,
-    GCS.MediaUrl,
     Jobs,
     Messages,
     Messages.MessageMedia,
@@ -471,11 +470,7 @@ defmodule Glific.GCS.GcsWorker do
 
     # The provider CDN serves deduplicated media behind a 302 to a shared content URL.
     [url: url, max_redirects: 5]
-    |> PublicHttp.request(
-      max_body_size: 110_000_000,
-      receive_timeout: 120_000,
-      verify: MediaUrl.tls_verify(url)
-    )
+    |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 120_000)
     |> Req.get()
     |> case do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->

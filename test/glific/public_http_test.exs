@@ -61,18 +61,6 @@ defmodule Glific.PublicHttpTest do
     |> Req.get()
   end
 
-  test "request/2 skips TLS certificate checks unless the caller asks for them" do
-    verify = fn adapter_options ->
-      [url: "https://storage.googleapis.com/bucket/a.png"]
-      |> PublicHttp.request(adapter_options)
-      |> Req.Request.get_option(:public_http)
-      |> Keyword.get_values(:verify)
-    end
-
-    assert verify.([]) == [:verify_none]
-    assert verify.(verify: :verify_peer) == [:verify_peer]
-  end
-
   test "connects to the checked address and keeps the original host name", %{port: port} do
     assert {:ok, %Req.Response{status: 200, body: "name,phone\nAsha,919900112255\n"}} =
              get("http://csv.example:#{port}/contacts.csv?sheet=1",

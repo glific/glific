@@ -33,12 +33,6 @@ defmodule Glific.GCS.MediaUrl do
   @spec display_expires_in() :: pos_integer()
   def display_expires_in, do: @display_expires_in
 
-  @doc "TLS mode for downloading `url`: certificates are checked for GCS links, which can carry a signature."
-  @spec tls_verify(String.t()) :: :verify_peer | :verify_none
-  def tls_verify(url) do
-    if String.starts_with?(url, @gcs_prefix), do: :verify_peer, else: :verify_none
-  end
-
   @doc "Signs `url` if it is in the organization's bucket and signing is on, else returns it."
   @spec sign(any(), non_neg_integer() | nil, Keyword.t()) :: any()
   def sign(url, organization_id, opts \\ [])

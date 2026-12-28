@@ -37,8 +37,7 @@ defmodule Glific.PublicHttp do
   @doc """
   Builds a Req request for a URL that a user chose. `ReqSSRF` checks the URL and every redirect
   hop, and this adapter connects only to the public address it checked. TLS certificates are not
-  verified, as with the global Tesla config, unless `adapter_options` sets `verify: :verify_peer`.
-  `config :glific, :public_http` can add `:req` and
+  verified, as with the global Tesla config. `config :glific, :public_http` can add `:req` and
   `:ssrf` options, which tests use for a `Req.Test` plug and an offline resolver.
 
       [url: url, max_redirects: 5]
@@ -55,8 +54,7 @@ defmodule Glific.PublicHttp do
     |> Keyword.merge(Keyword.get(config, :req, []))
     |> Req.new()
     |> put_options(
-      Keyword.merge([verify: :verify_none], adapter_options) ++
-        Keyword.take(ssrf_options, [:resolver])
+      [verify: :verify_none] ++ adapter_options ++ Keyword.take(ssrf_options, [:resolver])
     )
     |> ReqSSRF.attach(ssrf_options)
   end

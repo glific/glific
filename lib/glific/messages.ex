@@ -1407,10 +1407,8 @@ defmodule Glific.Messages do
     # once decoded we encode the string
     url = url |> URI.decode() |> URI.encode()
 
-    fetch_url = fetch_url(url)
-
-    [url: fetch_url, max_redirects: 5]
-    |> PublicHttp.request([verify: MediaUrl.tls_verify(fetch_url)] ++ @media_download)
+    [url: fetch_url(url), max_redirects: 5]
+    |> PublicHttp.request(@media_download)
     |> Req.get()
     |> case do
       {:ok, %Req.Response{status: status, headers: headers, body: body}}
