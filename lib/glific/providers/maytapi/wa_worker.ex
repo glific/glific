@@ -166,15 +166,28 @@ defmodule Glific.Providers.Maytapi.WAWorker do
     end
   end
 
-  @spec update_credentials(non_neg_integer()) :: :ok | {:error, String.t()}
+  # Phones and groups are matched to the existing rows, so that saving the
+  # credential again keeps collections, messages and flow contexts.
+  @spec update_credentials(non_neg_integer()) :: :ok | {:error, any()}
   defp update_credentials(org_id) do
-    with :ok <- WAManagedPhones.delete_existing_wa_managed_phones(org_id),
-         :ok <- WAManagedPhones.fetch_wa_managed_phones(org_id),
-         :ok <- WAGroups.sync_wa_groups(org_id) do
+    with {:ok, failed_phones} <- WAGroups.sync_active_phones(org_id),
+         :ok <- delete_stale_phones(org_id, failed_phones) do
       WAGroups.set_webhook_endpoint(Partners.organization(org_id))
-    else
-      {:error, reason} -> {:error, reason}
     end
+  end
+
+  # After a partial sync we can't tell which groups are still in use, and a
+  # wrong delete can't be undone, so leave the old phones in place.
+  @spec delete_stale_phones(non_neg_integer(), [String.t()]) :: :ok | {:error, any()}
+  defp delete_stale_phones(org_id, []),
+    do: WAManagedPhones.delete_stale_wa_managed_phones(org_id)
+
+  defp delete_stale_phones(org_id, failed_phones) do
+    Logger.warning(
+      "Keeping old Maytapi phones for org #{org_id}: could not fetch groups for #{length(failed_phones)} phone(s)"
+    )
+
+    :ok
   end
 
   @spec send_notification(non_neg_integer(), String.t(), String.t()) ::

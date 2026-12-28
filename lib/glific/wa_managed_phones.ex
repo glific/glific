@@ -5,13 +5,18 @@ defmodule Glific.WAManagedPhones do
 
   import Ecto.Query
 
+  require Logger
+
   alias Glific.{
     Contacts,
+    Groups.WAGroup,
+    Groups.WAGroupPhone,
     Notifications,
     Providers.Maytapi.ApiClient,
     Repo,
     SafeLog,
-    WAGroup.WAManagedPhone
+    WAGroup.WAManagedPhone,
+    WAGroup.WAMessage
   }
 
   @healthy_statuses ["active", "loading"]
@@ -162,15 +167,100 @@ defmodule Glific.WAManagedPhones do
   end
 
   @doc """
-  Deletes the existing WhatsApp data for an org
+  Whether a phone belongs to the given Maytapi product. Phones without a
+  recorded product are treated as belonging to it.
   """
-  @spec delete_existing_wa_managed_phones(non_neg_integer()) :: :ok
-  def delete_existing_wa_managed_phones(org_id) do
+  @spec product_phone?(WAManagedPhone.t(), String.t() | nil) :: boolean()
+  def product_phone?(%WAManagedPhone{product_id: phone_product_id}, product_id),
+    do: is_nil(phone_product_id) or phone_product_id == product_id
+
+  @doc """
+  Deletes the phones left over from a previous Maytapi product.
+
+  Call this only after a complete sync with the current credential, which moves
+  every phone the new product also has over to it. Deleting a phone cascades to
+  its groups, their collections and their messages, so groups that a remaining
+  phone is also in are handed over to that phone first.
+  """
+  @spec delete_stale_wa_managed_phones(non_neg_integer()) :: :ok | {:error, any()}
+  def delete_stale_wa_managed_phones(org_id) do
+    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
+         {:ok, _deleted} <-
+           Repo.transaction(
+             fn -> org_id |> stale_phone_ids(secrets["product_id"]) |> delete_phones(org_id) end,
+             timeout: 600_000
+           ) do
+      :ok
+    end
+  end
+
+  @spec stale_phone_ids(non_neg_integer(), String.t()) :: [non_neg_integer()]
+  defp stale_phone_ids(org_id, product_id) do
+    %{organization_id: org_id}
+    |> list_wa_managed_phones()
+    |> Enum.reject(&product_phone?(&1, product_id))
+    |> Enum.map(& &1.id)
+  end
+
+  @spec delete_phones([non_neg_integer()], non_neg_integer()) :: :ok
+  defp delete_phones([], _org_id), do: :ok
+
+  defp delete_phones(stale_ids, org_id) do
+    phone_ids = stale_ids -- hand_over_shared_groups(stale_ids, org_id)
+
+    # A phone's messages can also be in groups that belong to a remaining phone.
+    WAMessage
+    |> join(:inner, [m], g in WAGroup, on: g.id == m.wa_group_id)
+    |> where([m, g], m.organization_id == ^org_id and m.wa_managed_phone_id in ^phone_ids)
+    |> where([m, g], g.wa_managed_phone_id not in ^phone_ids)
+    |> update([m, g],
+      set: [wa_managed_phone_id: g.wa_managed_phone_id, updated_at: ^DateTime.utc_now()]
+    )
+    |> Repo.update_all([], organization_id: org_id, timeout: 600_000)
+
     WAManagedPhone
-    |> where([wam], wam.organization_id == ^org_id)
+    |> where([p], p.organization_id == ^org_id and p.id in ^phone_ids)
     |> Repo.delete_all(organization_id: org_id, timeout: 600_000)
 
     :ok
+  end
+
+  # Moves each group a remaining phone is an active member of to that phone.
+  # Returns the stale phones that still own such a group and so must be kept.
+  @spec hand_over_shared_groups([non_neg_integer()], non_neg_integer()) :: [non_neg_integer()]
+  defp hand_over_shared_groups(stale_ids, org_id) do
+    WAGroup
+    |> join(:inner, [g], gp in WAGroupPhone, on: gp.wa_group_id == g.id and gp.is_active == true)
+    |> where([g, gp], g.organization_id == ^org_id and g.wa_managed_phone_id in ^stale_ids)
+    |> where([g, gp], gp.wa_managed_phone_id not in ^stale_ids)
+    |> distinct([g, gp], g.id)
+    |> order_by([g, gp], asc: gp.inserted_at, asc: gp.id)
+    |> select([g, gp], {g, gp.wa_managed_phone_id})
+    |> Repo.all()
+    |> Enum.reject(fn {group, phone_id} -> hand_over_group(group, phone_id) end)
+    |> Enum.map(fn {group, _phone_id} -> group.wa_managed_phone_id end)
+    |> Enum.uniq()
+  end
+
+  # Older data can hold the same WhatsApp group once per phone. The remaining
+  # phone can't own both rows, so in that case leave the group where it is.
+  @spec hand_over_group(WAGroup.t(), non_neg_integer()) :: boolean()
+  defp hand_over_group(group, phone_id) do
+    duplicate? =
+      WAGroup
+      |> where([g], g.bsp_id == ^group.bsp_id and g.wa_managed_phone_id == ^phone_id)
+      |> Repo.exists?()
+
+    if duplicate? do
+      Logger.warning(
+        "Keeping stale Maytapi phone #{group.wa_managed_phone_id}: WA group #{group.id} has a duplicate on phone #{phone_id}"
+      )
+
+      false
+    else
+      group |> Ecto.Changeset.change(wa_managed_phone_id: phone_id) |> Repo.update!()
+      true
+    end
   end
 
   @doc """
@@ -197,7 +287,7 @@ defmodule Glific.WAManagedPhones do
         upsert_connected_phone(attrs, phone, org_id, product_id)
 
       _ ->
-        refresh_logged_out_phone(attrs)
+        refresh_logged_out_phone(attrs, product_id)
     end
   end
 
@@ -222,8 +312,12 @@ defmodule Glific.WAManagedPhones do
         |> Map.merge(%{contact_id: contact.id, status: status})
         |> create_wa_managed_phone()
       else
-        %WAManagedPhone{} = existing -> reconcile_status(existing, status)
-        {:error, _reason} = error -> error
+        # The same number gets a new phone_id when the org switches Maytapi product.
+        %WAManagedPhone{} = existing ->
+          reconcile_status(existing, status, Map.take(params, [:phone_id, :product_id]))
+
+        {:error, _reason} = error ->
+          error
       end
 
     log_upsert_error(result, phone, org_id)
@@ -231,13 +325,13 @@ defmodule Glific.WAManagedPhones do
 
   # Logged-out phone: known phone_id, no number (Maytapi returns "idle"). Can't
   # create a contact without a number, so just refresh the existing row's status.
-  @spec refresh_logged_out_phone(map()) :: {:ok, String.t()}
-  defp refresh_logged_out_phone(%{"id" => phone_id, "status" => status})
+  @spec refresh_logged_out_phone(map(), String.t()) :: {:ok, String.t()}
+  defp refresh_logged_out_phone(%{"id" => phone_id, "status" => status}, product_id)
        when not is_nil(phone_id) do
     case get_wa_managed_phone(phone_id) do
       %WAManagedPhone{} = existing ->
         existing
-        |> reconcile_status(status)
+        |> reconcile_status(status, %{product_id: product_id})
         |> log_upsert_error(existing.phone, existing.organization_id)
 
       nil ->
@@ -245,7 +339,7 @@ defmodule Glific.WAManagedPhones do
     end
   end
 
-  defp refresh_logged_out_phone(_attrs), do: {:ok, "skipped"}
+  defp refresh_logged_out_phone(_attrs, _product_id), do: {:ok, "skipped"}
 
   @spec log_upsert_error({:ok, any()} | {:error, any()}, String.t(), non_neg_integer()) ::
           {:ok, String.t()}
@@ -335,16 +429,15 @@ defmodule Glific.WAManagedPhones do
   # Updates a known phone's status, stamps the check time, and alerts only when
   # the status *transitions* into a bad state — so a phone that stays
   # disconnected doesn't re-notify on every webhook/poll.
-  @spec reconcile_status(WAManagedPhone.t(), String.t() | nil) ::
+  @spec reconcile_status(WAManagedPhone.t(), String.t() | nil, map()) ::
           {:ok, WAManagedPhone.t()} | {:error, Ecto.Changeset.t()}
-  defp reconcile_status(%WAManagedPhone{} = phone, new_status) do
+  defp reconcile_status(%WAManagedPhone{} = phone, new_status, attrs \\ %{}) do
     previous_status = phone.status
 
-    with {:ok, updated} <-
-           update_wa_managed_phone(phone, %{
-             status: new_status,
-             last_status_checked_at: DateTime.utc_now()
-           }) do
+    attrs =
+      Map.merge(attrs, %{status: new_status, last_status_checked_at: DateTime.utc_now()})
+
+    with {:ok, updated} <- update_wa_managed_phone(phone, attrs) do
       maybe_alert_status_transition(previous_status, updated)
       {:ok, updated}
     end

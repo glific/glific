@@ -77,21 +77,39 @@ defmodule Glific.Groups.WAGroups do
   """
   @spec sync_wa_groups(non_neg_integer()) :: :ok | {:error, String.t()}
   def sync_wa_groups(org_id) do
+    with {:ok, _failed_phones} <- sync_active_phones(org_id), do: :ok
+  end
+
+  @doc """
+  Same as `sync_wa_groups/1`, but also returns the numbers of the active phones
+  whose groups could not be fetched.
+  """
+  @spec sync_active_phones(non_neg_integer()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def sync_active_phones(org_id) do
     # Refresh the phones from Maytapi first (insert new + update existing
     # status), then only pull groups from phones that are active — a
     # disconnected/expired phone can't serve the getGroups call (Maytapi returns
     # "scan a phone into the instance first" and the sync would otherwise fail).
-    with :ok <- WAManagedPhones.fetch_wa_managed_phones(org_id) do
-      %{organization_id: org_id}
-      |> WAManagedPhones.list_wa_managed_phones()
-      |> Enum.filter(fn wa_managed_phone -> wa_managed_phone.status == "active" end)
-      |> Enum.each(fn wa_managed_phone ->
-        do_sync_wa_groups(org_id, wa_managed_phone)
-      end)
+    # Phones left from another Maytapi product can't serve it either.
+    with :ok <- WAManagedPhones.fetch_wa_managed_phones(org_id),
+         {:ok, secrets} <- ApiClient.fetch_credentials(org_id) do
+      failed_phones =
+        %{organization_id: org_id}
+        |> WAManagedPhones.list_wa_managed_phones()
+        |> Enum.filter(fn wa_managed_phone ->
+          wa_managed_phone.status == "active" and
+            WAManagedPhones.product_phone?(wa_managed_phone, secrets["product_id"])
+        end)
+        |> Enum.reject(fn wa_managed_phone ->
+          do_sync_wa_groups(org_id, wa_managed_phone) == :ok
+        end)
+        |> Enum.map(& &1.phone)
+
+      {:ok, failed_phones}
     end
   end
 
-  @spec do_sync_wa_groups(non_neg_integer(), map()) :: list() | {:error, any()}
+  @spec do_sync_wa_groups(non_neg_integer(), map()) :: :ok | {:error, any()}
   defp do_sync_wa_groups(org_id, wa_managed_phone) do
     with {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 <-
            ApiClient.list_wa_groups(org_id, wa_managed_phone.phone_id),

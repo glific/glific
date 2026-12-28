@@ -4,10 +4,15 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
   alias Glific.{
     Fixtures,
     Groups.WAGroup,
+    Groups.WAGroups,
+    Groups.WaGroupsCollections,
+    Groups.WAGroupsCollection,
     Partners,
     Providers.Maytapi.WAWorker,
     Repo,
-    Seeds.SeedsDev
+    Seeds.SeedsDev,
+    WAGroup.WAManagedPhone,
+    WAGroup.WAMessage
   }
 
   setup do
@@ -58,5 +63,179 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
       assert :ok = WAWorker.perform_periodic(organization_id)
       assert {:error, _reason} = Repo.fetch_by(WAGroup, %{label: "Expenses"})
     end
+  end
+
+  describe "perform/1 after the credential is saved" do
+    @product_id "3fa22108-f464-41e5-81d9-d8a298854430"
+    @shared_group "120363213149844251@g.us"
+
+    setup %{organization_id: organization_id} do
+      {:ok, phone} = Repo.fetch_by(WAManagedPhone, %{organization_id: organization_id})
+      %{phone: phone, job: credential_job(organization_id)}
+    end
+
+    test "keeps groups, collections and messages when only the token changed", attrs do
+      data = group_with_data(attrs, @shared_group)
+      mock_maytapi([{242, attrs.phone.phone}], %{242 => [@shared_group]})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+
+      assert_kept(data, attrs.phone.id)
+      assert Repo.get(WAManagedPhone, attrs.phone.id).product_id == @product_id
+    end
+
+    test "reuses a number that moved to another Maytapi product", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+      mock_maytapi([{901, attrs.phone.phone}], %{901 => [@shared_group]})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+
+      assert_kept(data, attrs.phone.id)
+      phone = Repo.get(WAManagedPhone, attrs.phone.id)
+      assert {phone.phone_id, phone.product_id} == {901, @product_id}
+    end
+
+    test "removes only stale phones and hands shared groups over", attrs do
+      set_product(attrs.phone, "old-product")
+      shared = group_with_data(attrs, @shared_group)
+      stale_only = group_with_data(attrs, "stale-only@g.us")
+      mock_maytapi([{902, "918888888888"}], %{902 => [@shared_group]})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+
+      {:ok, new_phone} = Repo.fetch_by(WAManagedPhone, %{phone: "918888888888"})
+      refute Repo.get(WAManagedPhone, attrs.phone.id)
+      assert_kept(shared, new_phone.id)
+      refute Repo.get(WAGroup, stale_only.group.id)
+      assert WAGroups.next_active_member(shared.group.id).id == new_phone.id
+    end
+
+    test "deletes nothing when Maytapi rejects the credential", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+
+      Tesla.Mock.mock(fn _env ->
+        %Tesla.Env{status: 200, body: ~s({"success":false,"message":"invalid token"})}
+      end)
+
+      WAWorker.perform(attrs.job)
+
+      assert_kept(data, attrs.phone.id)
+    end
+
+    test "keeps stale phones when some groups could not be fetched", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+      mock_maytapi([{902, "918888888888"}], %{})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+
+      assert_kept(data, attrs.phone.id)
+    end
+
+    test "keeps a stale phone whose shared group can't be handed over", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+
+      new_phone =
+        Fixtures.wa_managed_phone_fixture(%{
+          organization_id: attrs.organization_id,
+          phone: "918888888888",
+          phone_id: 902,
+          product_id: @product_id
+        })
+
+      # Legacy duplicate: the same WhatsApp group, stored once per phone.
+      Fixtures.wa_group_fixture(%{
+        organization_id: attrs.organization_id,
+        wa_managed_phone_id: new_phone.id,
+        bsp_id: @shared_group
+      })
+
+      mock_maytapi([{902, "918888888888"}], %{902 => [@shared_group]})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+
+      assert_kept(data, attrs.phone.id)
+    end
+  end
+
+  defp credential_job(organization_id),
+    do: %Oban.Job{args: %{"organization_id" => organization_id, "update_credential" => true}}
+
+  defp set_product(phone, product_id),
+    do: phone |> Ecto.Changeset.change(product_id: product_id) |> Repo.update!()
+
+  # A group on the given phone that is in a collection and has a message.
+  defp group_with_data(%{organization_id: organization_id, phone: phone}, bsp_id) do
+    group =
+      Fixtures.wa_group_with_primary_fixture(%{
+        organization_id: organization_id,
+        wa_managed_phone_id: phone.id,
+        bsp_id: bsp_id
+      })
+
+    collection =
+      Fixtures.group_fixture(%{organization_id: organization_id, label: bsp_id, group_type: "WA"})
+
+    {:ok, link} =
+      WaGroupsCollections.create_wa_groups_collection(%{
+        group_id: collection.id,
+        wa_group_id: group.id,
+        organization_id: organization_id
+      })
+
+    message =
+      Fixtures.wa_message_fixture(%{organization_id: organization_id, wa_group_id: group.id})
+
+    %{group: group, link: link, message: message}
+  end
+
+  defp assert_kept(%{group: group, link: link, message: message}, phone_id) do
+    assert Repo.get(WAGroup, group.id).wa_managed_phone_id == phone_id
+    assert Repo.get(WAGroupsCollection, link.id)
+    assert Repo.get(WAMessage, message.id).wa_managed_phone_id == phone_id
+  end
+
+  # `phones` is a list of {phone_id, number}. getGroups fails for a phone_id
+  # that isn't in `groups`.
+  defp mock_maytapi(phones, groups) do
+    list_phones =
+      Enum.map(phones, fn {id, number} ->
+        %{
+          "id" => id,
+          "number" => number,
+          "status" => "active",
+          "type" => "whatsapp",
+          "name" => ""
+        }
+      end)
+
+    numbers = Enum.map(phones, fn {_id, number} -> "#{number}@c.us" end)
+
+    Tesla.Mock.mock(fn env ->
+      case env.url |> String.split("/") |> Enum.take(-2) do
+        [_product_id, "listPhones"] ->
+          %Tesla.Env{status: 200, body: Jason.encode!(list_phones)}
+
+        [phone_id, "getGroups"] ->
+          get_groups_response(groups[String.to_integer(phone_id)], numbers)
+
+        [_product_id, "setWebhook"] ->
+          %Tesla.Env{status: 200, body: ~s({"success": true})}
+      end
+    end)
+  end
+
+  defp get_groups_response(nil, _numbers), do: %Tesla.Env{status: 500, body: "error"}
+
+  defp get_groups_response(bsp_ids, numbers) do
+    groups =
+      Enum.map(bsp_ids, fn bsp_id ->
+        %{"id" => bsp_id, "name" => "some label", "admins" => [], "participants" => numbers}
+      end)
+
+    %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true, "data" => groups})}
   end
 end
