@@ -22,6 +22,7 @@ defmodule Glific.Messages do
     Messages.MessageMedia,
     Notifications,
     Partners,
+    PublicHttp,
     Repo,
     Tags,
     Tags.MessageTag,
@@ -1326,6 +1327,9 @@ defmodule Glific.Messages do
   # cache ttl is 1 hour
   @ttl_limit 1
 
+  # Above the 100 MB document limit, and long enough for a file that size to arrive.
+  @media_download [max_body_size: 110_000_000, receive_timeout: 120_000]
+
   @doc false
   @spec validate_media(String.t(), String.t()) :: map()
   def validate_media(url, _type) when url in ["", nil],
@@ -1406,13 +1410,21 @@ defmodule Glific.Messages do
     # once decoded we encode the string
     url = url |> URI.decode() |> URI.encode()
 
-    case Tesla.get(url, opts: [adapter: [recv_timeout: 10_000]]) do
-      {:ok, %Tesla.Env{status: status, headers: headers, body: body}} when status in 200..299 ->
+    [url: url, max_redirects: 5]
+    |> PublicHttp.request(@media_download)
+    |> Req.get()
+    |> case do
+      {:ok, %Req.Response{status: status, headers: headers, body: body}}
+      when status in 200..299 ->
         headers
-        |> Enum.reduce(%{}, fn header, acc -> Map.put(acc, elem(header, 0), elem(header, 1)) end)
+        |> Map.new(fn {name, values} -> {name, Enum.join(values, ", ")} end)
         |> Map.put_new("content-type", "")
         |> Map.put_new("content-length", 0)
         |> do_validate_media(type, url, @size_limit[type], body)
+
+      {:error, %ReqSSRF.BlockedError{reason: reason}}
+      when reason not in [:unresolvable_host, :resolution_failed] ->
+        %{is_valid: false, message: "The media URL must be a public http or https address."}
 
       _ ->
         %{is_valid: false, message: "This media URL is invalid"}

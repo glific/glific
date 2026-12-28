@@ -34,10 +34,19 @@ defmodule GlificWeb.UserSocket do
         Glific.Repo.put_current_user(user)
         Glific.Repo.put_organization_id(user.organization_id)
 
+        :ok = socket.endpoint.subscribe(APIAuthPlug.session_socket_topic(fingerprint))
+        :ok = socket.endpoint.subscribe(APIAuthPlug.user_socket_topic(user.id))
+
         {:ok, %{name: user.name}, socket}
     end
   end
 
   # This function will be called when there was no authentication information
   def handle_init(_params, socket), do: {:error, %{}, socket}
+
+  @impl true
+  def handle_message(%Phoenix.Socket.Broadcast{event: "disconnect"}, socket),
+    do: {:stop, :normal, socket}
+
+  def handle_message(_message, socket), do: {:ok, socket}
 end

@@ -1261,6 +1261,7 @@ defmodule GlificWeb.Schema.FlowTest do
 
     # A sheet with this url already exists in the org, so `get_or_create_sheet/2`
     # resolves it via `Repo.fetch_by/2` (the happy path) instead of hitting the network.
+    Glific.PublicHttpStub.respond(200)
     existing_sheet = Fixtures.sheet_fixture(%{organization_id: user.organization_id})
 
     import_data = %{

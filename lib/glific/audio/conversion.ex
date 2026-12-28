@@ -71,7 +71,7 @@ defmodule Glific.Audio.Conversion do
     ogg_file = local_name("ogg", uuid)
 
     ffmpeg_args =
-      ["-y", "-i", source_file, "-vn", "-map_metadata", "-1"] ++
+      ["-y", "-protocol_whitelist", "file", "-i", source_file, "-vn", "-map_metadata", "-1"] ++
         audio_args(opus?) ++ ["-f", "ogg", ogg_file]
 
     case run_ffmpeg(ffmpeg_args, source_file) do

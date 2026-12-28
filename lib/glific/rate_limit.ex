@@ -49,6 +49,7 @@ defmodule Glific.RateLimit do
       count: count,
       organization_id: organization_tag()
     })
+
     Logger.warning("Rate limit exceeded: #{name}")
 
     {:error, :rate_limited}

@@ -25,7 +25,7 @@ defmodule Glific.Repo.Seeds.AddGlificData do
     Users
   }
 
-  @password "Secret1234!"
+  @password "Secret12345678!"
   @admin_phone "917834811114"
 
   defp admin_phone(1 = _organization_id), do: @admin_phone
@@ -589,15 +589,16 @@ defmodule Glific.Repo.Seeds.AddGlificData do
   end
 
   def users(admin, organization) do
-    Users.create_user(%{
-      name: "NGO Main Account",
-      phone: admin_phone(organization.id),
-      password: @password,
-      confirm_password: @password,
-      roles: ["admin"],
-      contact_id: admin.id,
-      organization_id: organization.id
-    })
+    {:ok, _user} =
+      Users.create_user(%{
+        name: "NGO Main Account",
+        phone: admin_phone(organization.id),
+        password: @password,
+        confirm_password: @password,
+        roles: ["admin"],
+        contact_id: admin.id,
+        organization_id: organization.id
+      })
   end
 
   def saved_searches(organization) do

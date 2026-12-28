@@ -122,9 +122,7 @@ defmodule Glific.GcsWorkerTest do
   end
 
   test "perform_periodic/2, queuing only media_ids not older than 7 days", attrs do
-    Tesla.Mock.mock(fn %{method: :get} ->
-      %Tesla.Env{status: 200, body: "fake-media-bytes"}
-    end)
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
 
     with_mocks([
       {Goth.Token, [],
@@ -360,16 +358,14 @@ defmodule Glific.GcsWorkerTest do
   test "download_file_to_temp/3 follows a provider redirect to the media file" do
     path = Path.join(System.tmp_dir!(), "gcs_redirect_test.mp4")
 
-    Tesla.Mock.mock(fn
-      %{method: :get, url: "https://cdn.example.com/api_media/abc"} ->
-        %Tesla.Env{
-          status: 302,
-          headers: [{"location", "https://cdn.example.com/content/hash"}],
-          body: "Found. Redirecting to https://cdn.example.com/content/hash"
-        }
+    Req.Test.stub(Glific.PublicHttp, fn
+      %{request_path: "/api_media/abc"} = conn ->
+        conn
+        |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/content/hash")
+        |> Plug.Conn.send_resp(302, "Found. Redirecting to https://cdn.example.com/content/hash")
 
-      %{method: :get, url: "https://cdn.example.com/content/hash"} ->
-        %Tesla.Env{status: 200, body: "fake-video-bytes"}
+      %{request_path: "/content/hash"} = conn ->
+        Plug.Conn.send_resp(conn, 200, "fake-video-bytes")
     end)
 
     assert {:ok, ^path} =
@@ -377,6 +373,45 @@ defmodule Glific.GcsWorkerTest do
 
     assert File.read!(path) == "fake-video-bytes"
     File.rm(path)
+  end
+
+  test "download_file_to_temp/3 treats an internal media URL as invalid media" do
+    path = Path.join(System.tmp_dir!(), "gcs_blocked_test.mp4")
+    Req.Test.stub(Glific.PublicHttp, fn _conn -> flunk("an internal URL was fetched") end)
+
+    for url <- ["http://169.254.169.254/latest/meta-data/", "http://internal.example/media.mp4"] do
+      assert {:error, :invalid_media_id} == GcsWorker.download_file_to_temp(url, path, 1)
+    end
+
+    refute File.exists?(path)
+  end
+
+  test "download_file_to_temp/3 refuses a redirect to an internal address" do
+    path = Path.join(System.tmp_dir!(), "gcs_redirect_blocked_test.mp4")
+
+    Req.Test.stub(Glific.PublicHttp, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin")
+      |> Plug.Conn.send_resp(302, "")
+    end)
+
+    assert {:error, :invalid_media_id} ==
+             GcsWorker.download_file_to_temp("https://cdn.example.com/api_media/abc", path, 1)
+  end
+
+  test "download_file_to_temp/3 retries a media URL whose host did not resolve" do
+    path = Path.join(System.tmp_dir!(), "gcs_unresolved_test.mp4")
+
+    assert {:error, {:error, %ReqSSRF.BlockedError{reason: :unresolvable_host}}} =
+             GcsWorker.download_file_to_temp("http://missing.example/media.mp4", path, 1)
+  end
+
+  test "download_file_to_temp/3 retries a transient provider status" do
+    path = Path.join(System.tmp_dir!(), "gcs_transient_test.mp4")
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 503, ""))
+
+    assert {:error, "media download returned status 503"} ==
+             GcsWorker.download_file_to_temp("https://cdn.example.com/media.mp4", path, 1)
   end
 
   describe "outbound_media_path/3" do

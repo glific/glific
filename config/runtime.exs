@@ -173,7 +173,7 @@ config :glific, Glific.Vault,
   ]
 
 config :stripity_stripe,
-  api_key: env!("STRIPE_API_KEY", :string!),
+  api_key: env!("STRIPE_API_KEY", :string!, "This is not a key"),
   signing_secret: env!("STRIPE_SIGNING_SECRET", :string!)
 
 config :glific, Glific.Communications.Mailer,

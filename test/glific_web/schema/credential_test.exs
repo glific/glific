@@ -153,4 +153,84 @@ defmodule GlificWeb.Schema.CredentialTest do
 
     assert %{"isActive" => true} = get_in(query_data, [:data, "updateCredential", "credential"])
   end
+
+  test "credential secrets are returned masked", %{user: user} do
+    secrets = %{"api_key" => "abcd1234efgh5678", "app_name" => "short"}
+
+    auth_query_gql_by(:create, user,
+      variables: %{"input" => %{"shortcode" => "shortcode", "secrets" => Jason.encode!(secrets)}}
+    )
+
+    {:ok, query_data} =
+      auth_query_gql_by(:by_shortcode, user, variables: %{"shortcode" => "shortcode"})
+
+    masked_secrets =
+      query_data
+      |> get_in([:data, "credential", "credential", "secrets"])
+      |> Jason.decode!()
+
+    assert masked_secrets == %{"api_key" => "********", "app_name" => "********"}
+  end
+
+  test "updating with masked secrets keeps the stored values", %{user: user} do
+    secrets = %{"api_key" => "abcd1234efgh5678", "app_name" => "short"}
+
+    {:ok, query_data} =
+      auth_query_gql_by(:create, user,
+        variables: %{
+          "input" => %{"shortcode" => "shortcode", "secrets" => Jason.encode!(secrets)}
+        }
+      )
+
+    credential_id = get_in(query_data, [:data, "createCredential", "credential", "id"])
+
+    auth_query_gql_by(:update, user,
+      variables: %{
+        "id" => credential_id,
+        "input" => %{
+          "secrets" => Jason.encode!(%{"api_key" => "********", "app_name" => "renamed"})
+        }
+      }
+    )
+
+    {:ok, credential} =
+      Glific.Partners.get_credential(%{
+        organization_id: user.organization_id,
+        shortcode: "shortcode"
+      })
+
+    assert credential.secrets == %{"api_key" => "abcd1234efgh5678", "app_name" => "renamed"}
+  end
+
+  test "updating with a mask that no longer matches is refused", %{user: user} do
+    {:ok, query_data} =
+      auth_query_gql_by(:create, user,
+        variables: %{
+          "input" => %{
+            "shortcode" => "shortcode",
+            "secrets" => Jason.encode!(%{"api_key" => "rotated-api-key-value"})
+          }
+        }
+      )
+
+    credential_id = get_in(query_data, [:data, "createCredential", "credential", "id"])
+
+    {:ok, query_data} =
+      auth_query_gql_by(:update, user,
+        variables: %{
+          "id" => credential_id,
+          "input" => %{"secrets" => Jason.encode!(%{"api_key" => "********old1"})}
+        }
+      )
+
+    assert get_in(query_data, [:errors, Access.at(0), :message]) =~ "reload the page"
+
+    {:ok, credential} =
+      Glific.Partners.get_credential(%{
+        organization_id: user.organization_id,
+        shortcode: "shortcode"
+      })
+
+    assert credential.secrets == %{"api_key" => "rotated-api-key-value"}
+  end
 end

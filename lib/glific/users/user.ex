@@ -65,19 +65,17 @@ defmodule Glific.Users.User do
     :consent_for_updates
   ]
 
-  @password_opts [
-    length: [min: 10, max: 30, messages: [too_short: "Password is too short!"]],
-    character_set: [
-      # at least one lower case letter
-      lower_case: 1,
-      # at least one upper case letter
-      upper_case: 1,
-      # at least one number
-      numbers: 1,
-      # at least one special character
-      special: 1
-    ]
+  @password_min_length 12
+  @password_max_length 30
+  @password_character_rules [
+    {~r/[a-z]/, "must contain at least one lowercase letter"},
+    {~r/[A-Z]/, "must contain at least one uppercase letter"},
+    {~r/[0-9]/, "must contain at least one digit"},
+    {~r/[^\p{L}\p{N}\s]/u, "must contain at least one special character"}
   ]
+  @printable_ascii ~r/\A[\x20-\x7E]*\z/
+  @min_identity_fragment_length 4
+  @phone_local_number_length 10
 
   schema "users" do
     field(:name, :string)
@@ -121,9 +119,9 @@ defmodule Glific.Users.User do
     |> Changeset.validate_required(@required_fields)
     |> Changeset.validate_format(:email, ~r/^[^\s]+@[^\s]+$/)
     |> glific_phone_field_changeset(attrs, @pow_config)
+    |> validate_password_strength()
     |> current_password_changeset(attrs, @pow_config)
     |> password_changeset(attrs, @pow_config)
-    |> PasswordValidator.validate(:password, @password_opts)
     |> Changeset.unique_constraint(:contact_id)
   end
 
@@ -159,8 +157,109 @@ defmodule Glific.Users.User do
     ])
     |> Changeset.validate_required([:name, :roles])
     |> Changeset.validate_format(:email, ~r/^[^\s]+@[^\s]+$/)
+    |> validate_password_strength()
     |> password_changeset(params, @pow_config)
     |> Changeset.unique_constraint(:contact_id)
+  end
+
+  @doc """
+  Checks a candidate password against the password policy for the given name, phone and current password hash, without saving.
+  """
+  @spec password_strength_changeset(String.t() | nil, map()) :: Changeset.t()
+  def password_strength_changeset(password, identity) do
+    %User{
+      name: identity[:name],
+      phone: identity[:phone],
+      password_hash: identity[:password_hash]
+    }
+    |> Changeset.cast(%{password: password}, [:password])
+    |> Changeset.validate_required([:password])
+    |> validate_password_strength()
+  end
+
+  @doc """
+  Validates a new or changed password against the password policy; stored hashes are not checked.
+  """
+  @spec validate_password_strength(Changeset.t()) :: Changeset.t()
+  def validate_password_strength(changeset) do
+    case Changeset.get_change(changeset, :password) do
+      password when is_binary(password) ->
+        changeset
+        |> Changeset.validate_length(:password,
+          min: @password_min_length,
+          max: @password_max_length
+        )
+        |> validate_password_characters(password)
+        |> Changeset.validate_format(:password, @printable_ascii,
+          message: "can only contain English letters, numbers, spaces and keyboard symbols",
+          validation: :password_strength
+        )
+        |> validate_password_excludes(password, :phone, phone_fragments(changeset))
+        |> validate_password_excludes(password, :name, name_fragments(changeset))
+        |> validate_password_differs(password)
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp validate_password_characters(changeset, password) do
+    Enum.reduce(@password_character_rules, changeset, fn {pattern, message}, changeset ->
+      if password =~ pattern,
+        do: changeset,
+        else: Changeset.add_error(changeset, :password, message, validation: :password_strength)
+    end)
+  end
+
+  defp validate_password_excludes(changeset, password, field, fragments) do
+    downcased = String.downcase(password)
+
+    if Enum.any?(fragments, &String.contains?(downcased, &1)),
+      do:
+        Changeset.add_error(changeset, :password, "must not contain your #{field}",
+          validation: :password_strength
+        ),
+      else: changeset
+  end
+
+  defp validate_password_differs(%{data: %User{password_hash: hash} = user} = changeset, password)
+       when is_binary(hash) do
+    if valid_password?(user, password),
+      do:
+        Changeset.add_error(changeset, :password, "must be different from your current password",
+          validation: :password_strength
+        ),
+      else: changeset
+  end
+
+  defp validate_password_differs(changeset, _password), do: changeset
+
+  defp phone_fragments(changeset) do
+    case Changeset.get_field(changeset, :phone) do
+      phone when is_binary(phone) ->
+        digits = String.replace(phone, ~r/\D/, "")
+
+        [digits, String.slice(digits, -@phone_local_number_length..-1//1)]
+        |> Enum.uniq()
+        |> Enum.filter(&(String.length(&1) >= @min_identity_fragment_length))
+
+      _ ->
+        []
+    end
+  end
+
+  defp name_fragments(changeset) do
+    case Changeset.get_field(changeset, :name) do
+      name when is_binary(name) ->
+        name = name |> String.trim() |> String.downcase()
+
+        [name | String.split(name)]
+        |> Enum.uniq()
+        |> Enum.filter(&(String.length(&1) >= @min_identity_fragment_length))
+
+      _ ->
+        []
+    end
   end
 
   defp maybe_normalize_user_id_field_value(value) when is_binary(value),
@@ -175,13 +274,6 @@ defmodule Glific.Users.User do
   def registration_changeset(user, attrs, opts \\ []) do
     user
     |> changeset(attrs)
-    |> validate_password(opts)
-  end
-
-  defp validate_password(changeset, opts) do
-    changeset
-    |> validate_required([:password])
-    |> PasswordValidator.validate(:password, @password_opts)
     |> maybe_hash_password(opts)
   end
 
@@ -290,6 +382,8 @@ defmodule Glific.Users.User do
     user
     |> cast(attrs, [:password])
     |> validate_confirmation(:password, message: "does not match password")
-    |> validate_password(opts)
+    |> validate_required([:password])
+    |> validate_password_strength()
+    |> maybe_hash_password(opts)
   end
 end

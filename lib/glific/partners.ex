@@ -1025,8 +1025,14 @@ defmodule Glific.Partners do
     remove_organization_cache(organization.id, organization.shortcode)
 
     credential = Repo.preload(credential, [:provider])
-    attrs = keep_gupshup_app_token(attrs, credential)
 
+    with {:ok, attrs} <- unmask_secrets(attrs, credential) do
+      save_credential(credential, keep_gupshup_app_token(attrs, credential))
+    end
+  end
+
+  @spec save_credential(Credential.t(), map()) :: {:ok, Credential.t()} | {:error, any}
+  defp save_credential(credential, attrs) do
     case validate_credential_permissions(credential.provider.shortcode, attrs) do
       :ok ->
         with {:ok, credential} <- credential |> Credential.changeset(attrs) |> Repo.update() do
@@ -1238,6 +1244,14 @@ defmodule Glific.Partners do
   end
 
   defp keep_gupshup_app_token(attrs, _credential), do: attrs
+
+  @spec unmask_secrets(map(), Credential.t()) :: {:ok, map()} | {:error, String.t()}
+  defp unmask_secrets(%{secrets: secrets} = attrs, credential) do
+    with {:ok, secrets} <- Credential.unmask_secrets(secrets, credential.secrets),
+         do: {:ok, %{attrs | secrets: secrets}}
+  end
+
+  defp unmask_secrets(attrs, _credential), do: {:ok, attrs}
 
   @doc """
   Stores the Gupshup partner app token in the organization's Gupshup credential secrets.

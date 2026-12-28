@@ -1,7 +1,7 @@
-defmodule Glific.PinnedAdapterTest do
+defmodule Glific.PublicHttpTest do
   use ExUnit.Case, async: true
 
-  alias Glific.PinnedAdapter
+  alias Glific.PublicHttp
 
   defmodule EchoPlug do
     @moduledoc false
@@ -55,9 +55,9 @@ defmodule Glific.PinnedAdapterTest do
   end
 
   defp get(url, adapter_options) do
-    [url: url, retry: false, adapter: PinnedAdapter]
+    [url: url, retry: false, adapter: PublicHttp]
     |> Req.new()
-    |> PinnedAdapter.put_options(adapter_options)
+    |> PublicHttp.put_options(adapter_options)
     |> Req.get()
   end
 
@@ -140,14 +140,36 @@ defmodule Glific.PinnedAdapterTest do
              [
                url: "http://csv.example:#{port}/contacts.csv",
                retry: false,
-               adapter: PinnedAdapter
+               adapter: PublicHttp
              ]
              |> Req.new()
-             |> PinnedAdapter.put_options(resolver: rebinding_resolver)
+             |> PublicHttp.put_options(resolver: rebinding_resolver)
              |> ReqSSRF.attach(resolver: rebinding_resolver)
              |> Req.get()
 
     assert :counters.get(lookups, 1) == 2
     refute_received {:request, _host, _path, _query}
+  end
+
+  test "gives each lookup the configured DNS timeout, 2s by default", %{port: port} do
+    test_pid = self()
+
+    resolver = fn _host, family, timeout ->
+      send(test_pid, {:lookup, family, timeout})
+      if family == :inet, do: {:ok, [{127, 0, 0, 1}]}, else: {:error, :nxdomain}
+    end
+
+    allow_all = fn _address -> true end
+    url = "http://csv.example:#{port}/contacts.csv"
+
+    assert {:ok, %Req.Response{status: 200}} =
+             get(url, resolver: resolver, address_check: allow_all)
+
+    assert_received {:lookup, :inet, 2_000}
+
+    assert {:ok, %Req.Response{status: 200}} =
+             get(url, resolver: resolver, address_check: allow_all, dns_timeout: 5_000)
+
+    assert_received {:lookup, :inet, 5_000}
   end
 end

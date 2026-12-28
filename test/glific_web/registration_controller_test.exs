@@ -22,7 +22,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     Users
   }
 
-  @password "Secret1234!"
+  @password "Secret12345!"
 
   setup do
     default_provider = SeedsDev.seed_providers()
@@ -72,6 +72,31 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         })
     end
 
+    test "a password that fails the policy does not spend the OTP", %{conn: conn} do
+      receiver = Fixtures.contact_fixture()
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(receiver, 1)
+
+      params = %{
+        "user" => %{
+          "phone" => receiver.phone,
+          "name" => receiver.name,
+          "password" => "weakpassword",
+          "otp" => otp
+        }
+      }
+
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :create, params))
+
+      assert "must contain at least one digit" in json_response(rejected, 500)["error"]["errors"][
+               "password"
+             ]
+
+      params = put_in(params, ["user", "password"], @password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :create, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+    end
+
     test "with password less than minimum characters should give error",
          %{conn: conn} do
       receiver = Fixtures.contact_fixture()
@@ -96,8 +121,8 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json["error"]["errors"] ==
                %{
                  "password" => [
-                   "Not enough special characters (only 0 instead of at least 1)",
-                   "Password is too short!"
+                   "must contain at least one special character",
+                   "should be at least 12 character(s)"
                  ]
                }
     end
@@ -962,7 +987,83 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json["error"]["status"] == 500
     end
 
-    test "with password less than 8 characters", %{conn: conn} do
+    test "a password that fails the policy does not spend the reset OTP", %{conn: conn} do
+      user = user_fixture() |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "password" => "weakpassword", "otp" => otp}}
+
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+
+      assert "must contain at least one digit" in json_response(rejected, 500)["error"]["errors"][
+               "password"
+             ]
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+    end
+
+    test "a password containing the stored name does not spend the reset OTP", %{conn: conn} do
+      user =
+        user_fixture()
+        |> Ecto.Changeset.change(name: "Priya Sharma")
+        |> Repo.update!()
+        |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "password" => "Sharma@Pass123", "otp" => otp}}
+
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+
+      assert json_response(rejected, 500)["error"]["errors"]["password"] == [
+               "must not contain your name"
+             ]
+
+      assert Repo.get!(Users.User, user.id).password_hash == user.password_hash
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+
+      replayed = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(replayed, 500)["error"]["message"] == "Couldn't update user password"
+    end
+
+    test "the current password is refused without spending the reset OTP", %{conn: conn} do
+      user = user_fixture() |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "password" => "Secret12345!", "otp" => otp}}
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+
+      assert json_response(rejected, 500)["error"]["errors"]["password"] == [
+               "must be different from your current password"
+             ]
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+    end
+
+    test "a missing password is reported without spending the reset OTP", %{conn: conn} do
+      user = user_fixture() |> Repo.preload([:contact])
+
+      {:ok, otp} = RegistrationController.create_and_send_verification_code(user.contact, 1)
+
+      params = %{"user" => %{"phone" => user.phone, "otp" => otp}}
+      rejected = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(rejected, 500)["error"]["errors"]["password"] == ["can't be blank"]
+
+      params = put_in(params, ["user", "password"], @new_password)
+      accepted = post(conn, Routes.api_v1_registration_path(conn, :reset_password, params))
+      assert json_response(accepted, 200)["data"]["access_token"]
+    end
+
+    test "with a password that fails the password policy", %{conn: conn} do
       user = user_fixture() |> Repo.preload([:contact])
 
       # reset password of user
@@ -980,6 +1081,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       assert json = json_response(conn, 500)
       assert json["error"]["status"] == 500
+      assert json["error"]["message"] == "Couldn't update user password"
+      assert "should be at least 12 character(s)" in json["error"]["errors"]["password"]
+      assert "must contain at least one uppercase letter" in json["error"]["errors"]["password"]
+      assert Repo.get!(Users.User, user.id).password_hash == user.password_hash
     end
   end
 

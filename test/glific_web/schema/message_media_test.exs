@@ -11,18 +11,11 @@ defmodule GlificWeb.Schema.MessageMediaTest do
   setup do
     SeedsDev.seed_messages_media()
 
-    Tesla.Mock.mock(fn
-      %{method: :get} ->
-        %Tesla.Env{
-          status: 200,
-          headers: %{"content-type" => "image"},
-          body:
-            Jason.encode!(%{
-              "is_valid" => true,
-              "message" => "success"
-            })
-        }
-    end)
+    Glific.PublicHttpStub.respond(
+      200,
+      Jason.encode!(%{"is_valid" => true, "message" => "success"}),
+      [{"content-type", "image"}]
+    )
 
     :ok
   end
