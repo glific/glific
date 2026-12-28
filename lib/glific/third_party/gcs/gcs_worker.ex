@@ -23,6 +23,7 @@ defmodule Glific.GCS.GcsWorker do
     BigQuery.BigQueryWorker,
     GCS,
     GCS.GcsJob,
+    GCS.MediaUrl,
     Jobs,
     Messages,
     Messages.MessageMedia,
@@ -473,7 +474,7 @@ defmodule Glific.GCS.GcsWorker do
     |> PublicHttp.request(
       max_body_size: 110_000_000,
       receive_timeout: 120_000,
-      verify: tls_verify(url)
+      verify: MediaUrl.tls_verify(url)
     )
     |> Req.get()
     |> case do
@@ -504,13 +505,6 @@ defmodule Glific.GCS.GcsWorker do
       error ->
         {:error, error}
     end
-  end
-
-  # A GCS link can carry a signature granting access to a private file, so its certificate is
-  # checked; other media hosts keep the existing unchecked TLS.
-  @spec tls_verify(String.t()) :: :verify_peer | :verify_none
-  defp tls_verify(url) do
-    if URI.parse(url).host == "storage.googleapis.com", do: :verify_peer, else: :verify_none
   end
 
   # Records the sync-failure reason on the message_media row for visibility. Whether

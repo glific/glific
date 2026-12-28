@@ -26,6 +26,18 @@ defmodule Glific.GCS.MediaUrlTest do
   defp enable(organization_id),
     do: FunWithFlags.enable(@flag, for_actor: %{organization_id: organization_id})
 
+  describe "tls_verify/1" do
+    test "checks certificates for GCS links only" do
+      assert MediaUrl.tls_verify("https://storage.googleapis.com/bucket/a.png?X-Goog-Signature=x") ==
+               :verify_peer
+
+      assert MediaUrl.tls_verify("https://cdn.example.com/a.png") == :verify_none
+
+      assert MediaUrl.tls_verify("https://storage.googleapis.com.evil.example/a.png") ==
+               :verify_none
+    end
+  end
+
   describe "sign/3" do
     test "leaves the URL alone when the flag is off", %{
       organization_id: organization_id,
