@@ -1152,4 +1152,65 @@ defmodule GlificWeb.Schema.SearchTest do
       end)
     end)
   end
+
+  test "search and searchMulti enforce 3-character minimum on non-empty terms", %{staff: user} do
+    for short_term <- ["D", "De", " De "] do
+      assert {:ok, search_data} =
+               auth_query_gql_by(:search, user,
+                 variables: %{
+                   "filter" => %{"term" => short_term},
+                   "contactOpts" => %{"limit" => 10},
+                   "messageOpts" => %{"limit" => 10}
+                 }
+               )
+
+      assert get_in(search_data, [:data, "search"]) == []
+
+      assert {:ok, multi_data} =
+               auth_query_gql_by(:search_multi, user,
+                 variables: %{
+                   "filter" => %{"term" => short_term},
+                   "contactOpts" => %{"limit" => 10},
+                   "messageOpts" => %{"limit" => 10}
+                 }
+               )
+
+      assert get_in(multi_data, [:data, "searchMulti", "contacts"]) == []
+      assert get_in(multi_data, [:data, "searchMulti", "messages"]) == []
+      assert get_in(multi_data, [:data, "searchMulti", "labels"]) == []
+    end
+
+    assert {:ok, valid_search} =
+             auth_query_gql_by(:search, user,
+               variables: %{
+                 "filter" => %{"term" => "Def"},
+                 "contactOpts" => %{"limit" => 10},
+                 "messageOpts" => %{"limit" => 10}
+               }
+             )
+
+    assert get_in(valid_search, [:data, "search"]) != []
+
+    assert {:ok, valid_multi} =
+             auth_query_gql_by(:search_multi, user,
+               variables: %{
+                 "filter" => %{"term" => "Def"},
+                 "contactOpts" => %{"limit" => 10},
+                 "messageOpts" => %{"limit" => 10}
+               }
+             )
+
+    assert get_in(valid_multi, [:data, "searchMulti", "contacts"]) != []
+
+    assert {:ok, empty_search} =
+             auth_query_gql_by(:search, user,
+               variables: %{
+                 "filter" => %{"term" => ""},
+                 "contactOpts" => %{"limit" => 10},
+                 "messageOpts" => %{"limit" => 10}
+               }
+             )
+
+    assert get_in(empty_search, [:data, "search"]) != []
+  end
 end
