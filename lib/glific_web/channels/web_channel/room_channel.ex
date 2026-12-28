@@ -174,7 +174,7 @@ defmodule GlificWeb.WebChannel.RoomChannel do
 
     with :ok <- check_message_rate_limit(socket.assigns.current_contact.id),
          {:ok, contact} <- fetch_unblocked_contact(socket),
-         true <- Upload.issued_url?(contact.organization_id, url),
+         true <- Upload.issued_url?(contact.organization_id, contact.id, url),
          :ok <- verify_uploaded_media(contact.organization_id, type, url, content_type),
          {:ok, _message} <-
            WebMessage.receive_message(

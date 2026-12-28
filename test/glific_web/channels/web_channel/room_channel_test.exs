@@ -11,6 +11,7 @@ defmodule GlificWeb.WebChannel.RoomChannelTest do
     GcsFixtures,
     Messages.Message,
     Partners,
+    Providers.Web.Upload,
     Repo,
     WebChannelFixtures
   }
@@ -341,7 +342,7 @@ defmodule GlificWeb.WebChannel.RoomChannelTest do
   end
 
   # A signed PUT URL cannot bind size or content type, so these cover the check against the
-  # object's real metadata — not `issued_url?/2`'s shape-only validation.
+  # object's real metadata — not `issued_url?/3`'s name-only validation.
   describe "new_media_message — GCS object verification" do
     setup %{contact: contact} do
       bucket = "org-#{contact.organization_id}-bucket"
@@ -354,7 +355,10 @@ defmodule GlificWeb.WebChannel.RoomChannelTest do
         private_key_pem
       )
 
-      %{bucket: bucket, url: "https://storage.googleapis.com/#{bucket}/some-object.png"}
+      %{
+        bucket: bucket,
+        url: "https://storage.googleapis.com/#{bucket}/#{Upload.object_name(contact.id, "png")}"
+      }
     end
 
     test "accepts a GCS object whose real metadata matches what was claimed", %{
@@ -381,6 +385,39 @@ defmodule GlificWeb.WebChannel.RoomChannelTest do
 
         assert_reply ref, :ok
         assert Repo.get_by(Message, contact_id: contact.id, type: :image)
+      end)
+    end
+
+    test "rejects another contact's object even though it exists and matches", %{
+      contact: contact,
+      bucket: bucket
+    } do
+      with_web_channel_enabled(fn ->
+        Tesla.Mock.mock_global(fn %{method: :head} ->
+          %Tesla.Env{
+            status: 200,
+            headers: [{"content-length", "1024"}, {"content-type", "image/png"}]
+          }
+        end)
+
+        {:ok, ws_socket} = WebChannelFixtures.web_channel_socket_fixture(contact)
+        {:ok, _reply, socket} = WebChannelFixtures.join_web_channel(ws_socket)
+
+        for object <- [
+              Upload.object_name(contact.id + 1, "png"),
+              "uploads/20261227120000_C#{contact.id + 1}_F1_M1.png"
+            ] do
+          ref =
+            push(socket, "new_media_message", %{
+              "type" => "image",
+              "url" => "https://storage.googleapis.com/#{bucket}/#{object}",
+              "content_type" => "image/png"
+            })
+
+          assert_reply ref, :error, %{reason: "invalid_media_url"}
+        end
+
+        refute Repo.get_by(Message, contact_id: contact.id, type: :image)
       end)
     end
 

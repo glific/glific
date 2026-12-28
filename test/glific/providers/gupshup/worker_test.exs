@@ -4,6 +4,7 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
 
   alias Glific.Caches
   alias Glific.Fixtures
+  alias Glific.GcsFixtures
   alias Glific.Messages
   alias Glific.Messages.Message
   alias Glific.Providers.Gupshup.V3
@@ -256,6 +257,48 @@ defmodule Glific.Providers.Gupshup.WorkerTest do
     Oban.drain_queue(queue: :gupshup)
 
     assert Messages.get_message!(message.id).bsp_message_id == "gupshup-v2-id"
+  end
+
+  test "media in the organization's bucket is sent signed and stays raw in the job",
+       %{organization_id: organization_id, contact: contact} do
+    {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+    bucket = "org-#{organization_id}-media"
+
+    GcsFixtures.create_gcs_credential(
+      organization_id,
+      bucket,
+      "media@example.iam.gserviceaccount.com",
+      private_key_pem
+    )
+
+    FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+    raw_url = "https://storage.googleapis.com/#{bucket}/outbound/photo.png"
+    test_pid = self()
+
+    Tesla.Mock.mock(fn %{method: :post, body: body} ->
+      send(test_pid, {:sent, body})
+
+      %Tesla.Env{
+        status: 200,
+        body: Jason.encode!(%{"status" => "submitted", "messageId" => "gupshup-media-id"})
+      }
+    end)
+
+    message = Fixtures.message_fixture(%{flow: :outbound, receiver_id: contact.id})
+
+    content =
+      Jason.encode!(%{"type" => "image", "originalUrl" => raw_url, "previewUrl" => raw_url})
+
+    assert :ok = perform_send(message, contact, %{}, %{"message" => content})
+    FunWithFlags.disable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+
+    assert_received {:sent, body}
+    sent = body |> URI.decode_query() |> Map.fetch!("message") |> Jason.decode!()
+
+    for key <- ["originalUrl", "previewUrl"] do
+      assert String.starts_with?(sent[key], raw_url <> "?")
+      assert sent[key] =~ "X-Goog-Signature="
+    end
   end
 
   defp form_template_attrs(template) do

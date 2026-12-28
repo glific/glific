@@ -463,7 +463,10 @@ defmodule Glific.GCS.GcsWorker do
   @spec download_file_to_temp(String.t(), String.t(), non_neg_integer) ::
           {:ok, String.t()} | {:error, any()}
   def download_file_to_temp(url, path, org_id) do
-    Logger.info("GCSWORKER: Downloading file: org_id: #{org_id}, url: #{url}")
+    # The query can hold a signature that grants access to a private file, so it stays out of logs.
+    Logger.info(
+      "GCSWORKER: Downloading file: org_id: #{org_id}, url: #{url |> URI.parse() |> Map.put(:query, nil) |> URI.to_string()}"
+    )
 
     # The provider CDN serves deduplicated media behind a 302 to a shared content URL.
     [url: url, max_redirects: 5]

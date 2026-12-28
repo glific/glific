@@ -6,7 +6,7 @@ defmodule GlificWeb.WebChannel.MessageSerializer do
   looks the same whether it arrives live over the socket or is re-fetched on a browser reload.
   """
 
-  alias Glific.Messages.Message
+  alias Glific.{GCS.MediaUrl, Messages.Message}
 
   @doc """
   Serialize a message into the map shape the web-channel socket sends to the browser.
@@ -19,7 +19,10 @@ defmodule GlificWeb.WebChannel.MessageSerializer do
       type: message.type,
       flow: message.flow,
       inserted_at: message.inserted_at,
-      interactive_content: message.interactive_content,
+      interactive_content:
+        MediaUrl.sign_all(message.interactive_content, message.organization_id,
+          expires_in: MediaUrl.display_expires_in()
+        ),
       media: media(message)
     }
   end
@@ -36,5 +39,11 @@ defmodule GlificWeb.WebChannel.MessageSerializer do
   @spec media(Message.t()) :: map() | nil
   defp media(%{media: %Ecto.Association.NotLoaded{}}), do: nil
   defp media(%{media: nil}), do: nil
-  defp media(%{media: media}), do: %{url: media.url}
+
+  defp media(%{media: media}) do
+    %{
+      url:
+        MediaUrl.sign(media.url, media.organization_id, expires_in: MediaUrl.display_expires_in())
+    }
+  end
 end

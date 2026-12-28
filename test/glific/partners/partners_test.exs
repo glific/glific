@@ -1141,6 +1141,27 @@ defmodule Glific.PartnersTest do
       assert updated_credential.secrets == updated_secrets
     end
 
+    test "update_credential/2 for google_cloud_storage drops the cached access token",
+         %{organization_id: organization_id} = _attrs do
+      {:ok, credential} =
+        Partners.create_credential(%{
+          shortcode: "google_cloud_storage",
+          secrets: %{"bucket" => "bucket", "service_account" => "{}"},
+          is_active: true,
+          organization_id: organization_id
+        })
+
+      Caches.set(organization_id, {:provider_token, "google_cloud_storage"}, "old-token")
+
+      assert {:ok, %Credential{}} =
+               Partners.update_credential(credential, %{
+                 secrets: %{"bucket" => "bucket", "service_account" => "{}"}
+               })
+
+      assert {:ok, false} =
+               Caches.get(organization_id, {:provider_token, "google_cloud_storage"})
+    end
+
     test "update_credential/2 for gupshup enterprise should update credentials",
          %{organization_id: organization_id} = _attrs do
       {:ok, provider} = Repo.fetch_by(Provider, %{shortcode: "gupshup_enterprise"})

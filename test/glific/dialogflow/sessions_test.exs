@@ -8,6 +8,7 @@ defmodule Glific.Dialogflow.SessionsTest do
     Dialogflow.SessionWorker,
     Fixtures,
     Flows.FlowContext,
+    GcsFixtures,
     Partners
   }
 
@@ -97,6 +98,100 @@ defmodule Glific.Dialogflow.SessionsTest do
 
       assert %{success: 1, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
                Oban.drain_queue(queue: :dialogflow)
+    end
+  end
+
+  # Flag state outlives the SQL sandbox, so it is switched off inside the test, not in on_exit.
+  defp make_signed_request(message, context) do
+    actor = %{organization_id: message.organization_id}
+    FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: actor)
+
+    try do
+      with_mock(Goth.Token, [:passthrough],
+        fetch: fn _ -> {:ok, %{token: "0xFAKETOKEN_Q=", expires: 0}} end
+      ) do
+        Sessions.make_request(message, "session", "en", context_id: context.id, result_name: "r")
+      end
+    after
+      FunWithFlags.disable(:gcs_signed_urls_enabled, for_actor: actor)
+    end
+  end
+
+  describe "make_request/4 with an audio message" do
+    setup %{organization_id: organization_id} do
+      {:ok, _credential} =
+        Partners.create_credential(%{
+          secrets: %{"service_account" => @default_goth_json},
+          is_active: true,
+          shortcode: "dialogflow",
+          organization_id: organization_id
+        })
+
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "org-#{organization_id}@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      contact = Fixtures.contact_fixture()
+      [flow | _] = Glific.Flows.list_flows(%{organization_id: organization_id})
+
+      {:ok, context} =
+        FlowContext.create_flow_context(%{
+          contact_id: contact.id,
+          flow_id: flow.id,
+          flow_uuid: flow.uuid,
+          uuid_map: %{},
+          organization_id: organization_id
+        })
+
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{method: :post, body: body} ->
+        send(test_pid, {:dialogflow_body, Jason.decode!(body)})
+        %Tesla.Env{status: 200, body: Jason.encode!(@query)}
+      end)
+
+      message = %{
+        type: "audio",
+        id: System.unique_integer([:positive]),
+        media_id: System.unique_integer([:positive]),
+        organization_id: organization_id,
+        source_url: "https://storage.googleapis.com/#{bucket}/uploads/voice.ogg"
+      }
+
+      %{context: context, message: message}
+    end
+
+    test "downloads the voice note through a signed URL", %{context: context, message: message} do
+      test_pid = self()
+
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(test_pid, {:download_query, conn.query_string})
+        Plug.Conn.send_resp(conn, 200, "voice-bytes")
+      end)
+
+      make_signed_request(message, context)
+
+      assert_received {:download_query, query}
+      assert query =~ "X-Goog-Signature="
+      assert_received {:dialogflow_body, %{"inputAudio" => audio}}
+      assert audio == Base.encode64("voice-bytes")
+    end
+
+    test "sends an Unknown text query when the voice note cannot be downloaded", %{
+      context: context,
+      message: message
+    } do
+      Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 403, "denied"))
+
+      make_signed_request(message, context)
+
+      assert_received {:dialogflow_body, %{"queryInput" => %{"text" => %{"text" => "Unknown"}}}}
     end
   end
 end

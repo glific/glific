@@ -178,7 +178,7 @@ defmodule GlificWeb.API.V1.WebChannelMediaControllerTest do
         # points at a file the PUT never created.
         assert String.starts_with?(
                  url,
-                 "https://storage.googleapis.com/org-#{contact.organization_id}-bucket/uploads/"
+                 "https://storage.googleapis.com/org-#{contact.organization_id}-bucket/uploads/webchat/#{contact.id}/"
                )
 
         assert String.starts_with?(upload_url, url <> "?")

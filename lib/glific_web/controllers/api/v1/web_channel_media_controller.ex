@@ -26,9 +26,6 @@ defmodule GlificWeb.API.V1.WebChannelMediaController do
 
   @allowed_types ~w(image audio video document)
 
-  # Where every other Glific object already lives (waffle's default `storage_dir`), so web media
-  # inherits the bucket's existing lifecycle rules and access grants.
-  @object_prefix "uploads"
   @expires_in_seconds 300
 
   @doc """
@@ -44,7 +41,7 @@ defmodule GlificWeb.API.V1.WebChannelMediaController do
          :ok <- validate_size(type, size),
          {:ok, extension} <- Upload.extension_for(content_type),
          {:ok, bucket} <- fetch_bucket(organization_id),
-         object_name = "#{@object_prefix}/#{Ecto.UUID.generate()}.#{extension}",
+         object_name = Upload.object_name(conn.assigns.web_channel_contact_id, extension),
          {:ok, %{upload_url: signed_url, url: url}} <-
            SignedUrl.signed_put_url(
              organization_id,

@@ -10,6 +10,7 @@ defmodule Glific.Providers.Gupshup.Enterprise.Worker do
 
   alias Glific.{
     Contacts,
+    GCS.MediaUrl,
     Messages.Message,
     Partners,
     Partners.Organization,
@@ -49,6 +50,7 @@ defmodule Glific.Providers.Gupshup.Enterprise.Worker do
         if Contacts.simulator_contact?(payload["send_to"]) do
           Worker.process_simulator(message)
         else
+          payload = MediaUrl.sign_all(payload, organization.id)
           process_gupshup(organization.id, payload, message, attrs)
         end
 

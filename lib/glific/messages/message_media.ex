@@ -9,6 +9,7 @@ defmodule Glific.Messages.MessageMedia do
 
   alias Glific.{
     Enums.MessageFlow,
+    GCS.MediaUrl,
     Messages.MessageMedia,
     Partners.Organization
   }
@@ -72,5 +73,16 @@ defmodule Glific.Messages.MessageMedia do
     message_media
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
+    |> unsign_urls()
+  end
+
+  # The inbox and web channel are shown signed URLs; one sent back on save must not be stored.
+  @spec unsign_urls(Ecto.Changeset.t()) :: Ecto.Changeset.t()
+  defp unsign_urls(changeset) do
+    organization_id = get_field(changeset, :organization_id)
+
+    Enum.reduce([:url, :source_url, :gcs_url], changeset, fn field, changeset ->
+      update_change(changeset, field, &MediaUrl.unsign(&1, organization_id))
+    end)
   end
 end
