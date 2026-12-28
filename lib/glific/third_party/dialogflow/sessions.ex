@@ -101,7 +101,9 @@ defmodule Glific.Dialogflow.Sessions do
 
   @spec format_audio_file(map()) :: {:ok, String.t()} | {:error, any()}
   defp format_audio_file(message) do
-    tmp_file_name = System.tmp_dir!() <> "glific_msg_#{message.id}_media_#{message.media_id}.ogg"
+    tmp_file_name =
+      Path.join(System.tmp_dir!(), "glific_msg_#{message.id}_media_#{message.media_id}.ogg")
+
     url = MediaUrl.sign(message.source_url, message.organization_id)
 
     with {:ok, path} <-

@@ -65,9 +65,7 @@ defmodule Glific.GCS.MediaUrl do
          true <- Map.has_key?(URI.decode_query(query), "X-Goog-Signature"),
          bucket when is_binary(bucket) <- GCS.bucket_name(organization_id),
          [^bucket, object] <- String.split(path, "/", parts: 2) do
-      # The signer escapes sub-delims such as `+` that stored URLs keep raw; rebuild with the
-      # stored-URL encoder so the result matches the persisted row.
-      Glific.encode_url_path(@gcs_prefix <> bucket <> "/" <> URI.decode(object))
+      @gcs_prefix <> bucket <> "/" <> stored_object_path(object)
     else
       _ -> url
     end
@@ -108,12 +106,33 @@ defmodule Glific.GCS.MediaUrl do
 
   defp walk(value, _organization_id, _bucket, _opts), do: value
 
+  # The signer escapes sub-delims such as `+` that stored URLs keep raw (`Glific.encode_url_path/1`).
+  # Each decoded segment is re-encoded as path data, so `%`, `#` and `?` in an object name stay
+  # escaped and the result still names the same object.
+  @spec stored_object_path(String.t()) :: String.t()
+  defp stored_object_path(object) do
+    object
+    |> String.split("/")
+    |> Enum.map_join("/", fn segment ->
+      segment |> URI.decode() |> URI.encode(&stored_path_char?/1)
+    end)
+  end
+
+  @spec stored_path_char?(char()) :: boolean()
+  defp stored_path_char?(char),
+    do: URI.char_unreserved?(char) or char in ~c"!$&'()*+,;=:@"
+
   @spec media_keys(map()) :: [String.t()]
   defp media_keys(map) do
-    if to_string(map["type"] || map[:type]) in @maytapi_media_types,
+    if media_type(map["type"] || map[:type]) in @maytapi_media_types,
       do: [@json_envelope_key | @media_keys],
       else: @media_keys
   end
+
+  @spec media_type(any()) :: String.t() | nil
+  defp media_type(type) when is_binary(type), do: type
+  defp media_type(type) when is_atom(type) and not is_nil(type), do: Atom.to_string(type)
+  defp media_type(_type), do: nil
 
   @spec walk_field(String.t(), [String.t()], any(), non_neg_integer(), String.t(), Keyword.t()) ::
           any()

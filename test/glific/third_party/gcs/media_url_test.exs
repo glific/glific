@@ -82,6 +82,24 @@ defmodule Glific.GCS.MediaUrlTest do
   end
 
   describe "sign_all/3" do
+    test "treats a non-string type field as ordinary data", %{
+      organization_id: organization_id,
+      raw_url: raw_url
+    } do
+      enable(organization_id)
+
+      response = %{
+        "type" => %{"answer" => "image"},
+        "photo" => [%{"type" => ["a", "b"], "gcs_url" => raw_url}]
+      }
+
+      signed = MediaUrl.sign_all(response, organization_id)
+
+      assert signed["type"] == %{"answer" => "image"}
+      assert [%{"gcs_url" => signed_url}] = signed["photo"]
+      assert signed_url =~ "X-Goog-Signature="
+    end
+
     test "signs bucket URLs in media fields, nested maps, lists and the JSON message", %{
       organization_id: organization_id,
       raw_url: raw_url
@@ -169,6 +187,21 @@ defmodule Glific.GCS.MediaUrlTest do
 
       assert signed_url =~ "a%2Bb%281%29%20c.png?"
       assert MediaUrl.unsign(signed_url, organization_id) == stored_url
+    end
+
+    test "keeps escaped %, # and ? in object names, so the round trip names the same object", %{
+      organization_id: organization_id,
+      bucket: bucket
+    } do
+      enable(organization_id)
+
+      for object <- ["uploads/a%23b.png", "uploads/a%2520b.png", "uploads/a%3Fb.png"] do
+        stored_url = "https://storage.googleapis.com/#{bucket}/#{object}"
+        signed_url = MediaUrl.sign(stored_url, organization_id)
+
+        assert signed_url =~ "X-Goog-Signature="
+        assert MediaUrl.unsign(signed_url, organization_id) == stored_url
+      end
     end
 
     test "leaves another bucket's signed URL and ordinary query strings alone", %{

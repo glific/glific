@@ -329,8 +329,10 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
 
     FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
     result = auth_query_gql_by(:by_id, user, variables: %{"id" => interactive.id})
-    signed_url = MediaUrl.sign(raw_url, organization_id)
-    signed_hindi_url = MediaUrl.sign(hindi_url, organization_id)
+    new_url = "https://storage.googleapis.com/#{bucket}/uploads/header-new.png"
+    new_hindi_url = "https://storage.googleapis.com/#{bucket}/uploads/header-new-hi.png"
+    signed_url = MediaUrl.sign(new_url, organization_id)
+    signed_hindi_url = MediaUrl.sign(new_hindi_url, organization_id)
 
     assert {:ok, query_data} = result
     template = get_in(query_data, [:data, "interactiveTemplate", "interactiveTemplate"])
@@ -354,9 +356,15 @@ defmodule GlificWeb.Schema.InteractiveTemplateTest do
 
     FunWithFlags.disable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
 
-    assert {:ok, _query_data} = result
+    assert signed_url =~ "X-Goog-Signature="
+    assert {:ok, query_data} = result
+    assert query_data[:errors] == nil
+    updated = get_in(query_data, [:data, "updateInteractiveTemplate"])
+    assert updated["errors"] == nil
+    assert get_in(updated, ["interactiveTemplate", "label"]) == interactive.label
+
     stored = Repo.get!(InteractiveTemplate, interactive.id)
-    assert get_in(stored.interactive_content, ["content", "url"]) == raw_url
-    assert get_in(stored.translations, ["2", "content", "url"]) == hindi_url
+    assert get_in(stored.interactive_content, ["content", "url"]) == new_url
+    assert get_in(stored.translations, ["2", "content", "url"]) == new_hindi_url
   end
 end
