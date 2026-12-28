@@ -12,25 +12,23 @@ defmodule Glific.ThirdParty.Sheets.WorkerTest do
     organization_id: organization_id,
     global_schema: global_schema
   } do
-    Tesla.Mock.mock(fn
-      %{method: :get, url: "http://invalid-domain-for-testing.xyz/bad.mp4"} ->
-        %Tesla.Env{
-          status: 200,
-          headers: [{"content-type", "application/octet-stream"}]
-        }
+    Req.Test.stub(Glific.PublicHttp, fn
+      %{host: "invalid-domain-for-testing.xyz"} = conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/octet-stream", nil)
+        |> Plug.Conn.send_resp(200, "")
 
-      %{method: :get, url: "http://example.com/video.mp4"} ->
-        %Tesla.Env{
-          status: 200,
-          headers: [{"content-type", "video/mp4"}]
-        }
+      %{host: "example.com"} = conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("video/mp4", nil)
+        |> Plug.Conn.send_resp(200, "")
 
-      %{method: :get} ->
-        %Tesla.Env{
-          status: 200,
-          body:
-            "Key,Value,MediaUrl\r\nkey1,val1,http://invalid-domain-for-testing.xyz/bad.mp4\r\nkey2,val2,http://example.com/video.mp4"
-        }
+      conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "Key,Value,MediaUrl\r\nkey1,val1,http://invalid-domain-for-testing.xyz/bad.mp4\r\nkey2,val2,http://example.com/video.mp4"
+        )
     end)
 
     attrs = %{

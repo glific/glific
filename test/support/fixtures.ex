@@ -705,8 +705,8 @@ defmodule Glific.Fixtures do
       name: "some name",
       contact_id: contact_fixture(%{phone: phone}).id,
       phone: phone,
-      password: "Secret1234!",
-      password_confirmation: "Secret1234!",
+      password: "Secret12345!",
+      password_confirmation: "Secret12345!",
       roles: ["admin"],
       language_id: 1,
       # This should be static for all the user fixtures

@@ -3,7 +3,7 @@ defmodule Glific.CSV.Encoding do
   Rejects CSV uploads that are not valid UTF-8 and strips the Excel BOM.
   """
 
-  alias Glific.PinnedAdapter
+  alias Glific.PublicHttp
 
   @bom "﻿"
 
@@ -73,17 +73,17 @@ defmodule Glific.CSV.Encoding do
   defp open(_), do: {:error, "Please specify exactly one of: url or data"}
 
   # ReqSSRF re-checks every redirect hop, so a public URL cannot bounce the server to an
-  # internal address, and PinnedAdapter connects only to an address it has checked itself.
+  # internal address, and PublicHttp connects only to an address it has checked itself.
   # decode_body is off so a text/csv response stays a binary.
   @spec download(String.t()) :: {:ok, Req.Response.t()} | {:error, Exception.t()}
   defp download(url) do
     options = Application.get_env(:glific, :csv_download, [])
     ssrf_options = Keyword.get(options, :ssrf, [])
 
-    [url: url, decode_body: false, retry: false, adapter: PinnedAdapter]
+    [url: url, decode_body: false, retry: false, adapter: PublicHttp]
     |> Keyword.merge(Keyword.get(options, :req, []))
     |> Req.new()
-    |> PinnedAdapter.put_options(Keyword.take(ssrf_options, [:resolver]))
+    |> PublicHttp.put_options(Keyword.take(ssrf_options, [:resolver]))
     |> ReqSSRF.attach(ssrf_options)
     |> Req.get()
   end

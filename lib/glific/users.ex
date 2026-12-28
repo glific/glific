@@ -124,14 +124,21 @@ defmodule Glific.Users do
       GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user)
     end
 
-    with {:ok, updated_user} <-
-           user
-           |> User.update_fields_changeset(attrs)
-           |> Repo.update() do
+    changeset = User.update_fields_changeset(user, attrs)
+
+    with {:ok, updated_user} <- Repo.update(changeset),
+         :ok <- delete_sessions_on_password_change(updated_user, changeset) do
       if Map.has_key?(attrs, :add_role_ids),
         do: update_user_roles(attrs, updated_user),
         else: {:ok, updated_user}
     end
+  end
+
+  @spec delete_sessions_on_password_change(User.t(), Ecto.Changeset.t()) :: :ok
+  defp delete_sessions_on_password_change(user, changeset) do
+    if Ecto.Changeset.changed?(changeset, :password_hash),
+      do: GlificWeb.APIAuthPlug.delete_all_user_sessions(@pow_config, user),
+      else: :ok
   end
 
   @spec validate_add_role_ids?(map()) :: boolean()
@@ -226,6 +233,36 @@ defmodule Glific.Users do
   @spec fetch_user_session(User.t()) :: integer()
   def fetch_user_session(%User{} = user) do
     GlificWeb.APIAuthPlug.fetch_all_user_sessions(@pow_config, user)
+  end
+
+  @doc """
+  Checks a candidate password against the password policy for the given name, phone and current password hash.
+  """
+  @spec check_password(String.t() | nil, map()) :: :ok | {:error, Ecto.Changeset.t()}
+  def check_password(password, identity) do
+    changeset = User.password_strength_changeset(password, identity)
+    if changeset.valid?, do: :ok, else: {:error, changeset}
+  end
+
+  @doc """
+  Generates a random password that passes the password policy for the given name and phone.
+  """
+  @spec generate_password(map()) :: String.t()
+  def generate_password(identity \\ %{}) do
+    fn ->
+      {:ok, password} =
+        Passgen.create!(
+          length: 15,
+          numbers: true,
+          uppercase: true,
+          lowercase: true,
+          symbols: true
+        )
+
+      password
+    end
+    |> Stream.repeatedly()
+    |> Enum.find(&(check_password(&1, identity) == :ok))
   end
 
   @doc """
