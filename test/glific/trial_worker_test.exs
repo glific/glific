@@ -509,6 +509,53 @@ defmodule Glific.TrialWorkerTest do
     end
   end
 
+  describe "follow-up recipients" do
+    test "a verified trial manager gets follow-ups and an unverified trial user does not" do
+      for {shortcode, phone, role, expected_count} <- [
+            {"verifiedtrial", "919876500001", "manager", 1},
+            {"pendingtrial", "919876500002", "none", 0}
+          ] do
+        {:ok, trial_org} =
+          %{
+            name: "Trial #{shortcode}",
+            shortcode: shortcode,
+            email: "#{shortcode}@example.com",
+            bsp_id: 1,
+            is_active: true,
+            is_trial_org: true,
+            timezone: "Asia/Kolkata"
+          }
+          |> Fixtures.organization_fixture()
+          |> Organization.changeset(%{
+            trial_expiration_date: DateTime.add(DateTime.utc_now(), 11 * 24 + 12, :hour)
+          })
+          |> Repo.update()
+
+        {:ok, _trial_user} =
+          TrialUsers.create_trial_user(%{
+            username: "test_user",
+            email: "#{shortcode}@example.com",
+            phone: phone,
+            organization_name: trial_org.name,
+            otp_entered: true
+          })
+
+        Repo.put_process_state(trial_org.id)
+        Fixtures.user_fixture(%{organization_id: trial_org.id, phone: phone, roles: [role]})
+
+        assert :ok = TrialWorker.send_day_3_followup_emails()
+
+        mail_logs =
+          MailLog
+          |> where([m], m.organization_id == ^trial_org.id)
+          |> where([m], m.category == "trial_day_3_followup")
+          |> Repo.all(skip_organization_id: true)
+
+        assert length(mail_logs) == expected_count
+      end
+    end
+  end
+
   describe "send_day_6_followup_emails/0" do
     test "sends day 6 follow-up email to trial orgs with 8-9 days remaining" do
       trial_org_attrs = %{

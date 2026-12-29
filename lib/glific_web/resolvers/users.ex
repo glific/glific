@@ -5,7 +5,7 @@ defmodule GlificWeb.Resolvers.Users do
   """
   use Gettext, backend: GlificWeb.Gettext
 
-  alias Glific.{Groups, OTP, Repo, Users, Users.User}
+  alias Glific.{Groups, OTP, Repo, TrialAccount, Users, Users.User}
   alias GlificWeb.Schema.Middleware.Authorize
 
   @doc false
@@ -91,6 +91,17 @@ defmodule GlificWeb.Resolvers.Users do
          :ok <- authorize_user_update(current_user, user, params) do
       do_update_user(user, params)
     end
+  end
+
+  @doc """
+  Gives the trial user waiting for verification in a trial organization the manager role
+  """
+  @spec verify_trial_user(Absinthe.Resolution.t(), %{organization_id: String.t()}, %{
+          context: map()
+        }) :: {:ok, %{user: User.t()}} | {:error, any}
+  def verify_trial_user(_, %{organization_id: organization_id}, _) do
+    with {:ok, user} <- TrialAccount.verify_user(organization_id),
+         do: {:ok, %{user: user}}
   end
 
   @spec authorize_user_update(User.t(), User.t(), map()) :: :ok | {:error, String.t()}

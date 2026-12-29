@@ -21,9 +21,10 @@ http:
 docs: |
   Checks `password`, then checks and uses up the code from **Request a trial account**, and gives
   the visitor the next free trial organization for 14 days. In one transaction it sets the
-  organization's trial expiry, creates a contact and an admin user for the visitor with
-  `password`, and marks the organization as claimed. It then mails the visitor a welcome and the
-  Glific team a notice.
+  organization's trial expiry, creates a contact and a user for the visitor with `password`, and
+  marks the organization as claimed. The user has the `No access` role until a Glific admin runs
+  **Users › Verify a trial user**, which makes them a manager. It then mails the visitor that the
+  account is waiting for verification, and the Glific team a notice to verify it.
 
   ## Request body
 
@@ -32,7 +33,7 @@ docs: |
   | `phone`             | String | Yes      | The phone sent to **Request a trial account**, in the same format. |
   | `otp`               | String | Yes      | The code from the mail.                                           |
   | `username`          | String | Yes      | Name of the new user and contact.                                 |
-  | `password`          | String | Yes      | Password of the new admin user. 12 to 30 printable ASCII characters (English letters, digits, spaces and keyboard symbols), with a lower-case and an upper-case letter, a number and a symbol. Must not contain `phone` or `username` (the full name or any word of 4+ letters, ignoring case). |
+  | `password`          | String | Yes      | Password of the new user. 12 to 30 printable ASCII characters (English letters, digits, spaces and keyboard symbols), with a lower-case and an upper-case letter, a number and a symbol. Must not contain `phone` or `username` (the full name or any word of 4+ letters, ignoring case). |
   | `email`             | String | No       | Used in the mail to the team when no trial account is free.       |
   | `organization_name` | String | No       | Used in the mail to the team when no trial account is free.       |
 
@@ -42,7 +43,8 @@ docs: |
   {
     "success": true,
     "data": {
-      "login_url": "https://trial-3.glific.com/login"
+      "login_url": "https://trial-3.glific.com/login",
+      "message": "Thank you for signing up. Your trial account is waiting for verification by the Glific team. We will email you when it is ready to use."
     }
   }
   ```
@@ -55,6 +57,6 @@ docs: |
     `{ "success": false, "error": "Invalid OTP" }`.
   - `200` with `success: false`: every trial organization is taken. The team is mailed, and
     `error` says the sales team will reach out.
-  - `500`: a step failed after the code was used, for example the admin user could not be
+  - `500`: a step failed after the code was used, for example the user could not be
     created. The body is `{ "success": false, "error": "Something went wrong" }`. Nothing is
     saved, but the code is used up, so request a new one.
