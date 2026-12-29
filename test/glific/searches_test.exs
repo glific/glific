@@ -249,4 +249,135 @@ defmodule Glific.SearchesTest do
       assert whatsapp_contact.id in results
     end
   end
+
+  describe "minimum search term length" do
+    setup %{organization_id: organization_id} do
+      contact =
+        Fixtures.contact_fixture(%{
+          organization_id: organization_id,
+          name: "Xyzzy Learner",
+          phone: "919988776655"
+        })
+
+      message =
+        Fixtures.message_fixture(%{
+          organization_id: organization_id,
+          sender_id: contact.id,
+          body: "xyzzy unique message",
+          flow_label: "xyzzy_flow_label"
+        })
+
+      %{contact: contact, message: message}
+    end
+
+    defp with_ilike_telemetry(fun) do
+      test_pid = self()
+      handler = "search-ilike-sql-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:glific, :repo, :query],
+        fn _event, _measurements, %{query: sql, source: source}, _config ->
+          if source in ["contacts", "messages"] and sql =~ ~r/\bILIKE\b/i do
+            send(test_pid, {:ilike_sql, source, sql})
+          end
+        end,
+        nil
+      )
+
+      try do
+        result = fun.()
+        {result, drain_ilike_messages([])}
+      after
+        :telemetry.detach(handler)
+      end
+    end
+
+    defp drain_ilike_messages(acc) do
+      receive do
+        {:ilike_sql, source, sql} -> drain_ilike_messages([{source, sql} | acc])
+      after
+        0 -> Enum.reverse(acc)
+      end
+    end
+
+    test "classify_term/1 handles nil, blank, short, and valid trimmed terms" do
+      assert Searches.classify_term(nil) == :empty
+      assert Searches.classify_term("") == :empty
+      assert Searches.classify_term("   ") == :empty
+      assert Searches.classify_term("x") == :too_short
+      assert Searches.classify_term("xy") == :too_short
+      assert Searches.classify_term("  xy  ") == :too_short
+      assert Searches.classify_term("xyz") == {:ok, "xyz"}
+      assert Searches.classify_term("  xyz  ") == {:ok, "xyz"}
+    end
+
+    test "search_multi/2 skips ILIKE queries for 1- or 2-char terms and searches on 3+ chars", %{
+      contact: contact,
+      message: message
+    } do
+      args = %{
+        contact_opts: %{limit: 25, offset: 0},
+        message_opts: %{limit: 20, offset: 0}
+      }
+
+      for short_term <- ["x", "xy", " xy "] do
+        {result, ilike_queries} =
+          with_ilike_telemetry(fn -> Searches.search_multi(short_term, args) end)
+
+        assert result.contacts == []
+        assert result.messages == []
+        assert result.labels == []
+        assert ilike_queries == []
+      end
+
+      for valid_term <- ["xyz", "  xyz  "] do
+        result = Searches.search_multi(valid_term, args)
+
+        assert Enum.any?(result.contacts, &(&1.id == contact.id))
+        assert Enum.any?(result.messages, &(&1.id == message.id))
+        assert Enum.any?(result.labels, &(&1.id == message.id))
+      end
+
+      empty_result = Searches.search_multi("", args)
+      assert empty_result.contacts != []
+      assert empty_result.messages != []
+    end
+
+    test "search/2 skips ILIKE for 1- or 2-char terms and preserves empty and 3+ char search",
+         %{organization_id: organization_id, contact: contact} do
+      base_args = fn term ->
+        %{
+          filter: %{organization_id: organization_id, term: term},
+          contact_opts: %{limit: 50, offset: 0},
+          message_opts: %{limit: 10, offset: 0}
+        }
+      end
+
+      for short_term <- ["x", "xy", " xy "] do
+        {results, ilike_queries} =
+          with_ilike_telemetry(fn -> Searches.search(base_args.(short_term), false) end)
+
+        assert results == []
+        assert ilike_queries == []
+
+        {count, count_ilike_queries} =
+          with_ilike_telemetry(fn -> Searches.search(base_args.(short_term), true) end)
+
+        assert count == 0
+        assert count_ilike_queries == []
+      end
+
+      for valid_term <- ["xyz", "  xyz  "] do
+        results = Searches.search(base_args.(valid_term), false)
+        assert Enum.any?(results, &(&1.contact.id == contact.id))
+        assert Searches.search(base_args.(valid_term), true) >= 1
+      end
+
+      for empty_term <- ["", "   "] do
+        results = Searches.search(base_args.(empty_term), false)
+        assert Enum.any?(results, &(&1.contact.id == contact.id))
+      end
+    end
+  end
 end

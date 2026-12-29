@@ -10,6 +10,7 @@ defmodule Glific.Search.Full do
     Flows.FlowLabel,
     Groups.ContactGroup,
     Repo,
+    Searches,
     Users.User
   }
 
@@ -59,23 +60,27 @@ defmodule Glific.Search.Full do
 
   defp run_include_labels(query, _args), do: query
 
-  @spec run_helper(Ecto.Queryable.t(), String.t(), map(), User.t() | nil) ::
-          Ecto.Queryable.t()
-  defp run_helper(query, term, args, user) when term != nil and term != "" do
-    query
-    |> where(
-      ^dynamic(
-        [m: m, c: c],
-        ilike(m.body, ^"%#{term}%") or ^TermSearch.match(term, user)
-      )
-    )
-    |> apply_filters(args.filter)
-  end
+  @spec run_helper(Ecto.Queryable.t(), String.t() | nil, map(), User.t() | nil) ::
+          Ecto.Query.t()
+  defp run_helper(query, term, args, user) do
+    case Searches.classify_term(term) do
+      {:ok, trimmed} ->
+        query
+        |> where(
+          ^dynamic(
+            [m: m, c: c],
+            ilike(m.body, ^"%#{trimmed}%") or ^TermSearch.match(trimmed, user)
+          )
+        )
+        |> apply_filters(args.filter)
 
-  defp run_helper(query, _, args, _user),
-    do:
-      query
-      |> apply_filters(args.filter)
+      :too_short ->
+        where(query, false)
+
+      :empty ->
+        apply_filters(query, args.filter)
+    end
+  end
 
   @spec apply_filters(Ecto.Queryable.t(), map()) :: Ecto.Queryable.t()
   defp apply_filters(query, filter) when is_nil(filter), do: query

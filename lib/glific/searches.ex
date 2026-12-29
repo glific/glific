@@ -31,7 +31,27 @@ defmodule Glific.Searches do
     WAGroup.WAMessage
   }
 
-  @search_timeout 30_000
+  @min_search_term_length 3
+  @search_timeout 15_000
+
+  @doc """
+  Classifies a search term after trimming leading and trailing whitespace.
+
+  Returns `:empty` for `nil` or blank strings, `:too_short` for non-empty terms
+  shorter than #{@min_search_term_length} characters, and `{:ok, trimmed}` otherwise.
+  """
+  @spec classify_term(String.t() | nil) :: :empty | :too_short | {:ok, String.t()}
+  def classify_term(nil), do: :empty
+
+  def classify_term(term) when is_binary(term) do
+    trimmed = String.trim(term)
+
+    cond do
+      trimmed == "" -> :empty
+      String.length(trimmed) < @min_search_term_length -> :too_short
+      true -> {:ok, trimmed}
+    end
+  end
 
   @doc """
   Returns the list of searches.
@@ -373,21 +393,15 @@ defmodule Glific.Searches do
         !is_nil(args.filter[:status])
 
     contact_ids =
-      cond do
-        args.filter[:id] != nil ->
-          filter_active_contacts_of_organization(args.filter.id)
+      case contact_ids_query(args) do
+        :skip ->
+          []
 
-        args.filter[:ids] != nil ->
-          filter_active_contacts_of_organization(args.filter.ids)
-
-        args.filter[:status] != nil ->
-          filter_status_contacts_of_organization(args.filter.status, args.contact_opts)
-
-        true ->
-          search_query(args.filter[:term], args)
+        query ->
+          query
+          |> Repo.all(timeout: @search_timeout)
+          |> get_contact_ids(is_status?)
       end
-      |> Repo.all(timeout: @search_timeout)
-      |> get_contact_ids(is_status?)
 
     # if we don't have any contact ids at this stage
     # it means that the user did not have permission
@@ -400,6 +414,28 @@ defmodule Glific.Searches do
     end
   end
 
+  @spec contact_ids_query(map()) :: Ecto.Query.t() | :skip
+  defp contact_ids_query(args) do
+    cond do
+      args.filter[:id] != nil ->
+        filter_active_contacts_of_organization(args.filter.id)
+
+      args.filter[:ids] != nil ->
+        filter_active_contacts_of_organization(args.filter.ids)
+
+      args.filter[:status] != nil ->
+        filter_status_contacts_of_organization(args.filter.status, args.contact_opts)
+
+      true ->
+        case classify_term(args.filter[:term]) do
+          :too_short -> :skip
+          :empty -> search_query(nil, args)
+          {:ok, trimmed} -> search_query(trimmed, args)
+        end
+    end
+  end
+
+  @spec append_conversation_id(list()) :: list()
   defp append_conversation_id(conversations) do
     Enum.reduce(conversations, [], fn conversation, acc ->
       acc ++ do_append_conversation_id(conversation)
@@ -490,9 +526,19 @@ defmodule Glific.Searches do
   staff); it is read here because the searches run in tasks whose process user is the
   organization's root user.
   """
-  @spec search_multi(String.t(), map(), User.t() | nil) :: Search.t()
+  @spec search_multi(String.t() | nil, map(), User.t() | nil) :: Search.t()
   def search_multi(term, args, user \\ Repo.get_current_user()) do
     Logger.info("Search Multi: term: '#{term}'")
+
+    case classify_term(term) do
+      :too_short -> Search.new([], [], [], [])
+      :empty -> run_search_multi("", args, user)
+      {:ok, trimmed} -> run_search_multi(trimmed, args, user)
+    end
+  end
+
+  @spec run_search_multi(String.t(), map(), User.t() | nil) :: Search.t()
+  defp run_search_multi(term, args, user) do
     org_id = Repo.get_organization_id()
 
     ## We are not showing tags on Glific frontend
