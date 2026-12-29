@@ -32,6 +32,18 @@ docs: |
   | ----------- | ------ | -------- | ----------------------------------------------------- |
   | `mfa_token` | String | Yes      | The token returned by **Login**. Valid for 5 minutes. |
 
+  ## Example response
+
+  ```json
+  {
+    "data": {
+      "mfa_required": true,
+      "mfa_token": "<mfa token>",
+      "sent_to": ["whatsapp", "email"]
+    }
+  }
+  ```
+
   ## Errors
 
   - `400`: `mfa_token` is missing.
