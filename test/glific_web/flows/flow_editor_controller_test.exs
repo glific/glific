@@ -5,7 +5,9 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
     Fixtures,
     Flows,
     Flows.FlowLabel,
+    GcsFixtures,
     Groups,
+    PublicHttpStub,
     Seeds.SeedsDev,
     Settings,
     Templates,
@@ -587,6 +589,99 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
 
       results = json_response(conn, 200)["definition"]
       assert Flows.get_flow_revision(flow.uuid, revision.id)[:definition] == results
+    end
+
+    test "validate-media returns a signed preview URL for the organization's bucket media",
+         %{conn: conn, access_token: token, organization_id: organization_id} do
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "media@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      raw_url =
+        "https://storage.googleapis.com/#{bucket}/uploads/preview-#{System.unique_integer([:positive])}.png"
+
+      PublicHttpStub.respond(200, "png-bytes", [{"content-type", "image/png"}])
+
+      FunWithFlags.enable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      response =
+        get_auth_token(conn, token)
+        |> get("/flow-editor/validate-media", %{"url" => raw_url, "type" => "image"})
+        |> json_response(200)
+
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      assert response["is_valid"] == true
+      assert String.starts_with?(response["preview_url"], raw_url <> "?")
+      assert response["preview_url"] =~ "X-Goog-Expires=86400"
+    end
+
+    test "validate-media returns no preview URL to a user below staff", %{
+      organization_id: organization_id
+    } do
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "media@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      raw_url =
+        "https://storage.googleapis.com/#{bucket}/uploads/preview-#{System.unique_integer([:positive])}.png"
+
+      PublicHttpStub.respond(200, "png-bytes", [{"content-type", "image/png"}])
+
+      FunWithFlags.enable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      response =
+        build_conn()
+        |> assign(:organization_id, organization_id)
+        |> assign(:current_user, %{roles: [:none]})
+        |> FlowEditorController.validate_media(%{
+          "url" => raw_url,
+          "type" => "image"
+        })
+        |> json_response(200)
+
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      assert response["is_valid"] == true
+      refute Map.has_key?(response, "preview_url")
+    end
+
+    test "validate-media returns no preview URL for invalid media", %{
+      conn: conn,
+      access_token: token
+    } do
+      PublicHttpStub.respond(404)
+
+      response =
+        get_auth_token(conn, token)
+        |> get("/flow-editor/validate-media", %{
+          "url" => "https://example.com/missing.png",
+          "type" => "image"
+        })
+        |> json_response(200)
+
+      assert response["is_valid"] == false
+      refute Map.has_key?(response, "preview_url")
     end
 
     test "Save a revision for a flow", %{conn: conn, access_token: token} do

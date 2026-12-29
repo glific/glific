@@ -7,6 +7,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
   alias Glific.{
     Caches,
+    GCS.MediaUrl,
     Partners,
     Partners.Saas,
     PublicHttp,
@@ -124,7 +125,7 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @spec get_media_handle_id(non_neg_integer, binary, String.t()) ::
           {:ok, String.t()} | {:error, String.t()}
   def get_media_handle_id(org_id, url, media_name) do
-    with {:ok, path} <- get_resource_local_path(url, media_name) do
+    with {:ok, path} <- get_resource_local_path(url, media_name, org_id) do
       try do
         upload_media(org_id, url, path)
       after
@@ -305,10 +306,15 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @doc """
   Downloads the resource from the given url to a unique temporary file and returns its path
   """
-  @spec get_resource_local_path(String.t(), String.t()) ::
+  @spec get_resource_local_path(String.t(), String.t(), non_neg_integer() | nil) ::
           {:ok, String.t()} | {:error, String.t()}
-  def get_resource_local_path(resource_url, media_name) do
-    [url: Glific.encode_url_path(resource_url), max_redirects: 5]
+  def get_resource_local_path(resource_url, media_name, org_id \\ nil) do
+    signed_url =
+      resource_url
+      |> Glific.encode_url_path()
+      |> MediaUrl.sign(org_id, expires_in: 300)
+
+    [url: signed_url, max_redirects: 5]
     |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 30_000)
     |> Req.get()
     |> case do

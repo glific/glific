@@ -7,12 +7,15 @@ defmodule Glific.MessagesTest do
   alias Faker.Phone
 
   alias Glific.{
+    Caches,
     Contacts,
     FakeMediaTools,
     Fixtures,
     Flows.Broadcast,
     Flows.MessageBroadcast,
     Flows.MessageBroadcastContact,
+    GCS.MediaUrl,
+    GcsFixtures,
     Groups,
     Groups.Group,
     Messages,
@@ -1745,6 +1748,39 @@ defmodule Glific.MessagesTest do
       assert Messages.count_messages_media() == 2
     end
 
+    test "create_message_media/1 reuses the stored row when given its signed URL", attrs do
+      organization_id = attrs.organization_id
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "media@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      raw_url = "https://storage.googleapis.com/#{bucket}/uploads/photo.png"
+      media_attrs = Map.merge(@valid_attrs, %{organization_id: organization_id, url: raw_url})
+      {:ok, stored_media} = Messages.create_message_media(media_attrs)
+
+      FunWithFlags.enable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      signed_url = MediaUrl.sign(raw_url, organization_id)
+      result = Messages.create_message_media(%{media_attrs | url: signed_url})
+
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      assert signed_url =~ "X-Goog-Signature="
+      assert {:ok, %MessageMedia{id: id, url: ^raw_url}} = result
+      assert id == stored_media.id
+      assert Messages.count_messages_media() == 1
+    end
+
     test "create_message_media/1 reuses the row for a blank caption", attrs do
       attrs = Map.merge(@valid_attrs, %{organization_id: attrs.organization_id, caption: ""})
 
@@ -1869,6 +1905,72 @@ defmodule Glific.MessagesTest do
       end)
 
       assert {:text, nil} == Messages.get_media_type_from_url("any url")
+    end
+
+    test "validate_media/2 fetches the organization's bucket media through a signed URL",
+         %{organization_id: organization_id} do
+      bucket = enable_media_signing(organization_id)
+      object = "outbound/check-#{System.unique_integer([:positive])}.png"
+      raw_url = "https://storage.googleapis.com/#{bucket}/#{object}"
+      test_pid = self()
+
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(test_pid, {:fetched, conn.request_path, conn.query_string})
+
+        conn
+        |> Plug.Conn.put_resp_content_type("image/png", nil)
+        |> Plug.Conn.send_resp(200, "png-bytes")
+      end)
+
+      assert %{is_valid: true} = Messages.validate_media(raw_url, "image")
+      disable_media_signing(organization_id)
+
+      assert_received {:fetched, path, query}
+      assert path == "/#{bucket}/#{object}"
+      assert query =~ "X-Goog-Signature="
+    end
+
+    test "validate_media/2 checks an already signed URL through a fresh signature on its stored form",
+         %{organization_id: organization_id} do
+      bucket = enable_media_signing(organization_id)
+      object = "outbound/edit-#{System.unique_integer([:positive])}.png"
+      raw_url = "https://storage.googleapis.com/#{bucket}/#{object}"
+      signed_url = MediaUrl.sign(raw_url, organization_id, expires_in: 86_400)
+      test_pid = self()
+
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(test_pid, {:fetched, conn.request_path, conn.query_string})
+
+        conn
+        |> Plug.Conn.put_resp_content_type("image/png", nil)
+        |> Plug.Conn.send_resp(200, "png-bytes")
+      end)
+
+      assert %{is_valid: true} = Messages.validate_media(signed_url, "image")
+      disable_media_signing(organization_id)
+
+      assert_received {:fetched, "/" <> _path, query}
+      assert query =~ "X-Goog-Expires=300"
+      assert {:ok, %{is_valid: true}} = Caches.get_global({:validate_media, raw_url, "image"})
+    end
+
+    test "create_message_media/1 stores a signed URL for the organization's bucket in raw form",
+         %{organization_id: organization_id} do
+      bucket = enable_media_signing(organization_id)
+      raw_url = "https://storage.googleapis.com/#{bucket}/outbound/photo.png"
+      signed_url = MediaUrl.sign(raw_url, organization_id)
+      disable_media_signing(organization_id)
+
+      {:ok, message_media} =
+        Messages.create_message_media(%{
+          url: signed_url,
+          source_url: signed_url,
+          flow: :outbound,
+          organization_id: organization_id
+        })
+
+      assert message_media.url == raw_url
+      assert message_media.source_url == raw_url
     end
 
     test "validate media/2 refuses internal addresses, also behind a redirect", _attrs do
@@ -2322,4 +2424,25 @@ defmodule Glific.MessagesTest do
       refute Messages.valid_media_content_type?("audio", "audio")
     end
   end
+
+  defp enable_media_signing(organization_id) do
+    {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+    bucket = "org-#{organization_id}-media"
+
+    GcsFixtures.create_gcs_credential(
+      organization_id,
+      bucket,
+      "media@example.iam.gserviceaccount.com",
+      private_key_pem
+    )
+
+    FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+    bucket
+  end
+
+  defp disable_media_signing(organization_id),
+    do:
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
 end

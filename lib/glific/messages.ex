@@ -17,6 +17,7 @@ defmodule Glific.Messages do
     Flows.Broadcast,
     Flows.FlowContext,
     Flows.MessageVarParser,
+    GCS.MediaUrl,
     Groups.Group,
     Messages.Message,
     Messages.MessageMedia,
@@ -901,10 +902,12 @@ defmodule Glific.Messages do
     # read the cast value: cast stores a blank caption as nil, so matching on the raw
     # "" never finds the stored row and every caption-less send inserts a new one
     caption = Ecto.Changeset.get_field(changeset, :caption)
+    # the changeset holds the stored (unsigned) form of a URL echoed back from a display
+    url = Ecto.Changeset.get_field(changeset, :url)
 
     message_media =
       MessageMedia
-      |> where([mm], mm.url == ^attrs.url)
+      |> where([mm], mm.url == ^url)
       |> where_caption(caption)
       |> where([mm], mm.organization_id == ^attrs.organization_id)
       |> limit(1)
@@ -1336,6 +1339,9 @@ defmodule Glific.Messages do
     do: %{is_valid: false, message: "Please provide a media URL"}
 
   def validate_media(url, type) do
+    # The editor holds signed URLs for existing media; validate (and cache) the stored form.
+    url = MediaUrl.unsign(url, Repo.get_organization_id())
+
     # ensure that this is approximately a url before we send to downstream functions
     if Glific.URI.cast(url) == :ok do
       # We can cache this across all organizations
@@ -1410,7 +1416,7 @@ defmodule Glific.Messages do
     # once decoded we encode the string
     url = url |> URI.decode() |> URI.encode()
 
-    [url: url, max_redirects: 5]
+    [url: fetch_url(url), max_redirects: 5]
     |> PublicHttp.request(@media_download)
     |> Req.get()
     |> case do
@@ -1430,6 +1436,10 @@ defmodule Glific.Messages do
         %{is_valid: false, message: "This media URL is invalid"}
     end
   end
+
+  # Signed after normalising: decoding a signed URL would break its signature.
+  @spec fetch_url(String.t()) :: String.t()
+  defp fetch_url(url), do: MediaUrl.sign(url, Repo.get_organization_id(), expires_in: 300)
 
   @spec do_validate_media(map(), String.t(), String.t(), integer(), any()) :: map()
   defp do_validate_media(headers, type, url, size_limit, body) do

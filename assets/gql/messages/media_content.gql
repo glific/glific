@@ -1,0 +1,11 @@
+query message($id: ID!) {
+  message(id: $id) {
+    message {
+      id
+      interactiveContent
+      whatsappFormResponse {
+        rawResponse
+      }
+    }
+  }
+}
