@@ -742,6 +742,16 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       assert json_response(conn, 400)["error"]["message"] == "Captcha token is missing"
     end
 
+    test "an unknown registration value is refused", %{conn: conn} do
+      params = %{
+        "user" => %{"phone" => "918456732456", "registration" => "maybe", "token" => "a_token"}
+      }
+
+      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+      assert json_response(conn, 400)["error"]["message"] == "Invalid registration value"
+    end
+
     test "a captcha token minted for another action is refused", %{conn: conn} do
       Tesla.Mock.mock(fn %{method: :post, url: @captcha_url} ->
         %Tesla.Env{

@@ -144,6 +144,9 @@ defmodule GlificWeb.API.V1.RegistrationController do
 
         "false" ->
           handle_non_registration_otp(conn, organization_id, phone)
+
+        _other ->
+          send_otp_error(conn, "Invalid registration value")
       end
     else
       {:error, :rate_limited} ->

@@ -36,7 +36,7 @@ docs: |
 
   | Field       | Type   | Required | Description                                                              |
   | ----------- | ------ | -------- | ------------------------------------------------------------------------ |
-  | `token`     | String | Yes      | Google reCAPTCHA v3 token. A score of 0.5 or less is rejected.           |
+  | `token`     | String | Yes      | Google reCAPTCHA v3 token for the `register` action; a score of 0.5 or less is rejected. |
   | `name`      | String | Yes      | Organization name, 1 to 250 characters.                                  |
   | `shortcode` | String | Yes      | Lowercase letters, digits and inner hyphens. Unique, including deleted organizations. Used as the subdomain. |
   | `phone`     | String | Yes      | The WhatsApp business number, with country code.                         |

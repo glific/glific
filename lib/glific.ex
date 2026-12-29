@@ -525,11 +525,25 @@ defmodule Glific do
           {:ok, String.t()} | {:error, String.t()}
   def verify_google_captcha(token, actions) when is_binary(token) and token != "" do
     create_request(token)
-    |> then(&Tesla.post(@captcha_verify_url, &1))
+    |> then(
+      &Tesla.post(@captcha_verify_url, &1, opts: [adapter: [ssl_options: captcha_ssl_options()]])
+    )
     |> handle_response(actions)
   end
 
   def verify_google_captcha(_token, _actions), do: {:error, "Captcha token is missing"}
+
+  # The app-wide Tesla adapter skips certificate checks, and this request carries the captcha
+  # secret, so it uses hackney's verifying defaults plus the app-wide TLS 1.3 handshake workaround.
+  @spec captcha_ssl_options() :: Keyword.t()
+  defp captcha_ssl_options do
+    @captcha_verify_url
+    |> URI.parse()
+    |> Map.fetch!(:host)
+    |> String.to_charlist()
+    |> :hackney_ssl.check_hostname_opts()
+    |> Keyword.put(:middlebox_comp_mode, false)
+  end
 
   @spec create_request(String.t()) :: Tesla.Multipart.t()
   defp create_request(token) do
@@ -541,8 +555,11 @@ defmodule Glific do
   @spec handle_response(tuple(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
   defp handle_response({:ok, %Tesla.Env{status: 200, body: body}}, actions) do
     case Jason.decode(body) do
-      {:ok, response_body} -> check_captcha_result(response_body, actions)
-      {:error, _} -> invalid_captcha_response(body)
+      {:ok, response_body} when is_map(response_body) ->
+        check_captcha_result(response_body, actions)
+
+      _ ->
+        invalid_captcha_response(body)
     end
   end
 

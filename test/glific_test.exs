@@ -157,6 +157,30 @@ defmodule GlificTest do
                Glific.verify_google_captcha("a_token", ["register"])
     end
 
+    test "verifies Google's certificate even though the app-wide adapter does not" do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{url: "https://www.google.com/recaptcha/api/siteverify"} = env ->
+        send(test_pid, {:ssl_options, env.opts[:adapter][:ssl_options]})
+        captcha_body(%{"success" => true, "score" => 0.9, "action" => "register"})
+      end)
+
+      Glific.verify_google_captcha("a_token", ["register"])
+
+      assert_received {:ssl_options, ssl_options}
+      assert ssl_options[:verify] == :verify_peer
+      assert ssl_options[:server_name_indication] == ~c"www.google.com"
+    end
+
+    test "refuses without crashing when Google answers JSON that is not an object" do
+      for body <- ["null", "[]"] do
+        mock_captcha(%Tesla.Env{status: 200, body: body})
+
+        assert {:error, "Failed to verify Google Captcha: invalid response"} ==
+                 Glific.verify_google_captcha("a_token", ["register"])
+      end
+    end
+
     test "refuses without crashing when Google does not answer 200" do
       mock_captcha(%Tesla.Env{status: 500, body: "unavailable"})
 
