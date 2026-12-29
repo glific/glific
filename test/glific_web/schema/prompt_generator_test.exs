@@ -272,11 +272,15 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     end
   end
 
-  test "staff cannot generate or read prompt generations", %{staff: user} do
-    {:ok, query_data} = auth_query_gql_by(:create, user, variables: %{"input" => @valid_input})
-    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+  describe "role checks" do
+    setup :enable_kaapi
 
-    {:ok, query_data} = auth_query_gql_by(:by_id, user, variables: %{"id" => 1})
-    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+    test "staff cannot generate or read prompt generations", %{staff: user} do
+      {:ok, query_data} = auth_query_gql_by(:create, user, variables: %{"input" => @valid_input})
+      assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+
+      {:ok, query_data} = auth_query_gql_by(:by_id, user, variables: %{"id" => 1})
+      assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+    end
   end
 end
