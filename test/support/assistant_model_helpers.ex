@@ -87,6 +87,14 @@ defmodule Glific.AssistantModelHelpers do
     %Tesla.Env{status: 200, body: Jason.encode!(body)}
   end
 
+  @doc "Seeds the cached Kaapi model catalog so model validation makes no HTTP call."
+  @spec cache_models([String.t()]) :: :ok
+  def cache_models(model_names) do
+    models = Enum.map(model_names, &%{provider: "openai", model_name: &1, config: %{}})
+    {:ok, true} = Glific.Caches.put_global({:kaapi_models, "openai"}, models, 1)
+    :ok
+  end
+
   @doc "Every row appended to the mocked sheet so far."
   @spec appended_sheet_rows() :: [[String.t()]]
   def appended_sheet_rows, do: collect_sheet_rows([])

@@ -4,6 +4,7 @@ defmodule GlificWeb.Schema.AssistantTest do
   """
 
   alias Glific.{
+    AssistantModelHelpers,
     Assistants,
     Assistants.AssistantConfigVersion,
     Fixtures,
@@ -14,6 +15,10 @@ defmodule GlificWeb.Schema.AssistantTest do
   use GlificWeb.ConnCase
   use Wormwood.GQLCase
   import Ecto.Query
+
+  setup do
+    AssistantModelHelpers.cache_models(~w(gpt-4o gpt-4o-mini gpt-5.1 gpt-6-luna))
+  end
 
   load_gql(
     :create_assistant,
