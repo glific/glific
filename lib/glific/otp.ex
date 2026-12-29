@@ -38,6 +38,8 @@ defmodule Glific.OTP do
   @scopes [:auth, :trial, :web_channel, :login]
   @default_attempts_before_timeout 5
   @default_rate_limit_timeout 60
+  @default_code_ttl 300
+  @code_length 6
 
   # A nil phone would mint the key "<scope>:<org_id>:", shared by every nil caller.
   @doc "Generates and stores an OTP for the given phone under the given scope and organization."
@@ -45,6 +47,29 @@ defmodule Glific.OTP do
   def generate_code(scope, org_id, phone)
       when scope in @scopes and is_integer(org_id) and is_binary(phone) and phone != "",
       do: PasswordlessAuth.generate_code(key(scope, org_id, phone))
+
+  @doc "Returns the phone's unexpired OTP with a full new lifetime, or a new one, so a code that already arrived keeps working when it is sent again."
+  @spec renew_or_generate_code(scope(), non_neg_integer(), String.t()) :: String.t()
+  def renew_or_generate_code(scope, org_id, phone)
+      when scope in @scopes and is_integer(org_id) and is_binary(phone) and phone != "" do
+    key = key(scope, org_id, phone)
+    now = NaiveDateTime.utc_now()
+    ttl = Application.get_env(:passwordless_auth, :verification_code_ttl) || @default_code_ttl
+    new_code = VerificationCode.generate_code(@code_length)
+
+    Agent.get_and_update(PasswordlessAuth.Store, fn state ->
+      code = unexpired_code(state[key], now) || new_code
+      renewed = %VerificationCode{code: code, expires: NaiveDateTime.add(now, ttl)}
+
+      {code, Map.put(state, key, renewed)}
+    end)
+  end
+
+  @spec unexpired_code(VerificationCode.t() | nil, NaiveDateTime.t()) :: String.t() | nil
+  defp unexpired_code(nil, _now), do: nil
+
+  defp unexpired_code(code, now),
+    do: if(NaiveDateTime.compare(code.expires, now) == :gt, do: code.code)
 
   @doc "Verifies an OTP against the given scope and organization, consuming the code once it matches; of concurrent callers with the same code, only one gets `:ok`."
   @spec verify_code(scope(), non_neg_integer(), String.t(), String.t()) ::

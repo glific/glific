@@ -24,7 +24,7 @@ defmodule GlificWeb.API.V1.SessionController do
     with {:ok, organization} <- active_organization(organization_id),
          %User{} = user <- Users.authenticate(user_params) do
       if LoginCode.required?(user),
-        do: send_login_code(conn, user),
+        do: render_login_code(conn, user, LoginCode.send_unless_pending(user)),
         else: complete_login(conn, user, organization)
     else
       nil ->
@@ -66,7 +66,7 @@ defmodule GlificWeb.API.V1.SessionController do
   def resend_otp(conn, %{"mfa_token" => mfa_token}) do
     with {:ok, _organization} <- active_organization(conn.assigns[:organization_id]),
          {:ok, user} <- fetch_mfa_user(conn, mfa_token) do
-      send_login_code(conn, user)
+      render_login_code(conn, user, LoginCode.send(user))
     else
       error -> mfa_error(conn, error)
     end
@@ -90,16 +90,16 @@ defmodule GlificWeb.API.V1.SessionController do
     end
   end
 
-  @spec send_login_code(Conn.t(), User.t()) :: Conn.t()
-  defp send_login_code(conn, user) do
-    case LoginCode.send(user) do
+  @spec render_login_code(Conn.t(), User.t(), {:ok, [String.t()]} | {:error, atom()}) :: Conn.t()
+  defp render_login_code(conn, user, result) do
+    case result do
       {:ok, sent_to} ->
         json(conn, %{
           data: %{mfa_required: true, mfa_token: sign_mfa_token(conn, user), sent_to: sent_to}
         })
 
       {:error, :rate_limited} ->
-        create_error(conn, "A code was just sent. Please try again in 30 seconds.", 429)
+        create_error(conn, "Please wait 30 seconds before asking for another code.", 429)
 
       {:error, :not_delivered} ->
         create_error(

@@ -29,6 +29,16 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     def deliver(_mail, _config), do: raise("mail adapter crashed")
   end
 
+  defmodule UnmatchedAdapter do
+    @moduledoc false
+    use Swoosh.Adapter
+
+    @impl true
+    def deliver(mail, _config), do: deliver_body(mail.text_body)
+
+    defp deliver_body(nil), do: {:ok, %{}}
+  end
+
   @password "Secret12345!"
 
   setup %{organization_id: organization_id} do
@@ -229,10 +239,21 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     end
 
     test "a crashing mail adapter does not log the code", %{conn: conn, user: user} do
-      put_env(Glific.Communications.Mailer, adapter: RaisingAdapter)
       level = Logger.level()
       Logger.configure(level: :error)
       on_exit(fn -> Logger.configure(level: level) end)
+
+      for adapter <- [RaisingAdapter, UnmatchedAdapter] do
+        put_env(Glific.Communications.Mailer, adapter: adapter)
+        {log, code} = log_and_code_of_login(conn, user)
+
+        assert log =~ "Error while sending the mail"
+        assert log =~ "Login code not sent over email"
+        refute log =~ code
+      end
+    end
+
+    defp log_and_code_of_login(conn, user) do
       test_pid = self()
 
       log =
@@ -247,9 +268,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
         end
 
       assert_receive {:whatsapp_code, code}
-      assert log =~ "Error while sending the mail"
-      assert log =~ "mail adapter crashed"
-      refute log =~ code
+      {log, code}
     end
 
     test "a contact that cannot be saved is logged without its phone", %{user: user} do
@@ -307,10 +326,13 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     test "refuses a password reset code", %{conn: conn, user: user} do
       mfa_token = mfa_token(conn, user)
       login_code = emailed_code()
-      reset_code = OTP.generate_code(:auth, user.organization_id, user.phone)
 
-      if reset_code != login_code,
-        do: assert(conn |> verify(mfa_token, reset_code) |> json_response(400))
+      reset_code =
+        fn -> OTP.generate_code(:auth, user.organization_id, user.phone) end
+        |> Stream.repeatedly()
+        |> Enum.find(&(&1 != login_code))
+
+      assert conn |> verify(mfa_token, reset_code) |> json_response(400)
     end
 
     test "refuses a tampered, malformed or expired token", %{conn: conn, user: user} do
@@ -388,12 +410,59 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
   end
 
   describe "resend_otp/2" do
-    test "sends a new code that replaces the first", %{conn: conn, user: user} do
+    test "sends the same code again", %{conn: conn, user: user} do
       mfa_token = mfa_token(conn, user)
-      emailed_code()
+      code = emailed_code()
 
       new_token = json_response(resend(conn, mfa_token), 200)["data"]["mfa_token"]
-      assert conn |> verify(new_token, emailed_code()) |> json_response(200)
+      assert code == emailed_code()
+      assert conn |> verify(new_token, code) |> json_response(200)
+    end
+
+    test "a resend that fails leaves the earlier code working", %{conn: conn, user: user} do
+      user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
+      test_pid = self()
+
+      with_mock Messages, [:passthrough],
+        send_verification_code: fn _contact, code ->
+          send(test_pid, {:whatsapp_code, code})
+          {:ok, :sent}
+        end do
+        send(test_pid, {:mfa_token, mfa_token(conn, user)})
+      end
+
+      assert_receive {:whatsapp_code, code}
+      assert_receive {:mfa_token, mfa_token}
+
+      mock_provider(400)
+      assert conn |> resend(mfa_token) |> json_response(503)
+      assert conn |> verify(mfa_token, code) |> json_response(200)
+    end
+
+    test "logging in again while a code is waiting returns a token for it", %{
+      conn: conn,
+      user: user
+    } do
+      put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
+      login(conn, user)
+      code = emailed_code()
+
+      data = json_response(login(conn, user), 200)["data"]
+      assert data["sent_to"] == ["whatsapp", "email"]
+      refute_receive {:email, _email}
+      assert conn |> verify(data["mfa_token"], code) |> json_response(200)
+
+      # The code is used up, so there is nothing left to enter.
+      assert conn |> login(user) |> json_response(429)
+    end
+
+    test "logging in again after a failed send is rate limited", %{conn: conn, user: user} do
+      put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
+      user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
+      mock_provider(400)
+
+      assert conn |> login(user) |> json_response(503)
+      assert conn |> login(user) |> json_response(429)
     end
 
     test "is rate limited together with the login", %{conn: conn, user: user} do
@@ -401,7 +470,6 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
       mfa_token = mfa_token(conn, user)
 
       assert conn |> resend(mfa_token) |> json_response(429)
-      assert conn |> login(user) |> json_response(429)
     end
   end
 

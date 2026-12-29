@@ -10,6 +10,7 @@ defmodule Glific.Users.LoginCode do
 
   require Logger
 
+  alias Glific.Caches
   alias Glific.Communications.Mailer
   alias Glific.Contacts
   alias Glific.Contacts.Contact
@@ -25,6 +26,7 @@ defmodule Glific.Users.LoginCode do
 
   @exempt_flag :login_mfa_exempt
   @delivery_timeout_ms 20_000
+  @sent_to_ttl_ms :timer.minutes(5)
 
   @doc "Whether the user has to enter a code after their password."
   @spec required?(User.t()) :: boolean()
@@ -52,28 +54,51 @@ defmodule Glific.Users.LoginCode do
     true
   end
 
-  @doc "Sends one new code over every channel the user has, and returns the channels that accepted it."
+  @doc "Sends the user's code over every channel they have, and returns the channels that accepted it."
   @spec send(User.t()) :: {:ok, [String.t()]} | {:error, :rate_limited | :not_delivered}
   def send(user) do
     with :ok <- RateLimit.check(:rate_limit_api_login_code_send, bucket("send", user)) do
-      code = OTP.generate_code(:login, user.organization_id, user.phone)
+      code = OTP.renew_or_generate_code(:login, user.organization_id, user.phone)
 
       user
       |> channels()
       |> deliver(user, code)
       |> case do
-        [] -> {:error, :not_delivered}
-        sent_to -> {:ok, sent_to}
+        [] ->
+          {:error, :not_delivered}
+
+        sent_to ->
+          Caches.set(user.organization_id, sent_to_key(user), sent_to, ttl: @sent_to_ttl_ms)
       end
     end
   end
+
+  @doc "Like `send/1`, but while the send limit applies it returns the channels the pending code already went to."
+  @spec send_unless_pending(User.t()) ::
+          {:ok, [String.t()]} | {:error, :rate_limited | :not_delivered}
+  def send_unless_pending(user) do
+    with {:error, :rate_limited} <- send(user) do
+      case Caches.get(user.organization_id, sent_to_key(user), refresh_cache: false) do
+        {:ok, sent_to} when is_list(sent_to) -> {:ok, sent_to}
+        _ -> {:error, :rate_limited}
+      end
+    end
+  end
+
+  @spec sent_to_key(User.t()) :: tuple()
+  defp sent_to_key(user), do: {:login_code_sent_to, user.id}
 
   @doc "Verifies the code the user entered, consuming it once it matches."
   @spec verify(User.t(), String.t()) :: :ok | {:error, :rate_limited | :invalid_code}
   def verify(user, code) do
     with :ok <- RateLimit.check(:rate_limit_api_login_code_verify, bucket("verify", user)),
-         {:error, _reason} <- OTP.verify_code(:login, user.organization_id, user.phone, code),
-         do: {:error, :invalid_code}
+         :ok <- OTP.verify_code(:login, user.organization_id, user.phone, code) do
+      Caches.remove(user.organization_id, [sent_to_key(user)])
+      :ok
+    else
+      {:error, :rate_limited} -> {:error, :rate_limited}
+      {:error, _reason} -> {:error, :invalid_code}
+    end
   end
 
   @spec bucket(String.t(), User.t()) :: String.t()
@@ -91,7 +116,7 @@ defmodule Glific.Users.LoginCode do
       Enum.map(channels, fn channel ->
         Glific.Task.Supervisor.async_nolink(fn ->
           Repo.put_process_state(user.organization_id)
-          deliver_over(channel, user, code)
+          deliver_safely(channel, user, code)
         end)
       end)
 
@@ -123,6 +148,16 @@ defmodule Glific.Users.LoginCode do
 
   defp failure_reason({:ok, {:error, reason}}), do: SafeLog.safe_inspect(reason)
   defp failure_reason({:exit, _reason}), do: "the delivery process crashed"
+
+  # A crash report prints the arguments of the failing call, which can hold the code.
+  @spec deliver_safely(String.t(), User.t(), String.t()) :: {:ok, any()} | {:error, any()}
+  defp deliver_safely(channel, user, code) do
+    deliver_over(channel, user, code)
+  rescue
+    exception -> {:error, exception.__struct__}
+  catch
+    kind, _reason -> {:error, kind}
+  end
 
   @spec deliver_over(String.t(), User.t(), String.t()) :: {:ok, any()} | {:error, any()}
   defp deliver_over("email", user, code) do

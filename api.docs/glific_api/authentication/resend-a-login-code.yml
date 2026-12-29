@@ -23,8 +23,8 @@ runtime:
         }
 
 docs: |
-  Sends a new login code, which replaces the previous one. Returns a new `mfa_token` in the same
-  form as **Login**; use it from then on.
+  Sends the login code again and gives it another 5 minutes. If the earlier code has expired, a
+  new one is sent. Returns a new `mfa_token` in the same form as **Login**; use it from then on.
 
   ## Request body
 

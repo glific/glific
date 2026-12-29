@@ -85,6 +85,8 @@ docs: |
     with every other endpoint called without a token) or login attempts for
     this phone number in this organization (more than 60 in a minute). The body is plain text,
     `Rate limit exceeded`, not JSON. Every attempt counts, including correct ones.
-  - `429`: a login code was sent to this user less than 30 seconds ago. This one is JSON:
-    `{ "error": { "status": 429, "message": "A code was just sent. Please try again in 30 seconds." } }`.
+  - `429`: sending a login code was tried less than 30 seconds ago and there is no code waiting.
+    If a code is waiting, the response is a normal one with a new `mfa_token` and that code still
+    works. This `429` is JSON: `{ "error": { "status": 429, "message": "Please wait 30 seconds
+    before asking for another code." } }`.
   - `503`: the login code could not be sent over any channel.
