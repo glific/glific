@@ -58,7 +58,8 @@ defmodule Glific do
   alias Glific.{
     Flows.Expression,
     Partners,
-    Repo
+    Repo,
+    SafeLog
   }
 
   alias Tesla.Multipart
@@ -518,14 +519,17 @@ defmodule Glific do
   defp apply_appsignal_tags(span, tags), do: Appsignal.Span.set_sample_data(span, "tags", tags)
 
   @doc """
-  Verifying Google Captcha
+  Verifies a reCAPTCHA v3 token: it must pass, score above the threshold and be minted for one of `actions`.
   """
-  @spec verify_google_captcha(String.t()) :: {:ok, String.t()} | {:error, any()}
-  def verify_google_captcha(token) do
+  @spec verify_google_captcha(String.t() | nil, [String.t()]) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def verify_google_captcha(token, actions) when is_binary(token) and token != "" do
     create_request(token)
     |> then(&Tesla.post(@captcha_verify_url, &1))
-    |> handle_response()
+    |> handle_response(actions)
   end
+
+  def verify_google_captcha(_token, _actions), do: {:error, "Captcha token is missing"}
 
   @spec create_request(String.t()) :: Tesla.Multipart.t()
   defp create_request(token) do
@@ -534,36 +538,54 @@ defmodule Glific do
     |> Multipart.add_field("response", token)
   end
 
-  @spec handle_response(tuple()) :: tuple()
-  defp handle_response(response) do
-    response
-    |> case do
-      {:ok, %Tesla.Env{status: 200, body: body}} ->
-        response_body = Jason.decode!(body)
-
-        if response_body["success"] && response_body["score"] > @captcha_score_threshold do
-          {:ok, "success"}
-        else
-          captcha_error =
-            response_body
-            |> Map.get("error-codes", "Token verification failed")
-            |> parse_captcha_error()
-
-          Logger.info(
-            "Failed to verify Google Captcha: #{captcha_error} and captcha score #{response_body["score"]}"
-          )
-
-          {:error, "Failed to verify Google Captcha: #{captcha_error}"}
-        end
-
-      {_status, response} ->
-        Logger.info("Invalid response verifying Google Captcha: #{response}")
-        {:error, "invalid response #{Glific.SafeLog.safe_inspect(response)}"}
+  @spec handle_response(tuple(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
+  defp handle_response({:ok, %Tesla.Env{status: 200, body: body}}, actions) do
+    case Jason.decode(body) do
+      {:ok, response_body} -> check_captcha_result(response_body, actions)
+      {:error, _} -> invalid_captcha_response(body)
     end
   end
 
+  defp handle_response(response, _actions), do: invalid_captcha_response(response)
+
+  # A v2 token has no score, and `nil > 0.5` is true in Elixir, so the score must be a number.
+  @spec check_captcha_result(map(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
+  defp check_captcha_result(%{"success" => true, "score" => score} = response_body, actions)
+       when is_number(score) and score > @captcha_score_threshold do
+    if response_body["action"] in actions,
+      do: {:ok, "success"},
+      else:
+        captcha_failure(
+          "unexpected action #{SafeLog.safe_inspect(response_body["action"])}",
+          score
+        )
+  end
+
+  defp check_captcha_result(response_body, _actions) do
+    response_body
+    |> Map.get("error-codes", "Token verification failed")
+    |> parse_captcha_error()
+    |> captcha_failure(response_body["score"])
+  end
+
+  @spec captcha_failure(String.t(), any()) :: {:error, String.t()}
+  defp captcha_failure(reason, score) do
+    Logger.info(
+      "Failed to verify Google Captcha: #{reason} and captcha score #{SafeLog.safe_inspect(score)}"
+    )
+
+    {:error, "Failed to verify Google Captcha: #{reason}"}
+  end
+
+  @spec invalid_captcha_response(any()) :: {:error, String.t()}
+  defp invalid_captcha_response(response) do
+    Logger.info("Invalid response verifying Google Captcha: #{SafeLog.safe_inspect(response)}")
+    {:error, "Failed to verify Google Captcha: invalid response"}
+  end
+
   defp parse_captcha_error(error) when is_binary(error), do: error
-  defp parse_captcha_error(error), do: List.first(error)
+  defp parse_captcha_error([error | _]) when is_binary(error), do: error
+  defp parse_captcha_error(_error), do: "Token verification failed"
 
   @doc """
   Adds a limit to restrict accessing data from big tables like messages, contacts

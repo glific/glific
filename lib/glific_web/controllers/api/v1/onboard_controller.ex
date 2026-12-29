@@ -11,8 +11,8 @@ defmodule GlificWeb.API.V1.OnboardController do
 
   @doc false
   @spec setup(Conn.t(), map()) :: Conn.t()
-  def setup(conn, %{"token" => token} = params) when is_binary(token) and token != "" do
-    case Glific.verify_google_captcha(token) do
+  def setup(conn, params) do
+    case Glific.verify_google_captcha(params["token"], ["register"]) do
       {:ok, "success"} ->
         Map.put(params, "client_ip", Onboard.get_client_ip(conn))
         |> then(&json(conn, Onboard.setup(&1)))
@@ -22,18 +22,14 @@ defmodule GlificWeb.API.V1.OnboardController do
     end
   end
 
-  def setup(conn, _params), do: captcha_error(conn, "Captcha token is missing")
-
   @doc false
   @spec reachout(Conn.t(), map()) :: Conn.t()
-  def reachout(conn, %{"token" => token} = params) when is_binary(token) and token != "" do
-    case Glific.verify_google_captcha(token) do
+  def reachout(conn, params) do
+    case Glific.verify_google_captcha(params["token"], ["reachout"]) do
       {:ok, "success"} -> json(conn, Onboard.reachout(params))
       {:error, error} -> captcha_error(conn, error)
     end
   end
-
-  def reachout(conn, _params), do: captcha_error(conn, "Captcha token is missing")
 
   @spec captcha_error(Conn.t(), String.t()) :: Conn.t()
   defp captcha_error(conn, error) do

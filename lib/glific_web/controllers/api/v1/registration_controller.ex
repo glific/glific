@@ -35,6 +35,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
   # discloses whether an account exists for a given phone number (prevents account enumeration).
   @otp_neutral_message "If you have an account, you will receive an OTP to confirm"
 
+  @send_otp_captcha_actions ["register", "resend", "reset_password"]
+
   @doc false
   @spec create(Conn.t(), map()) :: Conn.t()
   def create(conn, %{"user" => user_params}) do
@@ -124,57 +126,57 @@ defmodule GlificWeb.API.V1.RegistrationController do
   end
 
   @doc """
-  verifying google captcha only when token is passed
+  Sends a registration or password-reset OTP. Callers who are not signed in must pass a captcha token.
   """
   @spec send_otp(Conn.t(), map()) :: Conn.t()
   def send_otp(
         conn,
-        %{"user" => %{"token" => token, "registration" => "true", "phone" => phone}} =
-          _user_params
+        %{"user" => %{"phone" => phone, "registration" => registration} = user_params}
       ) do
-    case Glific.verify_google_captcha(token) do
-      {:ok, "success"} ->
-        send_otp(conn, %{"user" => %{"phone" => phone, "registration" => "true"}})
+    with :ok <- check_otp_rate_limit(conn),
+         :ok <- check_captcha(conn, registration, user_params["token"]) do
+      organization_id = conn.assigns[:organization_id]
+      build_context(organization_id)
 
-      {:error, error} ->
-        send_otp_error(conn, error)
-    end
-  end
+      case registration do
+        "true" ->
+          handle_registration_otp(conn, organization_id, phone)
 
-  def send_otp(
-        conn,
-        %{"user" => %{"phone" => phone, "registration" => registration}} = _user_params
-      ) do
-    case check_otp_rate_limit(conn) do
-      :ok ->
-        organization_id = conn.assigns[:organization_id]
-        build_context(organization_id)
-
-        case registration do
-          "true" ->
-            handle_registration_otp(conn, organization_id, phone)
-
-          "false" ->
-            handle_non_registration_otp(conn, organization_id, phone)
-        end
-
-      {:error, message} ->
+        "false" ->
+          handle_non_registration_otp(conn, organization_id, phone)
+      end
+    else
+      {:error, :rate_limited} ->
         conn
         |> put_status(429)
-        |> json(%{error: %{status: 429, message: message}})
+        |> json(%{
+          error: %{status: 429, message: "An OTP was just sent. Please try again in 30 seconds."}
+        })
+
+      {:error, message} ->
+        send_otp_error(conn, message)
     end
   end
 
   # Allow at most `count` OTP requests per client IP within `scale_ms` (configurable; production
-  # defaults to one request per 30 seconds) to prevent OTP spamming.
-  @spec check_otp_rate_limit(Conn.t()) :: :ok | {:error, String.t()}
+  # defaults to one request per 30 seconds) to prevent OTP spamming. Checked before the captcha so
+  # a flood of requests does not spend the captcha verification quota.
+  @spec check_otp_rate_limit(Conn.t()) :: :ok | {:error, :rate_limited}
   defp check_otp_rate_limit(conn) do
-    key = "send_otp:#{GlificWeb.Tenants.remote_ip(conn)}"
+    Glific.RateLimit.check(:rate_limit_api_otp, "send_otp:#{GlificWeb.Tenants.remote_ip(conn)}")
+  end
 
-    case Glific.RateLimit.check(:rate_limit_api_otp, key) do
-      :ok -> :ok
-      {:error, :rate_limited} -> {:error, "An OTP was just sent. Please try again in 30 seconds."}
-    end
+  # A signed-in user asks for this OTP to change their own password, from pages that load no captcha.
+  @spec check_captcha(Conn.t(), String.t(), String.t() | nil) :: :ok | {:error, String.t()}
+  defp check_captcha(conn, "false", token) do
+    if Pow.Plug.current_user(conn), do: :ok, else: verify_captcha(token)
+  end
+
+  defp check_captcha(_conn, _registration, token), do: verify_captcha(token)
+
+  @spec verify_captcha(String.t() | nil) :: :ok | {:error, String.t()}
+  defp verify_captcha(token) do
+    with {:ok, _} <- Glific.verify_google_captcha(token, @send_otp_captcha_actions), do: :ok
   end
 
   defp handle_registration_otp(conn, organization_id, phone) do
