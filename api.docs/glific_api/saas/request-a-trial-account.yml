@@ -18,6 +18,8 @@ http:
       }
 
 docs: |
+  **Switched off for now:** this route is disabled and returns 404.
+
   Records a visitor who wants a trial account and mails them a one-time code. The visitor then
   sends the code to **Allocate a trial account**.
 

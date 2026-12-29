@@ -93,10 +93,9 @@ defmodule GlificWeb.Router do
     post("/session/renew", SessionController, :renew)
     post("/session/name", SessionController, :name)
     post("/session/tracker", SessionController, :tracker)
-    post("/onboard/setup", OnboardController, :setup)
-    post("/onboard/reachout", OnboardController, :reachout)
-    post("/trial/allocate-account", TrialAccountController, :trial)
-    post("/trial/create-trial-user", TrialUsersController, :create_trial_user)
+    # Trial sign-up is switched off for now; uncomment these routes to bring it back.
+    # post("/trial/allocate-account", TrialAccountController, :trial)
+    # post("/trial/create-trial-user", TrialUsersController, :create_trial_user)
   end
 
   scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do

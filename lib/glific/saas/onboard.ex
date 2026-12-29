@@ -106,31 +106,6 @@ defmodule Glific.Saas.Onboard do
 
   defp generate_shortcode(_org_name, shortcode), do: shortcode
 
-  @doc """
-  Send the queries to support mail
-  """
-  @spec reachout(map()) :: map()
-  def reachout(params) do
-    %{is_valid: true, messages: %{}}
-    |> Queries.validate_reachout_details(params)
-    |> notify_user_queries(params)
-  end
-
-  @doc """
-  Returns the ip of client
-
-  conn - Plug.Conn object
-  """
-  @spec get_client_ip(Plug.Conn.t()) :: String.t()
-  def get_client_ip(conn) do
-    Plug.Conn.get_req_header(conn, "x-forwarded-for")
-    |> List.first()
-    |> case do
-      nil -> conn.remote_ip |> :inet_parse.ntoa() |> to_string()
-      forwaded_ips -> String.split(forwaded_ips, ",") |> Enum.map(&String.trim/1) |> List.first()
-    end
-  end
-
   @spec add_map(map(), atom(), any()) :: map()
   defp add_map(map, _key, nil), do: map
   defp add_map(map, key, value), do: Map.put(map, key, value)
@@ -274,30 +249,6 @@ defmodule Glific.Saas.Onboard do
       {1, _} -> {:ok, "User was successfully updated"}
       err -> {:error, "Error updating password due to #{Glific.SafeLog.safe_inspect(err)}"}
     end
-  end
-
-  @spec notify_user_queries(map(), map()) :: map()
-  defp notify_user_queries(%{is_valid: false} = results, _params), do: results
-
-  defp notify_user_queries(results, params) do
-    org = Saas.organization_id() |> Partners.get_organization!()
-
-    NewPartnerOnboardedMail.user_query_mail(params, org)
-    |> Mailer.send(%{
-      category: "onboard_ngo_query",
-      organization_id: org.id
-    })
-    |> case do
-      {:ok, _} ->
-        results
-
-      error ->
-        Glific.log_error(
-          "Error sending NGO reachout query email #{Glific.SafeLog.safe_inspect(error)} for org: #{Glific.SafeLog.safe_inspect(org.id)}"
-        )
-    end
-
-    results
   end
 
   defp setup_kaapi_for_organization(organization) do
