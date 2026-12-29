@@ -392,3 +392,8 @@ end
 config :req_llm,
   anthropic_api_key: env!("ANTHROPIC_API_KEY", :string, nil),
   openai_api_key: env!("OPENAI_API_KEY", :string, nil)
+
+config :posthog,
+  enable: true,
+  api_key: env!("POSTHOG_API_KEY", :string, nil),
+  api_url: env!("POSTHOG_API_URL", :string, "https://us.i.posthog.com")
