@@ -24,7 +24,7 @@ defmodule GlificWeb.Schema.GuardrailTypes do
   object :guardrail_queries do
     @desc "List guardrail validator types and their config JSON schemas"
     field :guardrail_validators, :guardrail_validators_result do
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       middleware(RequireFeatureFlag, {:is_ai_guardrail_enabled, "AI Guardrails"})
       resolve(&Resolvers.Guardrails.list_guardrail_validators/3)
     end

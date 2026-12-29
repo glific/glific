@@ -44,8 +44,7 @@ docs:
     **Clone an assistant** also runs in the background, as a job; it reports through
     `cloneStatus` and a notification rather than a subscription.
 
-    Every operation here needs the manager role, except the two subscriptions, which need
-    staff.
+    Every operation here needs the manager role.
 
     Related folders: **Assistant Chat** (try an assistant out), **AI Evaluations** (score a
     config version against a golden QA set), **Guardrails** (validators to put in

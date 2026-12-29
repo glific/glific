@@ -34,7 +34,7 @@ graphql:
 docs: |
   Returns one certificate template by ID.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -68,4 +68,4 @@ docs: |
   - The template does not exist in the organization: `errors` is
     `[{ "key": "Elixir.Glific.Certificates.CertificateTemplate", "message": "Resource not found" }]`
     and `certificateTemplate` is `null`.
-  - A user without the staff role gets a top-level `Unauthorized` error.
+  - A user without the manager role gets a top-level `Unauthorized` error.

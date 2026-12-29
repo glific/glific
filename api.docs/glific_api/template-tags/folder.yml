@@ -12,7 +12,7 @@ docs:
     separate from a template's single `tag` field (set with `tagId` on the template).
 
     There are no queries here; read a template's tags through the template. Both mutations need
-    the staff role.
+    the manager role.
 
     Related: **Tags** (defining tags), **Session Templates**.
   type: text/markdown

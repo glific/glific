@@ -38,7 +38,7 @@ docs: |
   Adds and removes several tags on one template in a single call. Tags that fail to attach
   (for example an unknown tag ID) are skipped silently.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -83,5 +83,5 @@ docs: |
 
   ## Errors
 
-  This mutation's result has no `errors` field. A user without the staff role gets a
+  This mutation's result has no `errors` field. A user without the manager role gets a
   top-level `Unauthorized` error.

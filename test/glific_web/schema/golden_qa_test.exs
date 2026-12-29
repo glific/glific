@@ -21,7 +21,7 @@ defmodule GlificWeb.Schema.GoldenQATest do
   )
 
   test "goldenQas returns totalItems for each dataset", %{
-    staff: user,
+    manager: user,
     organization_id: organization_id
   } do
     golden_qa =
@@ -42,7 +42,7 @@ defmodule GlificWeb.Schema.GoldenQATest do
   end
 
   test "goldenQa returns every declared field off the record", %{
-    staff: user,
+    manager: user,
     organization_id: organization_id
   } do
     golden_qa =

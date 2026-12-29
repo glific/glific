@@ -37,7 +37,7 @@ docs: |
   Groups no longer returned by Maytapi are not deleted. Failures for a single phone's groups
   are skipped, and the sync still reports success.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -65,4 +65,4 @@ docs: |
     their statuses are still refreshed.
   - Maytapi fails to list the phones: its message, or `WhatsApp couldn't complete this action
     right now. Please try again in a moment.`
-  - A user without the staff role gets `Unauthorized`.
+  - A user without the manager role gets `Unauthorized`.
