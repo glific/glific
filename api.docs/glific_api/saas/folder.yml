@@ -11,7 +11,8 @@ docs:
     - **Request a trial account** and **Allocate a trial account** give a visitor one of the
       pre-created trial organizations for 14 days, after an email OTP.
 
-    Trial sign-up is switched off for now: both endpoints return 404 until it is turned back on.
+    Trial sign-up is switched off for now: both routes are removed until it is turned back on, so
+    requests to them fail.
 
     Mails are sent from the SaaS admin organization configured on the server.
   type: text/markdown
