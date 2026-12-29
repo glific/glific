@@ -4,9 +4,9 @@ defmodule Glific.Providers.Web.Upload do
 
   The web channel now uploads straight into the organization's own GCS bucket via a pre-signed
   PUT URL (`Glific.GCS.SignedUrl`) — Glific itself never sees the bytes. This module is what is
-  left once that upload is done: deriving the extension a signed object is named with, and
-  checking that a URL a `new_media_message` socket event claims is one the organization's own
-  bucket (or, in dev/test, the local-disk fallback) could actually have produced.
+  left once that upload is done: naming the object a signed PUT writes, and
+  checking that a URL a `new_media_message` socket event claims is an upload issued to that contact
+  (or, in dev/test, the local-disk fallback).
   """
 
   alias Glific.GCS
@@ -38,6 +38,18 @@ defmodule Glific.Providers.Web.Upload do
     do: {:error, "media upload failed: missing content type"}
 
   @doc """
+  The object name for a new upload by `contact_id`: a fresh UUID in the contact's own folder.
+  """
+  @spec object_name(non_neg_integer(), String.t()) :: String.t()
+  def object_name(contact_id, extension),
+    do: "#{contact_folder(contact_id)}#{Ecto.UUID.generate()}.#{extension}"
+
+  # Under waffle's default `uploads` storage dir, so web media inherits the bucket's existing
+  # lifecycle rules and access grants.
+  @spec contact_folder(non_neg_integer()) :: String.t()
+  defp contact_folder(contact_id), do: "uploads/webchat/#{contact_id}/"
+
+  @doc """
   The GCS bucket and object name a previously-issued GCS URL points at, or `:error` if `url`
   isn't one of the organization's own GCS objects (this never matches a local-fallback URL,
   which has no bucket/object to look up).
@@ -58,17 +70,22 @@ defmodule Glific.Providers.Web.Upload do
   def gcs_object(_organization_id, _url), do: :error
 
   @doc """
-  Whether `url` is one this module itself issued for `organization_id` — a GCS object under the
-  organization's own bucket, or a locally-served upload under its own org directory.
+  Whether `url` is an upload this module issued to `contact_id` of `organization_id`: an object
+  named by `object_name/2` in that contact's folder of the organization's own bucket, or a
+  locally-served upload under the organization's own directory.
 
-  A raw client can push any URL into the `new_media_message` socket event; without this check
-  it becomes a message the staff inbox renders and an admin clicks.
+  A raw client can push any URL into the `new_media_message` socket event. Accepting any object in
+  the bucket would let a contact claim another contact's file and get a signed link to it back in
+  their history, so the object must sit in the contact's own folder with the exact issued name.
   """
-  @spec issued_url?(non_neg_integer(), String.t()) :: boolean()
-  def issued_url?(organization_id, url) when is_binary(url) do
+  @spec issued_url?(non_neg_integer(), non_neg_integer(), String.t()) :: boolean()
+  def issued_url?(organization_id, contact_id, url) when is_binary(url) do
     case URI.parse(url) do
-      %URI{scheme: scheme, host: @gcs_host, path: path} when scheme in ["http", "https"] ->
-        gcs_url?(organization_id, path)
+      %URI{scheme: scheme, host: @gcs_host} when scheme in ["http", "https"] ->
+        case gcs_object(organization_id, url) do
+          {:ok, _bucket, object_name} -> issued_object_name?(contact_id, object_name)
+          :error -> false
+        end
 
       %URI{scheme: scheme, host: host, path: path} when scheme in ["http", "https"] ->
         local_url?(organization_id, host, path)
@@ -78,13 +95,19 @@ defmodule Glific.Providers.Web.Upload do
     end
   end
 
-  def issued_url?(_organization_id, _url), do: false
+  def issued_url?(_organization_id, _contact_id, _url), do: false
 
-  @spec gcs_url?(non_neg_integer(), String.t() | nil) :: boolean()
-  defp gcs_url?(organization_id, path) do
-    case GCS.bucket_name(organization_id) do
-      nil -> false
-      bucket -> String.starts_with?(path || "", "/#{bucket}/")
+  @spec issued_object_name?(non_neg_integer(), String.t()) :: boolean()
+  defp issued_object_name?(contact_id, object_name) do
+    prefix = contact_folder(contact_id)
+
+    with true <- String.starts_with?(object_name, prefix),
+         [uuid, extension] <-
+           object_name |> String.replace_prefix(prefix, "") |> String.split(".", parts: 2),
+         {:ok, _uuid} <- Ecto.UUID.cast(uuid) do
+      Regex.match?(~r/\A[a-z0-9]+\z/, extension)
+    else
+      _ -> false
     end
   end
 

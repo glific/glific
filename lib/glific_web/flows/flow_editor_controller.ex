@@ -20,6 +20,7 @@ defmodule GlificWeb.Flows.FlowEditorController do
     Flows.FlowCount,
     Flows.FlowLabel,
     GCS.GcsWorker,
+    GCS.MediaUrl,
     Groups,
     Partners,
     Repo,
@@ -29,6 +30,8 @@ defmodule GlificWeb.Flows.FlowEditorController do
     Templates.InteractiveTemplates,
     Users.User
   }
+
+  alias GlificWeb.Schema.Middleware.Authorize
 
   defp set_appsignal_namespace(conn, _params) do
     # Configures all actions in this controller to report
@@ -568,11 +571,34 @@ defmodule GlificWeb.Flows.FlowEditorController do
   end
 
   @doc """
-    Validate media to send as attachment
+    Validate media to send as attachment, with a signed `preview_url` for showing valid media
   """
   @spec validate_media(Plug.Conn.t(), nil | maybe_improper_list | map) :: Plug.Conn.t()
   def validate_media(conn, params) do
-    json(conn, Glific.Messages.validate_media(params["url"], params["type"]))
+    params["url"]
+    |> Glific.Messages.validate_media(params["type"])
+    |> add_preview_url(params["url"], conn.assigns[:organization_id], conn.assigns[:current_user])
+    |> then(&json(conn, &1))
+  end
+
+  # Editors keep the stored URL in their form and show this one, so a private bucket file
+  # can be previewed before it is saved. A preview is a read link, so it needs the same role
+  # as reading media through GraphQL.
+  @spec add_preview_url(map(), String.t(), non_neg_integer(), map() | nil) :: map()
+  defp add_preview_url(%{is_valid: true} = result, url, organization_id, %{roles: roles})
+       when is_list(roles) do
+    if Authorize.valid_role?(roles, :staff),
+      do: Map.put(result, :preview_url, preview_url(url, organization_id)),
+      else: result
+  end
+
+  defp add_preview_url(result, _url, _organization_id, _user), do: result
+
+  @spec preview_url(String.t(), non_neg_integer()) :: String.t()
+  defp preview_url(url, organization_id) do
+    url
+    |> MediaUrl.unsign(organization_id)
+    |> MediaUrl.sign(organization_id, expires_in: MediaUrl.display_expires_in())
   end
 
   @doc false

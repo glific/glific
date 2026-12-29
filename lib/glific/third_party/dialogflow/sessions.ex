@@ -10,6 +10,7 @@ defmodule Glific.Dialogflow.Sessions do
     Dialogflow.SessionWorker,
     Flows.FlowContext,
     GCS.GcsWorker,
+    GCS.MediaUrl,
     Messages,
     Messages.Message,
     Repo
@@ -69,17 +70,24 @@ defmodule Glific.Dialogflow.Sessions do
       }
     }
 
-  defp request_body(%{type: "audio"} = message, language),
-    do: %{
-      queryInput: %{
-        audioConfig: %{
-          audioEncoding: "AUDIO_ENCODING_OGG_OPUS",
-          sampleRateHertz: 16_000,
-          languageCode: language
+  defp request_body(%{type: "audio"} = message, language) do
+    case format_audio_file(message) do
+      {:ok, audio} ->
+        %{
+          queryInput: %{
+            audioConfig: %{
+              audioEncoding: "AUDIO_ENCODING_OGG_OPUS",
+              sampleRateHertz: 16_000,
+              languageCode: language
+            }
+          },
+          inputAudio: audio
         }
-      },
-      inputAudio: format_audio_file(message)
-    }
+
+      {:error, _reason} ->
+        request_body(nil, language)
+    end
+  end
 
   defp request_body(_, _),
     do: %{
@@ -91,20 +99,19 @@ defmodule Glific.Dialogflow.Sessions do
       }
     }
 
+  @spec format_audio_file(map()) :: {:ok, String.t()} | {:error, any()}
   defp format_audio_file(message) do
-    # first retrieve the audio file as a string
-    tmp_file_name = System.tmp_dir!() <> "glific_msg_#{message.id}_media_#{message.media_id}.ogg"
+    tmp_file_name =
+      Path.join(System.tmp_dir!(), "glific_msg_#{message.id}_media_#{message.media_id}.ogg")
 
-    GcsWorker.download_file_to_temp(
-      message.source_url,
-      tmp_file_name,
-      message.organization_id
-    )
+    url = MediaUrl.sign(message.source_url, message.organization_id)
 
-    # encode the file in base64
-    tmp_file_name
-    |> File.read!()
-    |> Base.encode64()
+    with {:ok, path} <-
+           GcsWorker.download_file_to_temp(url, tmp_file_name, message.organization_id),
+         {:ok, content} <- File.read(path) do
+      File.rm(path)
+      {:ok, Base.encode64(content)}
+    end
   end
 
   @spec handle_response(tuple(), non_neg_integer, String.t()) :: :ok | {:error, :string}

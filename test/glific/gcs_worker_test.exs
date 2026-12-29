@@ -7,6 +7,7 @@ defmodule Glific.GcsWorkerTest do
   use GlificWeb.ConnCase
   use Oban.Pro.Testing, repo: Glific.Repo
   import Mock
+  require Logger
   import Ecto.Query
 
   alias Glific.{
@@ -119,6 +120,24 @@ defmodule Glific.GcsWorkerTest do
       assert url ==
                "https://storage.googleapis.com/mock-bucket/outbound/2026-48/SAAS%20Admin/abc.mp4"
     end
+  end
+
+  test "download_file_to_temp/3 keeps the URL's query string out of the log", attrs do
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
+    path = Path.join(System.tmp_dir!(), "gcs-download-#{System.unique_integer([:positive])}.png")
+    url = "https://storage.googleapis.com/mock-bucket/a.png?X-Goog-Signature=secret"
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info], fn ->
+        assert {:ok, ^path} = GcsWorker.download_file_to_temp(url, path, attrs.organization_id)
+      end)
+
+    File.rm(path)
+    assert log =~ "url: https://storage.googleapis.com/mock-bucket/a.png"
+    refute log =~ "X-Goog-Signature"
   end
 
   test "perform_periodic/2, queuing only media_ids not older than 7 days", attrs do
