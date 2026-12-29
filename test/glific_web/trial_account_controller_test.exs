@@ -5,6 +5,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
 
   alias Glific.{
     AccessControl.Role,
+    AccessControl.UserRole,
     Contacts.Contact,
     Mails.MailLog,
     OTP,
@@ -102,7 +103,17 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert user != nil
       assert user.name == "Test User"
       assert user.contact_id == contact.id
-      assert user.roles == [:admin]
+      assert user.roles == [:staff]
+
+      assert [%Role{label: "Staff"}] =
+               Repo.all(
+                 from(r in Role,
+                   join: ur in UserRole,
+                   on: ur.role_id == r.id,
+                   where: ur.user_id == ^user.id
+                 ),
+                 skip_organization_id: true
+               )
     end
 
     test "sends emails to trial user and biz dev on successfully assigning trial account", %{
@@ -359,7 +370,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert org_before.trial_expiration_date == nil
 
       Repo.delete_all(
-        from(r in Role, where: r.label == "Admin" and r.organization_id == ^trial_org_1.id),
+        from(r in Role, where: r.label == "Staff" and r.organization_id == ^trial_org_1.id),
         skip_organization_id: true
       )
 

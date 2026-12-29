@@ -187,7 +187,7 @@ defmodule GlificWeb.API.V1.TrialAccountController do
       phone: phone,
       password: params["password"],
       confirm_password: params["password"],
-      roles: ["admin"],
+      roles: ["staff"],
       organization_id: organization.id,
       language_id: organization.default_language_id,
       last_login_at: nil,
@@ -199,15 +199,15 @@ defmodule GlificWeb.API.V1.TrialAccountController do
          {:ok, role} <-
            Repo.fetch_by(
              Role,
-             %{label: "Admin", organization_id: organization.id},
+             %{label: "Staff", organization_id: organization.id},
              skip_organization_id: true
-           ) do
-      UserRole.create_user_role(%{
-        role_id: role.id,
-        user_id: user.id,
-        organization_id: organization.id
-      })
-
+           ),
+         {:ok, _user_role} <-
+           UserRole.create_user_role(%{
+             role_id: role.id,
+             user_id: user.id,
+             organization_id: organization.id
+           }) do
       {:ok, user}
     end
   end
