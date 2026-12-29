@@ -35,7 +35,7 @@ defmodule Glific.Users.LoginCode do
   @spec exempt?(User.t()) :: boolean()
   defp exempt?(user) do
     cond do
-      FunWithFlags.enabled?(@exempt_flag, for: user) ->
+      Flags.get_flag_enabled(@exempt_flag, user) ->
         log_exemption(user, "user")
 
       Flags.get_flag_enabled(@exempt_flag, %{id: user.organization_id}) ->

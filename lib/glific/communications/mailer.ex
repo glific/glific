@@ -28,10 +28,29 @@ defmodule Glific.Communications.Mailer do
   @spec handle_event(list(), any(), any(), any()) :: any()
   def handle_event([:swoosh, _action, event], _measurement, meta, _config)
       when event in [:exception] do
-    Logger.error("Error while sending the mail: #{Glific.SafeLog.safe_inspect(meta)}")
+    Logger.error("Error while sending the mail: #{loggable_meta(meta)}")
   end
 
   def handle_event(_, _, _, _), do: nil
+
+  # A body can carry a credential, and a stacktrace entry can hold the mail as a call argument.
+  @spec loggable_meta(map()) :: String.t()
+  defp loggable_meta(meta) do
+    meta
+    |> Map.replace_lazy(:email, &without_body/1)
+    |> Map.replace_lazy(:emails, fn mails -> Enum.map(mails, &without_body/1) end)
+    |> Map.replace_lazy(:stacktrace, fn entries -> Enum.map(entries, &without_arguments/1) end)
+    |> Glific.SafeLog.safe_inspect()
+  end
+
+  @spec without_body(Swoosh.Email.t()) :: Swoosh.Email.t()
+  defp without_body(mail), do: %{mail | text_body: nil, html_body: nil}
+
+  @spec without_arguments(tuple()) :: tuple()
+  defp without_arguments({module, function, arguments, location}) when is_list(arguments),
+    do: {module, function, length(arguments), location}
+
+  defp without_arguments(entry), do: entry
 
   @doc """
   Default sender for all the emails

@@ -135,17 +135,25 @@ defmodule GlificWeb.API.V1.SessionController do
   defp sign_mfa_token(conn, user) do
     Phoenix.Token.sign(conn, @mfa_token_salt, %{
       user_id: user.id,
-      organization_id: user.organization_id
+      organization_id: user.organization_id,
+      password_fingerprint: password_fingerprint(user)
     })
   end
+
+  # Ends a pending login when the password changes. Token payloads are readable, so the stored hash
+  # itself stays out of them.
+  @spec password_fingerprint(User.t()) :: binary()
+  defp password_fingerprint(user), do: :crypto.hash(:sha256, user.password_hash)
 
   @spec fetch_mfa_user(Conn.t(), any()) :: {:ok, User.t()} | {:error, :invalid_token}
   defp fetch_mfa_user(conn, mfa_token) when is_binary(mfa_token) do
     organization_id = conn.assigns[:organization_id]
 
-    with {:ok, %{user_id: user_id, organization_id: ^organization_id}} <-
+    with {:ok, %{organization_id: ^organization_id} = claims} <-
            Phoenix.Token.verify(conn, @mfa_token_salt, mfa_token, max_age: @mfa_token_max_age),
-         {:ok, user} <- Repo.fetch_by(User, %{id: user_id, organization_id: organization_id}) do
+         {:ok, user} <-
+           Repo.fetch_by(User, %{id: claims.user_id, organization_id: organization_id}),
+         true <- claims.password_fingerprint == password_fingerprint(user) do
       {:ok, user}
     else
       _ -> {:error, :invalid_token}

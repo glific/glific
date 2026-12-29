@@ -5,15 +5,16 @@ defmodule Glific.Scripts.LoginCodeReadiness do
   ## Run from IEx (`gigalixir remote_console`)
 
       iex> Glific.Scripts.LoginCodeReadiness.report()
-      [%{organization_id: 5, template: :missing, user_ids_at_risk: [12, 40]}]
+      [%{organization_id: 5, has_balance: true, template: :missing, user_ids_at_risk: [12, 40]}]
 
       # a single organization
       iex> Glific.Scripts.LoginCodeReadiness.check(5)
-      %{organization_id: 5, template: :ok, user_ids_at_risk: []}
+      %{organization_id: 5, has_balance: true, template: :ok, user_ids_at_risk: []}
 
   `template` is `:ok`, `:missing` or `:unusable` for the organization's `verify_otp` template. A
-  user is at risk when they have no email and their WhatsApp contact cannot be messaged, which
-  leaves only the fallback through the SaaS organization's number.
+  user is at risk when they have no email and either the organization has no Gupshup balance or
+  their WhatsApp contact cannot be messaged, which leaves only the fallback through the SaaS
+  organization's number.
   """
 
   import Ecto.Query
@@ -27,6 +28,7 @@ defmodule Glific.Scripts.LoginCodeReadiness do
 
   @type result :: %{
           organization_id: non_neg_integer(),
+          has_balance: boolean(),
           template: :ok | :missing | :unusable,
           user_ids_at_risk: [non_neg_integer()]
         }
@@ -47,11 +49,13 @@ defmodule Glific.Scripts.LoginCodeReadiness do
   @spec check(non_neg_integer()) :: result()
   def check(organization_id) do
     Repo.put_process_state(organization_id)
+    has_balance = WhatsApp.has_balance?(organization_id)
 
     %{
       organization_id: organization_id,
+      has_balance: has_balance,
       template: template_status(organization_id),
-      user_ids_at_risk: user_ids_at_risk(organization_id)
+      user_ids_at_risk: user_ids_at_risk(organization_id, has_balance)
     }
   end
 
@@ -66,14 +70,14 @@ defmodule Glific.Scripts.LoginCodeReadiness do
     end
   end
 
-  @spec user_ids_at_risk(non_neg_integer()) :: [non_neg_integer()]
-  defp user_ids_at_risk(organization_id) do
+  @spec user_ids_at_risk(non_neg_integer(), boolean()) :: [non_neg_integer()]
+  defp user_ids_at_risk(organization_id, has_balance) do
     User
     |> where([u], u.organization_id == ^organization_id)
     |> where([u], is_nil(u.email) or u.email == "")
     |> order_by([u], u.id)
     |> Repo.all()
-    |> Enum.reject(&reachable?/1)
+    |> Enum.reject(&(has_balance and reachable?(&1)))
     |> Enum.map(& &1.id)
   end
 

@@ -7,15 +7,27 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
   import Swoosh.TestAssertions
 
   alias FunWithFlags.Store.Cache
+  alias Glific.Contacts
+  alias Glific.Contacts.Contact
   alias Glific.Fixtures
   alias Glific.Mails.MailLog
   alias Glific.Messages
   alias Glific.OTP
+  alias Glific.OTP.WhatsApp
   alias Glific.Partners
   alias Glific.Repo
   alias Glific.Seeds.SeedsDev
+  alias Glific.Users
   alias Glific.Users.LoginCode
   alias Glific.Users.User
+
+  defmodule RaisingAdapter do
+    @moduledoc false
+    use Swoosh.Adapter
+
+    @impl true
+    def deliver(_mail, _config), do: raise("mail adapter crashed")
+  end
 
   @password "Secret12345!"
 
@@ -215,6 +227,71 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
       assert_receive {:sent_from, saas_organization_id}
       assert saas_organization_id == saas_organization.id
     end
+
+    test "a crashing mail adapter does not log the code", %{conn: conn, user: user} do
+      put_env(Glific.Communications.Mailer, adapter: RaisingAdapter)
+      level = Logger.level()
+      Logger.configure(level: :error)
+      on_exit(fn -> Logger.configure(level: level) end)
+      test_pid = self()
+
+      log =
+        with_mock Messages, [:passthrough],
+          send_verification_code: fn _contact, code ->
+            send(test_pid, {:whatsapp_code, code})
+            {:ok, :sent}
+          end do
+          capture_log(fn ->
+            assert json_response(login(conn, user), 200)["data"]["sent_to"] == ["whatsapp"]
+          end)
+        end
+
+      assert_receive {:whatsapp_code, code}
+      assert log =~ "Error while sending the mail"
+      assert log =~ "mail adapter crashed"
+      refute log =~ code
+    end
+
+    test "a contact that cannot be saved is logged without its phone", %{user: user} do
+      level = Logger.level()
+      Logger.configure(level: :error)
+      on_exit(fn -> Logger.configure(level: level) end)
+      mock_provider(400)
+      saas_organization = Fixtures.organization_fixture(%{shortcode: "saas-refused"})
+
+      changeset =
+        %Contact{}
+        |> Ecto.Changeset.change(phone: user.phone)
+        |> Ecto.Changeset.add_error(:phone, "could not be saved")
+
+      log =
+        with_mocks [
+          {Glific.Partners.Saas, [:passthrough], organization_id: fn -> saas_organization.id end},
+          {Contacts, [:passthrough],
+           contact_opted_in: fn _channel, _phone, _attrs, _opts -> {:error, changeset} end}
+        ] do
+          capture_log(fn -> assert {:ok, ["email"]} = LoginCode.send(user) end)
+        end
+
+      assert log =~ "could not be saved"
+      refute log =~ user.phone
+    end
+
+    test "the SaaS contact is separate from the organization's own", %{contact: contact} do
+      saas_organization = Fixtures.organization_fixture(%{shortcode: "saas-contact"})
+      Partners.organization(saas_organization.id)
+      Repo.put_process_state(contact.organization_id)
+
+      with_mock Glific.Partners.Saas, [:passthrough],
+        organization_id: fn -> saas_organization.id end do
+        assert {:ok, saas_contact} = WhatsApp.saas_contact(contact.phone)
+        assert saas_contact.organization_id == saas_organization.id
+        assert saas_contact.id != contact.id
+      end
+
+      unchanged = Repo.get!(Contact, contact.id, skip_organization_id: true)
+      assert unchanged.organization_id == contact.organization_id
+    end
   end
 
   describe "verify_otp/2" do
@@ -284,6 +361,20 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
 
       assert conn |> verify(mfa_token, code) |> json_response(403)
       assert conn |> resend(mfa_token) |> json_response(403)
+    end
+
+    test "refuses a token issued before a password change", %{conn: conn, user: user} do
+      mfa_token = mfa_token(conn, user)
+      code = emailed_code()
+
+      {:ok, _user} =
+        Users.update_user(user, %{
+          password: "Changed12345!",
+          password_confirmation: "Changed12345!"
+        })
+
+      assert conn |> verify(mfa_token, code) |> json_response(401)
+      assert conn |> resend(mfa_token) |> json_response(401)
     end
 
     test "limits attempts across codes", %{conn: conn, user: user} do

@@ -18,9 +18,17 @@ defmodule Glific.OTP.WhatsApp do
   @doc "Returns the contact to send to: the given one, or its SaaS counterpart when the organization has no balance."
   @spec delivery_contact(Contact.t()) :: {:ok, Contact.t()} | {:error, any()}
   def delivery_contact(contact) do
-    case PartnerAPI.get_balance(contact.organization_id) do
-      {:ok, %{"balance" => balance}} when balance > 0 -> {:ok, contact}
-      _ -> saas_contact(contact.phone)
+    if has_balance?(contact.organization_id),
+      do: {:ok, contact},
+      else: saas_contact(contact.phone)
+  end
+
+  @doc "Whether the organization has the Gupshup balance to send for itself."
+  @spec has_balance?(non_neg_integer()) :: boolean()
+  def has_balance?(organization_id) do
+    case PartnerAPI.get_balance(organization_id) do
+      {:ok, %{"balance" => balance}} when balance > 0 -> true
+      _ -> false
     end
   end
 
