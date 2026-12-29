@@ -103,9 +103,9 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert user != nil
       assert user.name == "Test User"
       assert user.contact_id == contact.id
-      assert user.roles == [:staff]
+      assert user.roles == [:manager]
 
-      assert [%Role{label: "Staff"}] =
+      assert [%Role{label: "Manager"}] =
                Repo.all(
                  from(r in Role,
                    join: ur in UserRole,
@@ -370,7 +370,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert org_before.trial_expiration_date == nil
 
       Repo.delete_all(
-        from(r in Role, where: r.label == "Staff" and r.organization_id == ^trial_org_1.id),
+        from(r in Role, where: r.label == "Manager" and r.organization_id == ^trial_org_1.id),
         skip_organization_id: true
       )
 
