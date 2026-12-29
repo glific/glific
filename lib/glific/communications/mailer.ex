@@ -14,7 +14,8 @@ defmodule Glific.Communications.Mailer do
   """
 
   @doc """
-   Sends an email to the given recipient.
+   Sends an email to the given recipient. Pass `omit_body: true` for a mail carrying a credential,
+   to keep its body out of the mail log.
   """
   @spec send(Swoosh.Email.t(), map()) :: {:ok, term} | {:error, term}
   def send(mail, %{category: _category, organization_id: _organization_id} = attrs) do
@@ -126,17 +127,27 @@ defmodule Glific.Communications.Mailer do
     end
   end
 
+  @spec loggable_content(Swoosh.Email.t(), map()) :: String.t()
+  defp loggable_content(mail, attrs) do
+    fields = if attrs[:omit_body], do: [:text_body, :html_body], else: []
+
+    mail
+    |> Map.from_struct()
+    |> Map.drop(fields)
+    |> Glific.SafeLog.safe_inspect()
+  end
+
   defp capture_log(
          {:ok, results},
          mail,
-         %{category: category, organization_id: organization_id} = _attrs
+         %{category: category, organization_id: organization_id} = attrs
        ) do
     {:ok, _} =
       %{
         category: category,
         organization_id: organization_id,
         status: "sent",
-        content: %{data: "#{Glific.SafeLog.safe_inspect(Map.from_struct(mail))}"}
+        content: %{data: loggable_content(mail, attrs)}
       }
       |> MailLog.create_mail_log()
 
@@ -146,14 +157,14 @@ defmodule Glific.Communications.Mailer do
   defp capture_log(
          {:error, error},
          mail,
-         %{category: category, organization_id: organization_id} = _attrs
+         %{category: category, organization_id: organization_id} = attrs
        ) do
     {:ok, _} =
       %{
         category: category,
         organization_id: organization_id,
         status: "error",
-        content: %{data: "#{Glific.SafeLog.safe_inspect(Map.from_struct(mail))}"},
+        content: %{data: loggable_content(mail, attrs)},
         error: "error while sending the mail. #{Glific.SafeLog.safe_inspect(error)}"
       }
       |> MailLog.create_mail_log()

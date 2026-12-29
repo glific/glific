@@ -28,12 +28,14 @@ defmodule Glific.OTP do
   * `:trial` — codes emailed to the address supplied in a trial signup request.
   * `:web_channel` — codes delivered over WhatsApp to a beneficiary signing in to the browser
     widget.
+  * `:login` — codes delivered over WhatsApp and email to a staff user who has entered their
+    password.
   """
-  @type scope :: :auth | :trial | :web_channel
+  @type scope :: :auth | :trial | :web_channel | :login
 
   @type verification_error :: :attempt_blocked | :code_expired | :does_not_exist | :incorrect_code
 
-  @scopes [:auth, :trial, :web_channel]
+  @scopes [:auth, :trial, :web_channel, :login]
   @default_attempts_before_timeout 5
   @default_rate_limit_timeout 60
 

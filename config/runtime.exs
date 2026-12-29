@@ -109,6 +109,11 @@ config :glific,
   # Sign-in attempts per organization and phone, so spreading guesses across addresses buys
   # nothing.
   rate_limit_api_login_phone: rate_limit.("RATE_LIMIT_API_LOGIN_PHONE", 60_000, 60),
+  # Login codes sent, per organization and phone.
+  rate_limit_api_login_code_send: rate_limit.("RATE_LIMIT_API_LOGIN_CODE_SEND", 30_000, 1),
+  # Login codes tried, per organization and phone. A new code resets the per-code attempt count, so
+  # this is what bounds guessing across codes.
+  rate_limit_api_login_code_verify: rate_limit.("RATE_LIMIT_API_LOGIN_CODE_VERIFY", 600_000, 10),
   # The web channel is embedded on public sites, where a school, office or carrier NAT fronts many
   # unrelated beneficiaries on one address, so its per-address budgets are far looser.
   rate_limit_web_channel_api: rate_limit.("RATE_LIMIT_WEB_CHANNEL_API", 60_000, 1200),
@@ -132,6 +137,10 @@ config :glific,
   rate_limit_web_channel_upload_ip: rate_limit.("RATE_LIMIT_WEB_CHANNEL_UPLOAD_IP", 60_000, 60),
   rate_limit_web_channel_upload_total:
     rate_limit.("RATE_LIMIT_WEB_CHANNEL_UPLOAD_TOTAL", 60_000, 120)
+
+# On unless switched off explicitly. `:boolean!` rejects an empty value, which `:boolean` would read
+# as false.
+config :glific, :login_mfa_enabled, env!("LOGIN_MFA_ENABLED", :boolean!, true)
 
 config :glific, :bigquery_dedup_timeout_ms, env!("BIGQUERY_DEDUP_TIMEOUT_MS", :integer, 120_000)
 

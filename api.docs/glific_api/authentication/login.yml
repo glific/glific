@@ -21,7 +21,9 @@ runtime:
     - type: after-response
       code: |-
         const body = res.getBody();
-        if (body && body.data) {
+        if (body && body.data && body.data.mfa_required) {
+          bru.setEnvVar("mfa_token", body.data.mfa_token);
+        } else if (body && body.data) {
           bru.setEnvVar("auth_token", body.data.access_token);
           bru.setEnvVar("renewal_token", body.data.renewal_token);
         }
@@ -30,6 +32,11 @@ docs: |
   Logs a staff user in to the organization the request host belongs to and returns a new
   access token and renewal token. Records the login time and IP address on the user. This
   request saves the tokens into the `auth_token` and `renewal_token` environment variables.
+
+  Most users also need a one-time code. For them the correct password returns an `mfa_token`
+  instead of the session tokens, and sends a code over WhatsApp and, if the user has one, to their
+  email address. Pass both to **Verify a login code** to finish. The code step is skipped when
+  `LOGIN_MFA_ENABLED` is `false` on the server, or when the user or organization is exempt.
 
   ## Request body
 
@@ -56,6 +63,18 @@ docs: |
   }
   ```
 
+  When a code is needed, `sent_to` lists the channels that accepted it (`whatsapp`, `email`):
+
+  ```json
+  {
+    "data": {
+      "mfa_required": true,
+      "mfa_token": "SFMyNTY.g2gDdAAAAAJ3B3VzZXJfaWRhAXcPb3JnYW5pemF0aW9uX2lk.Zk3xQ1",
+      "sent_to": ["whatsapp", "email"]
+    }
+  }
+  ```
+
   ## Errors
 
   - `401`: wrong phone or password, or no `user` object in the body:
@@ -66,3 +85,6 @@ docs: |
     with every other endpoint called without a token) or login attempts for
     this phone number in this organization (more than 60 in a minute). The body is plain text,
     `Rate limit exceeded`, not JSON. Every attempt counts, including correct ones.
+  - `429`: a login code was sent to this user less than 30 seconds ago. This one is JSON:
+    `{ "error": { "status": 429, "message": "A code was just sent. Please try again in 30 seconds." } }`.
+  - `503`: the login code could not be sent over any channel.
