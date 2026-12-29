@@ -15,6 +15,7 @@ defmodule Glific.Templates.InteractiveTemplate do
 
   alias Glific.{
     Enums.InteractiveMessageType,
+    GCS.MediaUrl,
     Settings.Language
   }
 
@@ -72,6 +73,7 @@ defmodule Glific.Templates.InteractiveTemplate do
     interactive
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
+    |> unsign_media_urls()
     |> unique_constraint([:label, :type, :organization_id],
       name: :interactive_templates_label_language_id_organization_id_index
     )
@@ -81,5 +83,15 @@ defmodule Glific.Templates.InteractiveTemplate do
     |> foreign_key_constraint(:tag_id)
     |> foreign_key_constraint(:language_id)
     |> foreign_key_constraint(:organization_id)
+  end
+
+  # The editor is shown signed media URLs; one sent back on save must not be stored.
+  @spec unsign_media_urls(Ecto.Changeset.t()) :: Ecto.Changeset.t()
+  defp unsign_media_urls(changeset) do
+    organization_id = get_field(changeset, :organization_id)
+
+    Enum.reduce([:interactive_content, :translations], changeset, fn field, changeset ->
+      update_change(changeset, field, &MediaUrl.unsign_all(&1, organization_id))
+    end)
   end
 end

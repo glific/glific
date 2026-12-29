@@ -2,6 +2,7 @@ defmodule Glific.Providers.Gupshup.ApiClient do
   @moduledoc """
   Https API client to interact with Gupshup
   """
+  alias Glific.GCS.MediaUrl
   alias Glific.Providers.Gupshup.PartnerAPI
   alias Plug.Conn.Query
 
@@ -42,18 +43,16 @@ defmodule Glific.Providers.Gupshup.ApiClient do
   @spec download_media_content(String.t(), non_neg_integer()) ::
           {:ok, String.t(), String.t() | nil} | {:error, :download_failed}
   def download_media_content(audio_url, organization_id) do
-    # Using a separate client as Logger middleware throws errors
-    # if debug is not disabled since it does not handle bitstrings.
+    # A separate client with no Logger middleware: the URL can carry a signature that grants
+    # access to a private file, and Logger writes request URLs at info level.
     client =
       Tesla.client(
-        [
-          {Tesla.Middleware.Logger, debug: false},
-          {Tesla.Middleware.FormUrlencoded, encode: &Query.encode/1}
-        ] ++ Glific.get_tesla_retry_middleware()
+        [{Tesla.Middleware.FormUrlencoded, encode: &Query.encode/1}] ++
+          Glific.get_tesla_retry_middleware()
       )
 
     client
-    |> Tesla.get(audio_url)
+    |> Tesla.get(MediaUrl.sign(audio_url, organization_id, expires_in: 300))
     |> case do
       {:ok, %Tesla.Env{status: 200, body: content} = env} ->
         {:ok, Base.encode64(content), Tesla.get_header(env, "content-type")}

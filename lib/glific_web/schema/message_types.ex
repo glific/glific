@@ -80,7 +80,9 @@ defmodule GlificWeb.Schema.MessageTypes do
 
     field :send_at, :datetime
 
-    field :interactive_content, :json
+    field :interactive_content, :json do
+      resolve(&Resolvers.Messages.signed_media_content/3)
+    end
 
     # the context of this message if applicable
     # basically links to the message which the user
