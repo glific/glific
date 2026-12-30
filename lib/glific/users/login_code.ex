@@ -21,8 +21,6 @@ defmodule Glific.Users.LoginCode do
   alias Glific.SafeLog
   alias Glific.Users.User
 
-  @delivery_timeout_ms 20_000
-
   @doc "Whether the user has to enter a code after their password."
   @spec required?(User.t()) :: boolean()
   def required?(user) do
@@ -36,19 +34,15 @@ defmodule Glific.Users.LoginCode do
     exempt?
   end
 
-  @doc "Sends a new code over every channel the user has, and returns the channels that accepted it."
-  @spec send(User.t()) :: {:ok, [String.t()]} | {:error, :rate_limited | :not_delivered}
+  @doc "Sends a new code in the background over every channel the user has, and returns those channels."
+  @spec send(User.t()) :: {:ok, [String.t()]} | {:error, :rate_limited}
   def send(user) do
     with :ok <- RateLimit.check(:rate_limit_api_login_code_send, bucket("send", user)) do
       code = OTP.generate_code(:login, user.organization_id, user.phone)
+      channels = channels(user)
+      Enum.each(channels, &deliver(&1, user, code))
 
-      user
-      |> channels()
-      |> deliver(user, code)
-      |> case do
-        [] -> {:error, :not_delivered}
-        sent_to -> {:ok, sent_to}
-      end
+      {:ok, channels}
     end
   end
 
@@ -71,46 +65,26 @@ defmodule Glific.Users.LoginCode do
   defp channels(%User{email: email}) when email in [nil, ""], do: ["whatsapp"]
   defp channels(_user), do: ["whatsapp", "email"]
 
-  # Each channel has its own process: they run in parallel, and falling back to the SaaS
-  # organization changes the process's organization, which must not reach the login request.
-  @spec deliver([String.t()], User.t(), String.t()) :: [String.t()]
-  defp deliver(channels, user, code) do
-    tasks =
-      Enum.map(channels, fn channel ->
-        Glific.Task.Supervisor.async_nolink(fn ->
-          Repo.put_process_state(user.organization_id)
-          deliver_safely(channel, user, code)
-        end)
-      end)
+  @spec deliver(String.t(), User.t(), String.t()) :: DynamicSupervisor.on_start_child()
+  defp deliver(channel, user, code) do
+    Glific.Task.Supervisor.start_child(fn ->
+      Repo.put_process_state(user.organization_id)
 
-    results = Task.yield_many(tasks, timeout: @delivery_timeout_ms, on_timeout: :kill_task)
-
-    channels
-    |> Enum.zip(results)
-    |> Enum.filter(fn {channel, {_task, result}} -> delivered?(channel, user, result) end)
-    |> Enum.map(fn {channel, _result} -> channel end)
-  end
-
-  @spec delivered?(String.t(), User.t(), any()) :: boolean()
-  defp delivered?(_channel, _user, {:ok, {:ok, _response}}), do: true
-
-  defp delivered?(channel, user, result) do
-    Glific.log_error(
-      "Login code not sent over #{channel} for user_id #{user.id}: #{failure_reason(result)}"
-    )
-
-    false
+      with {:error, reason} <- deliver_safely(channel, user, code),
+           do: log_failure(channel, user, reason)
+    end)
   end
 
   # An inspected changeset would show the phone, so only its errors are logged.
-  @spec failure_reason(any()) :: String.t()
-  defp failure_reason(nil), do: "timed out"
+  @spec log_failure(String.t(), User.t(), any()) :: any()
+  defp log_failure(channel, user, %Ecto.Changeset{errors: errors}),
+    do: log_failure(channel, user, errors)
 
-  defp failure_reason({:ok, {:error, %Ecto.Changeset{errors: errors}}}),
-    do: SafeLog.safe_inspect(errors)
-
-  defp failure_reason({:ok, {:error, reason}}), do: SafeLog.safe_inspect(reason)
-  defp failure_reason({:exit, _reason}), do: "the delivery process crashed"
+  defp log_failure(channel, user, reason) do
+    Glific.log_error(
+      "Login code not sent over #{channel} for user_id #{user.id}: #{SafeLog.safe_inspect(reason)}"
+    )
+  end
 
   # A crash report prints the arguments of the failing call, which can hold the code.
   @spec deliver_safely(String.t(), User.t(), String.t()) :: {:ok, any()} | {:error, any()}

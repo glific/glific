@@ -97,7 +97,8 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
 
   defp login(conn, user, params \\ %{}) do
     user_params = Map.merge(%{"phone" => user.phone, "password" => @password}, params)
-    post(conn, Routes.api_v1_session_path(conn, :create), %{"user" => user_params})
+    path = Routes.api_v1_session_path(conn, :create)
+    await_tasks(fn -> post(conn, path, %{"user" => user_params}) end)
   end
 
   defp login_with_code(conn, user, otp), do: login(conn, user, %{"otp" => otp})
@@ -180,33 +181,9 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
 
     test "email alone is enough when WhatsApp fails", %{conn: conn, user: user} do
       mock_provider(400)
-      data = json_response(login(conn, user), 200)["data"]
+      code = request_code(conn, user)
 
-      assert data["sent_to"] == ["email"]
-      assert conn |> login_with_code(user, emailed_code()) |> json_response(200)
-    end
-
-    test "WhatsApp alone is enough when email fails", %{conn: conn, user: user} do
-      with_mock Glific.Communications.Mailer, [:passthrough],
-        send: fn _mail, _attrs -> {:error, :refused} end do
-        assert json_response(login(conn, user), 200)["data"]["sent_to"] == ["whatsapp"]
-      end
-    end
-
-    test "a delivery that raises counts as failed", %{conn: conn, user: user} do
-      with_mock Glific.Communications.Mailer, [:passthrough],
-        send: fn _mail, _attrs -> raise "mail adapter crashed" end do
-        assert json_response(login(conn, user), 200)["data"]["sent_to"] == ["whatsapp"]
-      end
-    end
-
-    test "no channel working refuses the login", %{conn: conn, user: user} do
-      user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
-      mock_provider(400)
-      conn = login(conn, user)
-
-      assert json_response(conn, 503)
-      refute conn.private[:api_access_token]
+      assert conn |> login_with_code(user, code) |> json_response(200)
     end
 
     test "falls back to the SaaS organization's number", %{user: user} do
@@ -224,7 +201,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
              else: {:error, "template not approved"}
          end}
       ] do
-        assert {:ok, ["whatsapp", "email"]} = LoginCode.send(user)
+        assert {:ok, ["whatsapp", "email"]} = await_tasks(fn -> LoginCode.send(user) end)
       end
 
       assert_receive {:sent_from, 1}
@@ -257,7 +234,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
             {:ok, :sent}
           end do
           capture_log(fn ->
-            assert json_response(login(conn, user), 200)["data"]["sent_to"] == ["whatsapp"]
+            assert conn |> login(user) |> json_response(200)
           end)
         end
 
@@ -283,7 +260,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
           {Contacts, [:passthrough],
            contact_opted_in: fn _channel, _phone, _attrs, _opts -> {:error, changeset} end}
         ] do
-          capture_log(fn -> assert {:ok, ["email"]} = LoginCode.send(user) end)
+          capture_log(fn -> await_tasks(fn -> LoginCode.send(user) end) end)
         end
 
       assert log =~ "could not be saved"

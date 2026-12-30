@@ -69,7 +69,8 @@ docs: |
   }
   ```
 
-  When a code is needed, `sent_to` lists the channels that accepted it (`whatsapp`, `email`):
+  When a code is needed, `sent_to` lists the channels it is being sent over (`whatsapp`, `email`). The code is
+  sent in the background, so a failed send is not reported here:
 
   ```json
   {
@@ -95,4 +96,3 @@ docs: |
     `{ "error": { "status": 429, "message": "Please wait 30 seconds before asking for another code." } }`.
   - `429`: more than 10 codes were tried for this user in 10 minutes. This is JSON too, with the
     message `Too many attempts. Please try again in 10 minutes.`
-  - `503`: the login code could not be sent over any channel.

@@ -97,14 +97,6 @@ defmodule GlificWeb.API.V1.SessionController do
   defp login_error(conn, :rate_limited),
     do: create_error(conn, "Please wait 30 seconds before asking for another code.", 429)
 
-  defp login_error(conn, :not_delivered) do
-    create_error(
-      conn,
-      "We could not send your login code. Please try again, or contact support@glific.org.",
-      503
-    )
-  end
-
   defp login_error(conn, :invalid_code),
     do: create_error(conn, "The code is wrong or has expired.", 400)
 
