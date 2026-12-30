@@ -25,7 +25,7 @@ docs: |
   Lists the active OpenAI models Kaapi offers, for the assistant model picker. Glific caches
   the list globally, so only the first call after the cache expires reaches Kaapi.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -80,4 +80,4 @@ docs: |
   - Kaapi can't be reached or rejects the call: the error comes back in the top-level
     `errors` array and `kaapiModels` is `null`. Without a Kaapi credential the message is
     `Kaapi is not active`.
-  - A user without the staff role gets a top-level `Unauthorized` error.
+  - A user without the manager role gets a top-level `Unauthorized` error.

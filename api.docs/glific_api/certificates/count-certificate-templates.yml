@@ -43,5 +43,4 @@ docs: |
 
   ## Errors
 
-  A user without the manager role gets a top-level `Unauthorized` error. Note that listing
-  needs only the staff role.
+  A user without the manager role gets a top-level `Unauthorized` error.

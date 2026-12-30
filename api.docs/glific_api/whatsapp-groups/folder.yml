@@ -31,8 +31,8 @@ docs:
       phone.
     - `bspId` is WhatsApp's group ID, such as `120363000000000001@g.us`.
 
-    Reading groups needs the staff role. Creating groups and changing the primary phone need
-    the admin role.
+    Reading groups needs the staff role. Syncing needs the manager role. Creating groups and
+    changing the primary phone need the admin role.
 
     Related folders: **WhatsApp Group Contacts** (members), **WhatsApp Group Collections**
     (collections of groups and the bulk primary-phone change) and **WhatsApp Managed Phones**.

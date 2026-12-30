@@ -62,7 +62,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTypes do
     @desc "Fetch the status and result of a prompt generation request by id"
     field :prompt_generation, :prompt_generation_result do
       arg(:id, non_null(:id))
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.PromptGenerator.get/3)
     end
   end
@@ -71,7 +71,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTypes do
     @desc "Initiate async generation of a WhatsApp chatbot system prompt via Kaapi"
     field :generate_prompt, :prompt_generation_result do
       arg(:input, non_null(:prompt_generator_input))
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       middleware(RequireFeatureFlag, {:is_prompt_generator_enabled, "AI Prompt Generator"})
       resolve(&Resolvers.PromptGenerator.generate/3)
     end

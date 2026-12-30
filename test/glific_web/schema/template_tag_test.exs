@@ -19,7 +19,7 @@ defmodule GlificWeb.Schema.TemplateTagTest do
 
   load_gql(:create, GlificWeb.Schema, "assets/gql/template_tag/create.gql")
 
-  test "create a template tag and test possible scenarios and errors", %{staff: user} do
+  test "create a template tag and test possible scenarios and errors", %{manager: user} do
     template = Fixtures.session_template_fixture()
 
     label = "This is for testing"
@@ -48,5 +48,15 @@ defmodule GlificWeb.Schema.TemplateTagTest do
     template_tag = get_in(query_data, [:data, "createTemplateTag", "template_tag"])
     assert get_in(template_tag, ["template", "id"]) |> String.to_integer() == template.id
     assert get_in(template_tag, ["tag", "id"]) |> String.to_integer() == tag.id
+  end
+
+  test "staff cannot tag a template", %{staff: user} do
+    result =
+      auth_query_gql_by(:create, user,
+        variables: %{"input" => %{"templateId" => 1, "tagId" => 1}}
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
   end
 end

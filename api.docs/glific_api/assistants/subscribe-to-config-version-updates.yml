@@ -43,7 +43,7 @@ docs: |
   already indexed, or later, when Kaapi's knowledge base indexing callback arrives. A version
   also turns `failed` when its knowledge base fails or times out.
 
-  **Role:** staff. Events are scoped to the user's organization.
+  **Role:** manager. Events are scoped to the user's organization.
 
   ## Arguments
 
@@ -91,4 +91,4 @@ docs: |
 
   ## Errors
 
-  A user without the staff role gets an `Unauthorized` error when subscribing.
+  A user without the manager role gets an `Unauthorized` error when subscribing.

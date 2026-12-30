@@ -48,7 +48,7 @@ defmodule GlificWeb.Schema.AssistantChatTypes do
     assistant_chat_response subscription."
     field :send_assistant_message, :assistant_chat_result do
       arg(:input, non_null(:assistant_chat_input))
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.AssistantChat.send_message/3)
     end
   end

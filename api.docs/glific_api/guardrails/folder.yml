@@ -18,7 +18,7 @@ docs:
     **List guardrail validators** plus that validator's settings. Kaapi validates the full
     settings; Glific only checks that each entry has a non-empty `type`.
 
-    Listing validators needs the staff role, the `is_ai_guardrail_enabled` flag and an
+    Listing validators needs the manager role, the `is_ai_guardrail_enabled` flag and an
     active Kaapi credential. The same flag makes **Assistant Chat** replies show what each
     guardrail did.
   type: text/markdown

@@ -102,8 +102,8 @@ defmodule GlificWeb.Schema.AIEvaluationImprovePromptTest do
   describe "improveEvaluationPrompt mutation" do
     setup [:enable_kaapi, :create_completed_evaluation]
 
-    test "staff user can request a prompt recommendation and receives :pending", %{
-      staff: user,
+    test "manager can request a prompt recommendation and receives :pending", %{
+      manager: user,
       evaluation: evaluation
     } do
       kaapi_improve_prompt_mock()
@@ -124,7 +124,7 @@ defmodule GlificWeb.Schema.AIEvaluationImprovePromptTest do
       assert get_in(query_data, [:data, "improveEvaluationPrompt", "errors"]) in [nil, []]
     end
 
-    test "returns an error when the evaluation does not exist", %{staff: user} do
+    test "returns an error when the evaluation does not exist", %{manager: user} do
       result =
         auth_query_gql_by(:improve, user, variables: %{"evaluationId" => 999_999_999})
 
@@ -147,7 +147,7 @@ defmodule GlificWeb.Schema.AIEvaluationImprovePromptTest do
     setup [:enable_kaapi, :create_completed_evaluation]
 
     test "improve -> callback creates a new :ready config version", %{
-      staff: user,
+      manager: user,
       organization_id: organization_id,
       evaluation: evaluation,
       assistant: assistant

@@ -36,7 +36,7 @@ docs: |
   Changes a certificate template. Only the fields given in `input` change. A new `url` is
   checked against Google Slides in the same way as in **Create a certificate template**.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -69,4 +69,4 @@ docs: |
     `[{ "key": "Elixir.Glific.Certificates.CertificateTemplate", "message": "Resource not found" }]`.
   - The same validation errors as **Create a certificate template**, such as
     `{ "key": "url", "message": "Url: Template url not a valid Google Slides url" }`.
-  - A user without the staff role gets a top-level `Unauthorized` error.
+  - A user without the manager role gets a top-level `Unauthorized` error.
