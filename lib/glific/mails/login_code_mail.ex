@@ -24,7 +24,7 @@ defmodule Glific.Mails.LoginCodeMail do
 
     The code works for 5 minutes. Do not share it with anyone.
 
-    If you did not try to log in, someone else may know your password. Please change it.
+    If you did not try to log in, reset your password and report this to support@glific.org.
 
     Team Glific
     """
