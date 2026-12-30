@@ -71,8 +71,8 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
   describe "generatePrompt mutation" do
     setup :enable_kaapi
 
-    test "staff user can generate a prompt and receives :in_progress row",
-         %{staff: user} do
+    test "manager can generate a prompt and receives :in_progress row",
+         %{manager: user} do
       kaapi_success_mock()
 
       result =
@@ -104,7 +104,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     end
 
     test "is rejected when the :is_prompt_generator_enabled flag is off for the org",
-         %{staff: user, organization_id: org_id} do
+         %{manager: user, organization_id: org_id} do
       FunWithFlags.disable(:is_prompt_generator_enabled, for_actor: %{organization_id: org_id})
 
       result =
@@ -116,7 +116,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     end
 
     test "user with no authorized role is rejected",
-         %{staff: user} do
+         %{manager: user} do
       # Override the user's roles to an empty list — the Authorize middleware
       # will reject it with an Unauthorized error since no valid role is present.
       no_role_user = %{user | roles: []}
@@ -131,7 +131,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     end
 
     test "input field exceeding 2000 chars returns an error",
-         %{staff: user} do
+         %{manager: user} do
       oversized = String.duplicate("x", 2_001)
 
       result =
@@ -152,8 +152,8 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
   describe "promptGeneration query" do
     setup :enable_kaapi
 
-    test "staff user can fetch a prompt generation request by id",
-         %{staff: user, organization_id: org_id} do
+    test "manager can fetch a prompt generation request by id",
+         %{manager: user, organization_id: org_id} do
       {:ok, request} =
         %PromptGenerationRequest{}
         |> PromptGenerationRequest.changeset(%{
@@ -177,7 +177,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     end
 
     test "non-existent id returns Resource not found in errors",
-         %{staff: user} do
+         %{manager: user} do
       result =
         auth_query_gql_by(:by_id, user, variables: %{"id" => 999_999_999})
 
@@ -190,7 +190,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     end
 
     test "cross-org isolation: request from org A is not visible to org B user",
-         %{staff: user, organization_id: org_id} do
+         %{manager: user, organization_id: org_id} do
       # Create a request in org 1 (the default test org)
       {:ok, request} =
         %PromptGenerationRequest{}
@@ -202,7 +202,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
         })
         |> Repo.insert()
 
-      # Simulate a staff user belonging to a *different* org by overriding organization_id.
+      # Simulate a manager belonging to a *different* org by overriding organization_id.
       # The Repo.fetch_by in the resolver scopes to user.organization_id, so org 2 cannot
       # see org 1's request — this tests the resolver's explicit org-scoping.
       other_org_user = %{user | organization_id: org_id + 1}
@@ -227,7 +227,7 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
     setup :enable_kaapi
 
     test "generate → callback → poll returns status :ready with generated_prompt",
-         %{staff: user, organization_id: org_id} do
+         %{manager: user, organization_id: org_id} do
       kaapi_success_mock()
 
       # Step 1: trigger generation
@@ -269,6 +269,18 @@ defmodule GlificWeb.Schema.PromptGeneratorTest do
 
       assert pg["status"] == "ready"
       assert pg["generatedPrompt"] =~ "helpful chatbot"
+    end
+  end
+
+  describe "role checks" do
+    setup :enable_kaapi
+
+    test "staff cannot generate or read prompt generations", %{staff: user} do
+      {:ok, query_data} = auth_query_gql_by(:create, user, variables: %{"input" => @valid_input})
+      assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+
+      {:ok, query_data} = auth_query_gql_by(:by_id, user, variables: %{"id" => 1})
+      assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
     end
   end
 end

@@ -34,7 +34,7 @@ docs: |
   returns its IDs; the reply arrives later on **Subscribe to assistant chat replies**, with
   the same `requestId`. Nothing is sent to any contact.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -81,4 +81,4 @@ docs: |
     `Selected assistant version is not available on Kaapi yet`.
   - Kaapi rejects the call: Kaapi's error message. Without a Kaapi credential it is
     `Kaapi is not active`.
-  - A user without the staff role gets `Unauthorized`.
+  - A user without the manager role gets `Unauthorized`.

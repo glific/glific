@@ -33,7 +33,7 @@ docs: |
   Returns a prompt generation request, to poll for its result after **Generate a system
   prompt**.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -69,4 +69,4 @@ docs: |
   - The request does not exist in the organization: `errors` is
     `[{ "key": "Elixir.Glific.PromptGenerator.PromptGenerationRequest", "message": "Resource not found" }]`
     and `promptGeneration` is `null`.
-  - A user without the staff role gets a top-level `Unauthorized` error.
+  - A user without the manager role gets a top-level `Unauthorized` error.

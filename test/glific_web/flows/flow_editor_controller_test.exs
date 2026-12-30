@@ -700,4 +700,77 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
       assert Glific.Repo.get!(Flows.FlowRevision, revision_id) != nil
     end
   end
+
+  describe "role checks" do
+    setup %{conn: conn, organization_id: organization_id} do
+      tokens =
+        Map.new(["none", "staff", "manager"], fn role ->
+          user = Fixtures.user_fixture(%{roles: [role]})
+
+          params = %{
+            "user" => %{"phone" => user.phone, "name" => user.name, "password" => @password}
+          }
+
+          {:ok, access_token: token} = get_token(params, organization_id, conn)
+          {role, token}
+        end)
+
+      [flow | _] = Flows.list_flows(%{filter: %{organization_id: organization_id}})
+      [revision | _] = Glific.Repo.preload(flow, :revisions).revisions
+
+      %{tokens: tokens, flow: flow, revision: revision}
+    end
+
+    test "only a manager can save a flow revision", %{
+      conn: conn,
+      tokens: tokens,
+      revision: revision
+    } do
+      for role <- ["none", "staff"] do
+        response =
+          get_auth_token(conn, tokens[role])
+          |> post("/flow-editor/revisions", revision.definition)
+
+        assert json_response(response, 403) == %{
+                 "error" => %{"code" => 403, "message" => "Unauthorized"}
+               }
+      end
+
+      response =
+        get_auth_token(conn, tokens["manager"])
+        |> post("/flow-editor/revisions", revision.definition)
+
+      assert is_integer(json_response(response, 200)["revision"])
+    end
+
+    test "editor endpoints are refused below manager", %{conn: conn, tokens: tokens, flow: flow} do
+      requests = [
+        {:get, "/flow-editor/flows/#{flow.uuid}", %{}},
+        {:get, "/flow-editor/revisions/#{flow.uuid}", %{}},
+        {:get, "/flow-editor/groups", %{}},
+        {:post, "/flow-editor/groups", %{"name" => "role check group"}},
+        {:post, "/flow-editor/labels", %{"name" => "role check label"}},
+        {:post, "/flow-editor/fields", %{"label" => "role check field"}},
+        {:get, "/flow-editor/templates", %{}},
+        {:get, "/flow-editor/users", %{}}
+      ]
+
+      for role <- ["none", "staff"], {method, path, params} <- requests do
+        response = get_auth_token(conn, tokens[role]) |> dispatch(@endpoint, method, path, params)
+        assert response.status == 403, "#{role} #{method} #{path} returned #{response.status}"
+      end
+
+      for {:get, path, params} <- requests do
+        response = get_auth_token(conn, tokens["manager"]) |> get(path, params)
+        assert response.status == 200, "manager GET #{path} returned #{response.status}"
+      end
+    end
+
+    test "staff keep the endpoints chat screens use", %{conn: conn, tokens: tokens} do
+      for path <- ["/flow-editor/fields", "/flow-editor/completion"] do
+        assert get_auth_token(conn, tokens["staff"]) |> get(path) |> json_response(200)
+        assert get_auth_token(conn, tokens["none"]) |> get(path) |> json_response(403)
+      end
+    end
+  end
 end

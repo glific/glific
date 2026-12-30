@@ -22,5 +22,5 @@ docs:
     3. Poll **Get a prompt generation** with the `id` until the status changes.
 
     Generating needs the `is_prompt_generator_enabled` flag on the organization and an
-    active Kaapi credential. Both operations need the staff role.
+    active Kaapi credential. Both operations need the manager role.
   type: text/markdown

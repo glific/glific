@@ -768,4 +768,18 @@ defmodule GlificWeb.Schema.CertificateTest do
             }} =
              result
   end
+
+  test "staff cannot create, update or read certificate templates", %{staff: user} do
+    input = %{"label" => "slides", "url" => "https://docs.google.com/presentation/d/id/edit"}
+
+    for {operation, variables} <- [
+          create: %{"input" => input},
+          update: %{"id" => 1, "input" => input},
+          get: %{"id" => 1},
+          list: %{}
+        ] do
+      {:ok, query_data} = auth_query_gql_by(operation, user, variables: variables)
+      assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+    end
+  end
 end

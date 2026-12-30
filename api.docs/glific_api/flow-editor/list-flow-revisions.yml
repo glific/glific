@@ -57,4 +57,5 @@ docs: |
   ## Errors
 
   - `401`: missing or invalid access token.
+  - `403`: the user is below the manager role.
   - An unknown UUID is not an error: `results` is empty.

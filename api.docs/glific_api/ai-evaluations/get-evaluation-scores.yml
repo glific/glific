@@ -27,7 +27,7 @@ docs: |
   Fetches an evaluation's full results from Kaapi, including the per-question traces.
   Nothing is saved in Glific.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -62,4 +62,4 @@ docs: |
     `Kaapi is not active`.
   - Any other failure: `An unknown error occurred, please contact Glific support.`
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.
