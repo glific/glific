@@ -37,9 +37,8 @@ docs: |
      sends a code over WhatsApp and, if the user has one, to their email address.
   2. With the same phone and password, and the code as `otp`. This returns the session tokens.
 
-  To send the code again, repeat the first call. The same code is sent, and works for another 5
-  minutes. A repeat within 30 seconds gets the same response, but nothing is sent. If the code has
-  expired, a new one is sent.
+  To send a code again, repeat the first call after 30 seconds. A new code is sent and the earlier
+  one stops working.
 
   The code step is skipped when `LOGIN_MFA_ENABLED` is `false` on the server, or when the user's id
   is in `LOGIN_MFA_EXEMPT_USER_IDS`.
@@ -92,9 +91,8 @@ docs: |
     with every other endpoint called without a token) or login attempts for
     this phone number in this organization (more than 60 in a minute). The body is plain text,
     `Rate limit exceeded`, not JSON. Every attempt counts, including correct ones.
-  - `429`: sending a login code was tried less than 30 seconds ago and there is no code waiting.
-    This is JSON: `{ "error": { "status": 429, "message": "Please wait 30 seconds before asking for
-    another code." } }`.
+  - `429`: sending a login code was tried less than 30 seconds ago. This is JSON:
+    `{ "error": { "status": 429, "message": "Please wait 30 seconds before asking for another code." } }`.
   - `429`: more than 10 codes were tried for this user in 10 minutes. This is JSON too, with the
     message `Too many attempts. Please try again in 10 minutes.`
   - `503`: the login code could not be sent over any channel.

@@ -13,31 +13,6 @@ defmodule Glific.OTPTest do
     %{phone: "9198#{System.unique_integer([:positive])}"}
   end
 
-  describe "renew_or_generate_code/3" do
-    test "keeps an unexpired code and clears its failed attempts", %{phone: phone} do
-      code = OTP.renew_or_generate_code(:login, @org_id, phone)
-      for _ <- 1..5, do: OTP.verify_code(:login, @org_id, phone, "wrong")
-
-      assert {:error, :attempt_blocked} == OTP.verify_code(:login, @org_id, phone, code)
-      assert code == OTP.renew_or_generate_code(:login, @org_id, phone)
-      assert :ok == OTP.verify_code(:login, @org_id, phone, code)
-    end
-
-    test "replaces an expired code", %{phone: phone} do
-      OTP.renew_or_generate_code(:login, @org_id, phone)
-      key = "login:#{@org_id}:#{phone}"
-      expired = NaiveDateTime.add(NaiveDateTime.utc_now(), -1)
-
-      Agent.update(PasswordlessAuth.Store, fn state ->
-        Map.update!(state, key, &%{&1 | code: "expired", expires: expired})
-      end)
-
-      code = OTP.renew_or_generate_code(:login, @org_id, phone)
-      assert code != "expired"
-      assert :ok == OTP.verify_code(:login, @org_id, phone, code)
-    end
-  end
-
   describe "verify_code/4" do
     test "accepts a code generated for the same scope", %{phone: phone} do
       code = OTP.generate_code(:auth, @org_id, phone)

@@ -406,53 +406,23 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
   end
 
   describe "asking for a code again" do
-    test "sends the same code", %{conn: conn, user: user} do
+    test "sends a new code that replaces the first", %{conn: conn, user: user} do
       code = request_code(conn, user)
 
       assert conn |> login(user, %{"otp" => ""}) |> json_response(200)
-      assert code == emailed_code()
-      assert conn |> login_with_code(user, code) |> json_response(200)
+      new_code = emailed_code()
+
+      assert conn |> login_with_code(user, code) |> json_response(400)
+      assert conn |> login_with_code(user, new_code) |> json_response(200)
     end
 
-    test "a send that fails leaves the earlier code working", %{conn: conn, user: user} do
-      user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
-      test_pid = self()
-
-      with_mock Messages, [:passthrough],
-        send_verification_code: fn _contact, code ->
-          send(test_pid, {:whatsapp_code, code})
-          {:ok, :sent}
-        end do
-        login(conn, user)
-      end
-
-      assert_receive {:whatsapp_code, code}
-
-      mock_provider(400)
-      assert conn |> login(user) |> json_response(503)
-      assert conn |> login_with_code(user, code) |> json_response(200)
-    end
-
-    test "sends nothing within the limit while a code is waiting", %{conn: conn, user: user} do
+    test "is refused within the limit and leaves the code working", %{conn: conn, user: user} do
       put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
       code = request_code(conn, user)
 
-      data = json_response(login(conn, user), 200)["data"]
-      assert data["sent_to"] == ["whatsapp", "email"]
+      assert conn |> login(user) |> json_response(429)
       refute_receive {:email, _email}
       assert conn |> login_with_code(user, code) |> json_response(200)
-
-      # The code is used up, so there is nothing left to enter.
-      assert conn |> login(user) |> json_response(429)
-    end
-
-    test "is refused within the limit after a failed send", %{conn: conn, user: user} do
-      put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
-      user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
-      mock_provider(400)
-
-      assert conn |> login(user) |> json_response(503)
-      assert conn |> login(user) |> json_response(429)
     end
   end
 
