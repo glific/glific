@@ -25,7 +25,7 @@ docs: |
   supports are returned: `gender_assumption_bias`, `pii_remover`, `content_safety` and
   `topic_relevance_llm`.
 
-  **Role:** staff. Needs the `is_ai_guardrail_enabled` flag on the organization.
+  **Role:** manager. Needs the `is_ai_guardrail_enabled` flag on the organization.
 
   ## Arguments
 
@@ -65,4 +65,4 @@ docs: |
   - Kaapi rejects the call: Kaapi's error. Without a Kaapi credential it is
     `Kaapi is not active`.
   - Any other failure: `An unknown error occurred, please contact Glific support.`
-  - A user without the staff role gets `Unauthorized`.
+  - A user without the manager role gets `Unauthorized`.

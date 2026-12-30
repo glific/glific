@@ -69,5 +69,6 @@ docs: |
   ## Errors
 
   - `401`: missing or invalid access token.
+  - `403`: the user is below the manager role.
   - `500`: no flow with the definition's `uuid` in the organization, or the definition
     can't be saved.

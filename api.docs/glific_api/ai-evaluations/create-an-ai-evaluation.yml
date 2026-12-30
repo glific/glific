@@ -41,7 +41,7 @@ docs: |
   assistant's `lastEvaluationSummary` is updated. The result does not include the new
   evaluation's ID: find it with **List AI evaluations**.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -85,4 +85,4 @@ docs: |
     error; Kaapi answers with an unexpected shape or status:
     `Invalid evaluation response received from Kaapi.` or
     `Unexpected evaluation status received from Kaapi: <status>`.
-  - A user without the staff role gets `Unauthorized`.
+  - A user without the manager role gets `Unauthorized`.

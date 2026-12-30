@@ -35,7 +35,7 @@ docs: |
   not copied to the new version. The new version is not made
   live: review it and use **Set an assistant's live version**.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -70,4 +70,4 @@ docs: |
     Kaapi's error.
   - Any other failure: `An unknown error occurred, please contact Glific support.`
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.
