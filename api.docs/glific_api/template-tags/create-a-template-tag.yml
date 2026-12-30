@@ -41,7 +41,7 @@ docs: |
   Attaches one tag to a template. If the pair already exists, the existing row is replaced,
   so calling it twice is not an error.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -82,4 +82,4 @@ docs: |
   - The template or tag does not exist:
     `{ "key": "tag_id", "message": "Tag_id: does not exist" }`.
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

@@ -22,13 +22,22 @@ docs:
     ## Auth
 
     Every endpoint needs a valid access token in the `authorization` header, like the GraphQL
-    API (the collection sends it). There is no role check beyond being logged in: any user of
-    the organization can call them. Results are scoped to the user's organization.
+    API (the collection sends it). Results are scoped to the user's organization.
+
+    Every endpoint needs the manager role, matching the flow editor screen, except three that
+    chat and template screens also use, which need the staff role: `GET /fields`,
+    `GET /completion` and `GET /validate-media`.
 
     Without a valid token the response is `401`:
 
     ```json
     { "error": { "code": 401, "message": "Not authenticated" } }
+    ```
+
+    A user below the endpoint's role gets `403`:
+
+    ```json
+    { "error": { "code": 403, "message": "Unauthorized" } }
     ```
 
     Several endpoints don't guard against unknown IDs and answer `500` (or `404` where noted)

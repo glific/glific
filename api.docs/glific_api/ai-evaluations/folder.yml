@@ -31,7 +31,7 @@ docs:
       version of the assistant, and **Subscribe to improve-prompt updates** pushes it (or
       the failure).
 
-    Everything here needs the staff role and an active Kaapi credential for the calls that
+    Everything here needs the manager role and an active Kaapi credential for the calls that
     reach Kaapi.
 
     Related folders: **Assistants** (config versions to evaluate: see **List ready config

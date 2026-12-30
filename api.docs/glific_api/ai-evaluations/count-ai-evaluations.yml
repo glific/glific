@@ -23,7 +23,7 @@ docs: |
   Counts the organization's AI evaluations that match a filter. Use it with **List AI
   evaluations** to build pagination.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -43,4 +43,4 @@ docs: |
 
   ## Errors
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

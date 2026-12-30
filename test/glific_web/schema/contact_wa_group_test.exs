@@ -217,7 +217,7 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
     assert length(get_in(query_data, [:data, "listContactWaGroup"])) == 2
   end
 
-  test "sync contacts in wa groups", %{staff: user} do
+  test "sync contacts in wa groups", %{manager: user} do
     Tesla.Mock.mock(fn
       %{
         method: :get,
@@ -748,5 +748,10 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
       assert csv =~ "Group,Reason"
       assert csv =~ "Group X (#7),not_a_member"
     end
+  end
+
+  test "staff cannot sync WhatsApp group contacts", %{staff: user} do
+    {:ok, query_data} = auth_query_gql_by(:sync, user, variables: %{})
+    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
   end
 end

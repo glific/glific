@@ -36,7 +36,7 @@ graphql:
 docs: |
   Lists the organization's golden QA datasets.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -77,4 +77,4 @@ docs: |
 
   ## Errors
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

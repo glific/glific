@@ -38,7 +38,7 @@ docs: |
   single Google Slides slide and fetches the presentation with the organization's Google
   Slides credential to confirm it has access.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -88,4 +88,4 @@ docs: |
   - The organization has no working Google Slides credential:
     `"Url: Failed to get Google Slides goth token, please check Google Slides credentials"`.
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

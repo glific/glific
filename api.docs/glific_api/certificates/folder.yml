@@ -18,8 +18,7 @@ docs:
     credential must be able to open it: Glific checks this when a template is created or its
     URL changes.
 
-    Reading and creating or changing templates needs the staff role; counting and deleting
-    them needs the manager role.
+    Every operation here needs the manager role.
 
     Related: **Credentials** (Google Slides), **Flows**.
   type: text/markdown
