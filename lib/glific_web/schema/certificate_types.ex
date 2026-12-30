@@ -39,7 +39,7 @@ defmodule GlificWeb.Schema.CertificateTypes do
     @desc "Create certificate template"
     field :create_certificate_template, :certificate_template_result do
       arg(:input, non_null(:certificate_template_input))
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.Certificate.create_certificate_template/3)
     end
 
@@ -47,7 +47,7 @@ defmodule GlificWeb.Schema.CertificateTypes do
     field :update_certificate_template, :certificate_template_result do
       arg(:input, non_null(:certificate_template_input))
       arg(:id, non_null(:id))
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.Certificate.update_certificate_template/3)
     end
 
@@ -63,7 +63,7 @@ defmodule GlificWeb.Schema.CertificateTypes do
     @desc "Get Certificate template"
     field :certificate_template, :certificate_template_result do
       arg(:id, non_null(:id))
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.Certificate.get_certificate_template/3)
     end
 
@@ -71,7 +71,7 @@ defmodule GlificWeb.Schema.CertificateTypes do
     field :certificate_templates, list_of(:certificate_template) do
       arg(:filter, :certificate_template_filter)
       arg(:opts, :opts)
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.Certificate.list_certificate_templates/3)
     end
 

@@ -31,8 +31,8 @@ defmodule GlificWeb.Schema.AssistantChatTest do
   describe "sendAssistantMessage mutation" do
     setup :enable_kaapi
 
-    test "staff user can dispatch a chat message and receives a job_id",
-         %{staff: user, organization_id: organization_id} do
+    test "manager can dispatch a chat message and receives a job_id",
+         %{manager: user, organization_id: organization_id} do
       assistant = Fixtures.live_assistant_fixture(%{organization_id: organization_id})
       kaapi_success_mock()
 
@@ -51,7 +51,7 @@ defmodule GlificWeb.Schema.AssistantChatTest do
     end
 
     test "dispatches the selected config version when configVersionId is given",
-         %{staff: user, organization_id: organization_id} do
+         %{manager: user, organization_id: organization_id} do
       assistant = Fixtures.live_assistant_fixture(%{organization_id: organization_id})
 
       selected_version =
@@ -86,7 +86,7 @@ defmodule GlificWeb.Schema.AssistantChatTest do
     end
 
     test "returns an error for an assistant belonging to another organization",
-         %{staff: user} do
+         %{manager: user} do
       other_organization = Fixtures.organization_fixture()
       assistant = Fixtures.live_assistant_fixture(%{organization_id: other_organization.id})
 
@@ -100,7 +100,7 @@ defmodule GlificWeb.Schema.AssistantChatTest do
     end
 
     test "user with no authorized role is rejected",
-         %{staff: user, organization_id: organization_id} do
+         %{manager: user, organization_id: organization_id} do
       assistant = Fixtures.live_assistant_fixture(%{organization_id: organization_id})
       no_role_user = %{user | roles: []}
 
@@ -113,5 +113,15 @@ defmodule GlificWeb.Schema.AssistantChatTest do
       errors = get_in(query_data, [:errors])
       assert [_ | _] = errors
     end
+  end
+
+  test "staff cannot send a message to an assistant", %{staff: user} do
+    result =
+      auth_query_gql_by(:send_message, user,
+        variables: %{"input" => %{"assistantId" => 1, "message" => "Hello"}}
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
   end
 end

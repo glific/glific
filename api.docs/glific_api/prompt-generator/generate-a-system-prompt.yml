@@ -43,7 +43,7 @@ docs: |
   request in `in_progress`; Kaapi calls Glific back when it is done. There is no
   subscription: poll **Get a prompt generation** with the returned `id`.
 
-  **Role:** staff. Needs the `is_prompt_generator_enabled` flag on the organization.
+  **Role:** manager. Needs the `is_prompt_generator_enabled` flag on the organization.
 
   Each organization can start at most 10 generations a minute.
 
@@ -98,4 +98,4 @@ docs: |
     `Field 'purpose' exceeds the maximum length of 2000 characters.`
   - Kaapi rejects the request: Kaapi's error. Without a Kaapi credential it is
     `Kaapi is not active`. No request is saved.
-  - A user without the staff role gets `Unauthorized`.
+  - A user without the manager role gets `Unauthorized`.

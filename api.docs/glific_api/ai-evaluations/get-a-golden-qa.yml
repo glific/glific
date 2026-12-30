@@ -37,7 +37,7 @@ docs: |
   Returns one golden QA dataset, optionally with a signed URL to download its CSV from
   Kaapi.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -79,4 +79,4 @@ docs: |
   - Kaapi rejects the call: Kaapi's error.
   - Any other failure: `An unknown error occurred, please contact Glific support.`
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

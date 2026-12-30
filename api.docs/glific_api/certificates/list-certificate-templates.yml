@@ -35,7 +35,7 @@ docs: |
   Lists the organization's certificate templates, optionally filtered and paginated. Sorted
   by `inserted_at` unless `opts.orderWith` says otherwise.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -71,4 +71,4 @@ docs: |
 
   ## Errors
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

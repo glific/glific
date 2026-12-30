@@ -62,6 +62,14 @@ defmodule GlificWeb.Router do
     plug(GlificWeb.ContextPlug)
   end
 
+  pipeline :require_staff do
+    plug(GlificWeb.Plugs.RequireRole, :staff)
+  end
+
+  pipeline :require_manager do
+    plug(GlificWeb.Plugs.RequireRole, :manager)
+  end
+
   pipeline :web_channel_api do
     plug(:accepts, ["json"])
     plug(GlificWeb.Plugs.WebChannelAuth)
@@ -197,8 +205,19 @@ defmodule GlificWeb.Router do
   # All the flow editor routes which is used while designing the flow.
   # """
 
+  # Chat and template screens reuse these to list variables and check attachments.
   scope "/flow-editor", GlificWeb.Flows do
-    pipe_through([:api, :api_protected])
+    pipe_through([:api, :api_protected, :require_staff])
+
+    get("/fields", FlowEditorController, :fields)
+
+    get("/completion", FlowEditorController, :completion)
+
+    get("/validate-media", FlowEditorController, :validate_media)
+  end
+
+  scope "/flow-editor", GlificWeb.Flows do
+    pipe_through([:api, :api_protected, :require_manager])
 
     get("/groups", FlowEditorController, :groups)
     post("/groups", FlowEditorController, :groups_post)
@@ -240,13 +259,7 @@ defmodule GlificWeb.Router do
 
     get("/globals", FlowEditorController, :globals)
 
-    get("/fields", FlowEditorController, :fields)
-
     post("/fields", FlowEditorController, :fields_post)
-
-    get("/completion", FlowEditorController, :completion)
-
-    get("/validate-media", FlowEditorController, :validate_media)
 
     get("/attachments-enabled", FlowEditorController, :attachments_enabled)
 

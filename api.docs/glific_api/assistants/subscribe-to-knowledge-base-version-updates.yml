@@ -26,7 +26,7 @@ docs: |
   `completed` or `failed`: when Kaapi's indexing callback for **Create a knowledge base
   version** arrives, or when a version still indexing after an hour is marked `failed`.
 
-  **Role:** staff. Events are scoped to the user's organization.
+  **Role:** manager. Events are scoped to the user's organization.
 
   ## Arguments
 
@@ -55,4 +55,4 @@ docs: |
 
   ## Errors
 
-  A user without the staff role gets an `Unauthorized` error when subscribing.
+  A user without the manager role gets an `Unauthorized` error when subscribing.

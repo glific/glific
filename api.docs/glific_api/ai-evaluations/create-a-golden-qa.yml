@@ -42,7 +42,7 @@ docs: |
   a part with that name. Bruno's GraphQL body can't attach files, so send this from a client
   that supports multipart GraphQL uploads.
 
-  **Role:** staff
+  **Role:** manager
 
   ## Arguments
 
@@ -96,4 +96,4 @@ docs: |
   - Kaapi times out: `Timeout occurred, please try again.`; Kaapi rejects the file: Kaapi's
     error.
 
-  A user without the staff role gets a top-level `Unauthorized` error.
+  A user without the manager role gets a top-level `Unauthorized` error.

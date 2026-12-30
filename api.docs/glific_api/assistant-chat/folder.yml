@@ -23,7 +23,7 @@ docs:
     organization has the `is_ai_guardrail_enabled` flag, replies also show what each
     guardrail did.
 
-    Sending needs the staff role and an active Kaapi credential.
+    Sending needs the manager role and an active Kaapi credential.
 
     Related folders: **Assistants** and **Guardrails**.
   type: text/markdown

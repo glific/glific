@@ -25,7 +25,7 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
     Tags.status_map(%{organization_id: org_id})
   end
 
-  test "update a template tag with add tags", %{staff: user} do
+  test "update a template tag with add tags", %{manager: user} do
     tags_map = tag_status_map(user.organization_id)
     template = Fixtures.session_template_fixture()
 
@@ -76,7 +76,7 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
     assert template_tags == []
   end
 
-  test "update a template tag with add and delete tags", %{staff: user} do
+  test "update a template tag with add and delete tags", %{manager: user} do
     tags_map = tag_status_map(user.organization_id)
     template = Fixtures.session_template_fixture()
 
@@ -115,7 +115,7 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
   end
 
   describe "cross-organization access" do
-    setup %{staff: user} do
+    setup %{manager: user} do
       other_organization =
         Fixtures.organization_fixture(%{shortcode: "other_organization_template_tags"})
 
@@ -135,7 +135,7 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
     end
 
     test "does not add another organization's tag", %{
-      staff: user,
+      manager: user,
       template: template,
       other_tag: other_tag
     } do
@@ -156,7 +156,7 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
     end
 
     test "rejects another organization's template", %{
-      staff: user,
+      manager: user,
       other_template: other_template
     } do
       tag_ids = user.organization_id |> tag_status_map() |> Map.values()
@@ -185,7 +185,7 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
     end
 
     test "adds only this organization's tags from a mixed list", %{
-      staff: user,
+      manager: user,
       template: template,
       other_tag: other_tag
     } do
@@ -223,9 +223,8 @@ defmodule GlificWeb.Schema.TemplateTagsTest do
       refute Repo.exists?(TemplateTag |> where(tag_id: ^other_tag.id), skip_organization_id: true)
     end
 
-    test "rejects a caller below the staff role", %{staff: user, template: template} do
+    test "rejects a staff caller", %{staff: user, template: template} do
       [tag_id | _] = user.organization_id |> tag_status_map() |> Map.values()
-      user = Map.put(user, :roles, [:none])
 
       result =
         auth_query_gql_by(:update, user,

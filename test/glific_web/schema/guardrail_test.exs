@@ -179,4 +179,9 @@ defmodule GlificWeb.Schema.GuardrailTest do
 
     assert [%{message: "Unauthorized"}] = query_data.errors
   end
+
+  test "staff cannot list guardrail validators", %{staff: user} do
+    {:ok, query_data} = auth_query_gql_by(:list_validators, user, variables: %{})
+    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
+  end
 end
