@@ -319,6 +319,19 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
       assert conn |> login_with_code(user, code) |> json_response(200)
     end
 
+    test "keeps the code and password out of the parameter log", %{conn: conn, user: user} do
+      code = request_code(conn, user)
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log = capture_log([level: :debug], fn -> login_with_code(conn, user, code) end)
+
+      assert log =~ ~s("otp" => "[FILTERED]")
+      refute log =~ code
+      refute log =~ @password
+    end
+
     test "refuses a code when none was sent", %{conn: conn, user: user} do
       assert conn |> login_with_code(user, "123456") |> json_response(400)
       refute_receive {:email, _email}
