@@ -55,18 +55,6 @@ defmodule Glific.Saas.Queries do
   end
 
   @doc """
-  Validate reachout query params
-  """
-  @spec validate_reachout_details(map(), map()) :: map()
-  def validate_reachout_details(result, params) do
-    result
-    |> validate_text_field(params["name"], :name, {1, 100})
-    |> validate_text_field(params["message"], :message, {1, 300})
-    |> validate_text_field(params["org_name"], :org_name, {1, 250}, true)
-    |> validate_email(params["email"] || "")
-  end
-
-  @doc """
   Seed data for organization
   """
   @spec seed_data(map()) :: map()
@@ -94,14 +82,8 @@ defmodule Glific.Saas.Queries do
 
   def sync_templates(results), do: results
 
-  @spec validate_text_field(map(), String.t(), atom(), {number(), number()}, boolean()) :: map()
-  defp validate_text_field(result, field, key, length, optional \\ false)
-
-  defp validate_text_field(result, field, _key, {_min_len, _max_len}, true)
-       when field in [nil, ""],
-       do: result
-
-  defp validate_text_field(result, field, key, {min_len, max_len}, _optional) do
+  @spec validate_text_field(map(), String.t(), atom(), {number(), number()}) :: map()
+  defp validate_text_field(result, field, key, {min_len, max_len}) do
     cond do
       empty(field) ->
         dgettext("error", "Field cannot be empty.", key: key)
@@ -365,7 +347,7 @@ defmodule Glific.Saas.Queries do
   end
 
   @spec validate_email(map(), String.t(), atom()) :: map()
-  defp validate_email(result, email, key \\ :email) do
+  defp validate_email(result, email, key) do
     case Changeset.validate_email(email) do
       :ok ->
         result

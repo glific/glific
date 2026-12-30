@@ -12,7 +12,8 @@ http:
       {
         "user": {
           "phone": "910000000004",
-          "registration": "true"
+          "registration": "true",
+          "token": "recaptcha-token-from-the-browser"
         }
       }
 
@@ -24,13 +25,17 @@ docs: |
 
   For registration, the phone is opted in as a contact of the organization first.
 
+  Both flows need a Google reCAPTCHA v3 token minted for the action `register`, `resend` or
+  `reset_password`. A signed-in user (with an `authorization` header) asking for a password-reset
+  code to change their own password does not need one.
+
   ## Request body
 
   | Field               | Type   | Required | Description                                                       |
   | ------------------- | ------ | -------- | ----------------------------------------------------------------- |
   | `user.phone`        | String | Yes      | Phone number with country code.                                   |
   | `user.registration` | String | Yes      | `"true"` to register a new user, `"false"` to reset a password.   |
-  | `user.token`        | String | No       | Google reCAPTCHA token. When sent with `registration: "true"`, it is verified first. |
+  | `user.token`        | String | Yes      | Google reCAPTCHA token. Optional only for a signed-in user resetting their password. |
 
   ## Example response
 
@@ -59,9 +64,13 @@ docs: |
 
   ## Errors
 
-  - `400`, registration only, as `{ "error": { "status": 400, "message": "..." } }`:
-    - a user with that phone exists: `Account with phone number 910000000004 already exists`;
-    - the code could not be sent: `Cannot send the otp to 910000000004`;
-    - the reCAPTCHA token failed verification.
+  - `400`, as `{ "error": { "status": 400, "message": "..." } }`:
+    - no token: `Captcha token is missing`;
+    - the token failed verification, scored too low or was minted for another action:
+      `Failed to verify Google Captcha: ...`;
+    - `registration` is neither `"true"` nor `"false"`: `Invalid registration value`;
+    - registration only, a user with that phone exists:
+      `Account with phone number 910000000004 already exists`;
+    - registration only, the code could not be sent: `Cannot send the otp to 910000000004`.
   - `429`: an OTP was already requested from this IP address in the last 30 seconds:
     `An OTP was just sent. Please try again in 30 seconds.`

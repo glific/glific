@@ -50,8 +50,8 @@ graphql:
   auth: inherit
 
 docs: |
-  Inserts an organization row. Unlike onboarding (**SaaS › Set up an organization**), it does not
-  create the main contact, the admin user, credentials or seed data.
+  Inserts an organization row. It does not create the main contact, the admin user, credentials
+  or seed data.
 
   **Role:** glific_admin
 
