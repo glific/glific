@@ -8,8 +8,7 @@ defmodule Glific.Flags do
 
   alias Glific.{
     Partners,
-    Partners.Organization,
-    Users.User
+    Partners.Organization
   }
 
   @doc false
@@ -310,11 +309,9 @@ defmodule Glific.Flags do
   end
 
   @doc """
-  Get the status of given flag for the organization, or for a single user
+  Get the status of given flag for the organization
   """
   @spec get_flag_enabled(atom(), map()) :: boolean
-  def get_flag_enabled(flag, %User{} = user), do: FunWithFlags.enabled?(flag, for: user)
-
   def get_flag_enabled(flag, organization) do
     FunWithFlags.enabled?(flag, for: %{organization_id: organization.id})
   end

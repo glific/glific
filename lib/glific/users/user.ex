@@ -387,13 +387,3 @@ defmodule Glific.Users.User do
     |> maybe_hash_password(opts)
   end
 end
-
-defimpl FunWithFlags.Actor, for: Glific.Users.User do
-  @moduledoc false
-
-  @doc """
-  The actor id that turns a feature flag on for a single user
-  """
-  @spec id(Glific.Users.User.t()) :: String.t()
-  def id(user), do: "user:#{user.id}"
-end

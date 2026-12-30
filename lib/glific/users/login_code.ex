@@ -4,8 +4,7 @@ defmodule Glific.Users.LoginCode do
   when they have one, their email address.
 
   It applies to every user unless `LOGIN_MFA_ENABLED` is `false` for the whole environment, or the
-  `:login_mfa_exempt` feature flag is on for the user (actor `user:<id>`) or their organization
-  (actor `org:<id>`). Only add actors to that flag: turning on the flag itself exempts everyone.
+  user's id is in the comma-separated `LOGIN_MFA_EXEMPT_USER_IDS`.
   """
 
   require Logger
@@ -14,7 +13,6 @@ defmodule Glific.Users.LoginCode do
   alias Glific.Communications.Mailer
   alias Glific.Contacts
   alias Glific.Contacts.Contact
-  alias Glific.Flags
   alias Glific.Mails.LoginCodeMail
   alias Glific.OTP
   alias Glific.OTP.WhatsApp
@@ -24,7 +22,6 @@ defmodule Glific.Users.LoginCode do
   alias Glific.SafeLog
   alias Glific.Users.User
 
-  @exempt_flag :login_mfa_exempt
   @delivery_timeout_ms 20_000
   @sent_to_ttl_ms :timer.minutes(5)
 
@@ -36,22 +33,9 @@ defmodule Glific.Users.LoginCode do
 
   @spec exempt?(User.t()) :: boolean()
   defp exempt?(user) do
-    cond do
-      Flags.get_flag_enabled(@exempt_flag, user) ->
-        log_exemption(user, "user")
-
-      Flags.get_flag_enabled(@exempt_flag, %{id: user.organization_id}) ->
-        log_exemption(user, "organization")
-
-      true ->
-        false
-    end
-  end
-
-  @spec log_exemption(User.t(), String.t()) :: true
-  defp log_exemption(user, scope) do
-    Logger.info("Login MFA skipped: user_id: '#{user.id}', exempt: '#{scope}'")
-    true
+    exempt? = user.id in Application.fetch_env!(:glific, :login_mfa_exempt_user_ids)
+    if exempt?, do: Logger.info("Login MFA skipped for exempt user_id: '#{user.id}'")
+    exempt?
   end
 
   @doc "Sends the user's code over every channel they have, and returns the channels that accepted it. While the send limit applies nothing is sent, and the channels the pending code already went to are returned."

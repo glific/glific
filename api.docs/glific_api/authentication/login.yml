@@ -41,8 +41,8 @@ docs: |
   minutes. A repeat within 30 seconds gets the same response, but nothing is sent. If the code has
   expired, a new one is sent.
 
-  The code step is skipped when `LOGIN_MFA_ENABLED` is `false` on the server, or when the user or
-  organization is exempt.
+  The code step is skipped when `LOGIN_MFA_ENABLED` is `false` on the server, or when the user's id
+  is in `LOGIN_MFA_EXEMPT_USER_IDS`.
 
   ## Request body
 

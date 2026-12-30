@@ -142,6 +142,13 @@ config :glific,
 # as false.
 config :glific, :login_mfa_enabled, env!("LOGIN_MFA_ENABLED", :boolean!, true)
 
+config :glific,
+       :login_mfa_exempt_user_ids,
+       "LOGIN_MFA_EXEMPT_USER_IDS"
+       |> env!(:string, "")
+       |> String.split([",", " "], trim: true)
+       |> Enum.map(&String.to_integer/1)
+
 config :glific, :bigquery_dedup_timeout_ms, env!("BIGQUERY_DEDUP_TIMEOUT_MS", :integer, 120_000)
 
 config :glific,

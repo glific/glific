@@ -6,7 +6,6 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
   import Mock
   import Swoosh.TestAssertions
 
-  alias FunWithFlags.Store.Cache
   alias Glific.Contacts
   alias Glific.Contacts.Contact
   alias Glific.Fixtures
@@ -445,11 +444,6 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
   end
 
   describe "logging in without a code" do
-    setup do
-      # The flag rows roll back with the test, but the flag cache does not.
-      on_exit(&Cache.flush/0)
-    end
-
     test "when it is switched off for the environment", %{conn: conn, user: user} do
       put_env(:login_mfa_enabled, false)
 
@@ -469,7 +463,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
           password_confirmation: @password
         })
 
-      FunWithFlags.enable(:login_mfa_exempt, for_actor: user)
+      put_env(:login_mfa_exempt_user_ids, [user.id])
 
       level = Logger.level()
       Logger.configure(level: :info)
@@ -480,19 +474,8 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
           assert json_response(login(conn, user), 200)["data"]["access_token"]
         end)
 
-      assert log =~ "Login MFA skipped: user_id: '#{user.id}', exempt: 'user'"
+      assert log =~ "Login MFA skipped for exempt user_id: '#{user.id}'"
       assert json_response(login(conn, colleague), 200)["data"]["mfa_required"]
-
-      FunWithFlags.disable(:login_mfa_exempt, for_actor: user)
-      assert json_response(login(conn, user), 200)["data"]["mfa_required"]
-    end
-
-    test "an exempt organization skips it", %{conn: conn, user: user} do
-      FunWithFlags.enable(:login_mfa_exempt,
-        for_actor: %{organization_id: user.organization_id}
-      )
-
-      assert json_response(login(conn, user), 200)["data"]["access_token"]
     end
   end
 end
