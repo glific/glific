@@ -20,11 +20,9 @@ defmodule GlificWeb.API.V1.RegistrationController do
   alias Glific.{
     Contacts,
     Contacts.Contact,
-    Messages,
     OTP,
+    OTP.WhatsApp,
     Partners,
-    Partners.Saas,
-    Providers.Gupshup.PartnerAPI,
     Repo,
     SafeLog,
     Users,
@@ -186,8 +184,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
 
       _ ->
         with {:ok, contact} <- optin_contact(organization_id, phone),
-             {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
-             true <- can_send_message_to?(otp_contact),
+             {:ok, otp_contact} <- WhatsApp.delivery_contact(contact),
+             true <- WhatsApp.can_send?(otp_contact),
              {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
           json(conn, %{data: %{phone: phone, message: "OTP sent successfully to #{phone}"}})
         else
@@ -221,8 +219,8 @@ defmodule GlificWeb.API.V1.RegistrationController do
   @spec send_reset_otp_to_user(non_neg_integer(), String.t()) :: :ok
   defp send_reset_otp_to_user(organization_id, phone) do
     with {:ok, contact} <- Contacts.fetch_by_identity(:whatsapp, phone),
-         {:ok, otp_contact} <- maybe_switch_to_glific_contact(contact),
-         true <- can_send_message_to?(otp_contact),
+         {:ok, otp_contact} <- WhatsApp.delivery_contact(contact),
+         true <- WhatsApp.can_send?(otp_contact),
          {:ok, _otp} <- create_and_send_verification_code(otp_contact, organization_id) do
       :ok
     else
@@ -262,19 +260,7 @@ defmodule GlificWeb.API.V1.RegistrationController do
   def create_and_send_verification_code(contact, organization_id) do
     code = OTP.generate_code(:auth, organization_id, contact.phone)
 
-    with {:ok, _response} <- Messages.send_verification_code(contact, code), do: {:ok, code}
-  rescue
-    # The send raises when the organization has no verify_otp template.
-    exception ->
-      Glific.log_error("Could not send a verification code: #{SafeLog.safe_inspect(exception)}")
-  end
-
-  # see if we can send an hsm or session message to this contact
-  @spec can_send_message_to?(Contact.t()) :: boolean
-  defp can_send_message_to?(contact) do
-    hsm = Contacts.can_send_message_to?(contact, true)
-    session = Contacts.can_send_message_to?(contact, false)
-    elem(hsm, 0) == :ok || elem(session, 0) == :ok
+    with {:ok, _response} <- WhatsApp.send_code(contact, code), do: {:ok, code}
   end
 
   @doc """
@@ -359,22 +345,5 @@ defmodule GlificWeb.API.V1.RegistrationController do
     Contacts.contact_opted_in(:whatsapp, phone, %{organization_id: organization_id},
       method: "registration"
     )
-  end
-
-  # If the org's gupshup account has 0 balance or gupshup is inactive
-  # we will use Glific's gupshup to send the message, for that
-  # the contact should be created under Glific org.
-  @spec maybe_switch_to_glific_contact(Contact.t()) :: {:ok, map()}
-  defp maybe_switch_to_glific_contact(contact) do
-    case PartnerAPI.get_balance(contact.organization_id) do
-      {:ok, %{"balance" => balance}} when balance > 0 ->
-        {:ok, contact}
-
-      _ ->
-        Glific.Metrics.increment("otp_sent_via_glific")
-        org_id = Saas.organization_id()
-        build_context(org_id)
-        optin_contact(org_id, contact.phone)
-    end
   end
 end
