@@ -54,34 +54,36 @@ defmodule Glific.Users.LoginCode do
     true
   end
 
-  @doc "Sends the user's code over every channel they have, and returns the channels that accepted it."
+  @doc "Sends the user's code over every channel they have, and returns the channels that accepted it. While the send limit applies nothing is sent, and the channels the pending code already went to are returned."
   @spec send(User.t()) :: {:ok, [String.t()]} | {:error, :rate_limited | :not_delivered}
   def send(user) do
-    with :ok <- RateLimit.check(:rate_limit_api_login_code_send, bucket("send", user)) do
-      code = OTP.renew_or_generate_code(:login, user.organization_id, user.phone)
-
-      user
-      |> channels()
-      |> deliver(user, code)
-      |> case do
-        [] ->
-          {:error, :not_delivered}
-
-        sent_to ->
-          Caches.set(user.organization_id, sent_to_key(user), sent_to, ttl: @sent_to_ttl_ms)
-      end
+    case RateLimit.check(:rate_limit_api_login_code_send, bucket("send", user)) do
+      :ok -> send_code(user)
+      {:error, :rate_limited} -> pending_channels(user)
     end
   end
 
-  @doc "Like `send/1`, but while the send limit applies it returns the channels the pending code already went to."
-  @spec send_unless_pending(User.t()) ::
-          {:ok, [String.t()]} | {:error, :rate_limited | :not_delivered}
-  def send_unless_pending(user) do
-    with {:error, :rate_limited} <- send(user) do
-      case Caches.get(user.organization_id, sent_to_key(user), refresh_cache: false) do
-        {:ok, sent_to} when is_list(sent_to) -> {:ok, sent_to}
-        _ -> {:error, :rate_limited}
-      end
+  @spec send_code(User.t()) :: {:ok, [String.t()]} | {:error, :not_delivered}
+  defp send_code(user) do
+    code = OTP.renew_or_generate_code(:login, user.organization_id, user.phone)
+
+    user
+    |> channels()
+    |> deliver(user, code)
+    |> case do
+      [] ->
+        {:error, :not_delivered}
+
+      sent_to ->
+        Caches.set(user.organization_id, sent_to_key(user), sent_to, ttl: @sent_to_ttl_ms)
+    end
+  end
+
+  @spec pending_channels(User.t()) :: {:ok, [String.t()]} | {:error, :rate_limited}
+  defp pending_channels(user) do
+    case Caches.get(user.organization_id, sent_to_key(user), refresh_cache: false) do
+      {:ok, sent_to} when is_list(sent_to) -> {:ok, sent_to}
+      _ -> {:error, :rate_limited}
     end
   end
 
@@ -89,14 +91,14 @@ defmodule Glific.Users.LoginCode do
   defp sent_to_key(user), do: {:login_code_sent_to, user.id}
 
   @doc "Verifies the code the user entered, consuming it once it matches."
-  @spec verify(User.t(), String.t()) :: :ok | {:error, :rate_limited | :invalid_code}
+  @spec verify(User.t(), String.t()) :: :ok | {:error, :too_many_attempts | :invalid_code}
   def verify(user, code) do
     with :ok <- RateLimit.check(:rate_limit_api_login_code_verify, bucket("verify", user)),
          :ok <- OTP.verify_code(:login, user.organization_id, user.phone, code) do
       Caches.remove(user.organization_id, [sent_to_key(user)])
       :ok
     else
-      {:error, :rate_limited} -> {:error, :rate_limited}
+      {:error, :rate_limited} -> {:error, :too_many_attempts}
       {:error, _reason} -> {:error, :invalid_code}
     end
   end

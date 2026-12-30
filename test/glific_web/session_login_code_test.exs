@@ -96,19 +96,12 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     Tesla.Mock.mock_global(provider)
   end
 
-  defp login(conn, user, password \\ @password) do
-    params = %{"user" => %{"phone" => user.phone, "password" => password}}
-    post(conn, Routes.api_v1_session_path(conn, :create), params)
+  defp login(conn, user, params \\ %{}) do
+    user_params = Map.merge(%{"phone" => user.phone, "password" => @password}, params)
+    post(conn, Routes.api_v1_session_path(conn, :create), %{"user" => user_params})
   end
 
-  defp verify(conn, mfa_token, otp) do
-    params = %{"mfa_token" => mfa_token, "otp" => otp}
-    post(conn, Routes.api_v1_session_path(conn, :verify_otp), params)
-  end
-
-  defp resend(conn, mfa_token) do
-    post(conn, Routes.api_v1_session_path(conn, :resend_otp), %{"mfa_token" => mfa_token})
-  end
+  defp login_with_code(conn, user, otp), do: login(conn, user, %{"otp" => otp})
 
   defp emailed_code do
     assert_receive {:email, email}
@@ -116,7 +109,10 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     code
   end
 
-  defp mfa_token(conn, user), do: json_response(login(conn, user), 200)["data"]["mfa_token"]
+  defp request_code(conn, user) do
+    conn |> login(user) |> json_response(200)
+    emailed_code()
+  end
 
   defp last_login(user), do: Repo.get!(User, user.id).last_login_at
 
@@ -127,22 +123,21 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
 
       assert data["mfa_required"]
       assert data["sent_to"] == ["whatsapp", "email"]
-      assert Map.keys(data) |> Enum.sort() == ["mfa_required", "mfa_token", "sent_to"]
+      assert Map.keys(data) |> Enum.sort() == ["mfa_required", "sent_to"]
       refute conn.private[:api_access_token]
       refute last_login(user)
     end
 
     test "the code completes the login once", %{conn: conn, user: user} do
-      mfa_token = mfa_token(conn, user)
-      code = emailed_code()
+      code = request_code(conn, user)
 
-      data = conn |> verify(mfa_token, code) |> json_response(200) |> Map.fetch!("data")
+      data = conn |> login_with_code(user, code) |> json_response(200) |> Map.fetch!("data")
 
       assert data["access_token"]
       assert data["renewal_token"]
       assert data["token_expiry_time"]
       assert last_login(user)
-      assert conn |> verify(mfa_token, code) |> json_response(400)
+      assert conn |> login_with_code(user, code) |> json_response(400)
     end
 
     test "both channels carry the same code", %{conn: conn, user: user} do
@@ -161,7 +156,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     end
 
     test "a wrong password sends nothing", %{conn: conn, user: user} do
-      assert conn |> login(user, "Wrong12345!") |> json_response(401)
+      assert conn |> login(user, %{"password" => "Wrong12345!"}) |> json_response(401)
       refute_receive {:email, _email}
     end
 
@@ -189,7 +184,7 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
       data = json_response(login(conn, user), 200)["data"]
 
       assert data["sent_to"] == ["email"]
-      assert conn |> verify(data["mfa_token"], emailed_code()) |> json_response(200)
+      assert conn |> login_with_code(user, emailed_code()) |> json_response(200)
     end
 
     test "WhatsApp alone is enough when email fails", %{conn: conn, user: user} do
@@ -313,81 +308,71 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
     end
   end
 
-  describe "verify_otp/2" do
+  describe "logging in with a code" do
     test "refuses a wrong code", %{conn: conn, user: user} do
-      mfa_token = mfa_token(conn, user)
-      code = emailed_code()
+      code = request_code(conn, user)
       wrong_code = if code == "000000", do: "000001", else: "000000"
 
-      assert conn |> verify(mfa_token, wrong_code) |> json_response(400)
-      assert conn |> verify(mfa_token, code) |> json_response(200)
+      for otp <- [wrong_code, 123_456, %{"a" => "b"}] do
+        assert conn |> login_with_code(user, otp) |> json_response(400)
+      end
+
+      assert conn |> login_with_code(user, code) |> json_response(200)
+    end
+
+    test "refuses a code when none was sent", %{conn: conn, user: user} do
+      assert conn |> login_with_code(user, "123456") |> json_response(400)
+      refute_receive {:email, _email}
+    end
+
+    test "a wrong password is refused and leaves the code unused", %{conn: conn, user: user} do
+      code = request_code(conn, user)
+      params = %{"password" => "Wrong12345!", "otp" => code}
+
+      assert conn |> login(user, params) |> json_response(401)
+      assert conn |> login_with_code(user, code) |> json_response(200)
+    end
+
+    test "refuses another user's code", %{conn: conn, user: user} do
+      colleague_contact = Fixtures.contact_fixture()
+
+      Fixtures.user_fixture(%{
+        phone: colleague_contact.phone,
+        contact_id: colleague_contact.id,
+        password: @password,
+        password_confirmation: @password
+      })
+
+      code = request_code(conn, user)
+      assert conn |> login_with_code(colleague_contact, code) |> json_response(400)
     end
 
     test "refuses a password reset code", %{conn: conn, user: user} do
-      mfa_token = mfa_token(conn, user)
-      login_code = emailed_code()
+      login_code = request_code(conn, user)
 
       reset_code =
         fn -> OTP.generate_code(:auth, user.organization_id, user.phone) end
         |> Stream.repeatedly()
         |> Enum.find(&(&1 != login_code))
 
-      assert conn |> verify(mfa_token, reset_code) |> json_response(400)
+      assert conn |> login_with_code(user, reset_code) |> json_response(400)
     end
 
-    test "refuses a tampered, malformed or expired token", %{conn: conn, user: user} do
-      expired_token =
-        Phoenix.Token.sign(
-          GlificWeb.Endpoint,
-          "login mfa",
-          %{user_id: user.id, organization_id: user.organization_id},
-          signed_at: System.system_time(:second) - 301
-        )
-
-      for mfa_token <- ["tampered", %{"a" => "b"}, expired_token] do
-        assert conn |> verify(mfa_token, "123456") |> json_response(401)
-        assert conn |> resend(mfa_token) |> json_response(401)
-      end
-    end
-
-    test "refuses a token issued by another organization", %{conn: conn, user: user} do
-      foreign_token =
-        Phoenix.Token.sign(GlificWeb.Endpoint, "login mfa", %{
-          user_id: user.id,
-          organization_id: user.organization_id + 1
-        })
-
-      assert conn |> verify(foreign_token, "123456") |> json_response(401)
-    end
-
-    test "refuses a request without its parameters", %{conn: conn} do
-      assert conn
-             |> post(Routes.api_v1_session_path(conn, :verify_otp), %{})
-             |> json_response(400)
-
-      assert conn
-             |> post(Routes.api_v1_session_path(conn, :resend_otp), %{})
-             |> json_response(400)
-    end
-
-    test "refuses when the organization was suspended after the password step", %{
+    test "refuses when the organization was suspended after the code was sent", %{
       conn: conn,
       user: user
     } do
-      mfa_token = mfa_token(conn, user)
-      code = emailed_code()
+      code = request_code(conn, user)
 
       user.organization_id
       |> Partners.get_organization!()
       |> Partners.update_organization(%{status: :suspended})
 
-      assert conn |> verify(mfa_token, code) |> json_response(403)
-      assert conn |> resend(mfa_token) |> json_response(403)
+      assert conn |> login_with_code(user, code) |> json_response(403)
     end
 
-    test "refuses a token issued before a password change", %{conn: conn, user: user} do
-      mfa_token = mfa_token(conn, user)
-      code = emailed_code()
+    test "refuses the old password after a password change", %{conn: conn, user: user} do
+      code = request_code(conn, user)
 
       {:ok, _user} =
         Users.update_user(user, %{
@@ -395,31 +380,29 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
           password_confirmation: "Changed12345!"
         })
 
-      assert conn |> verify(mfa_token, code) |> json_response(401)
-      assert conn |> resend(mfa_token) |> json_response(401)
+      assert conn |> login_with_code(user, code) |> json_response(401)
     end
 
     test "limits attempts across codes", %{conn: conn, user: user} do
       put_env(:rate_limit_api_login_code_verify, scale_ms: 600_000, count: 1)
-      mfa_token = mfa_token(conn, user)
-      code = emailed_code()
+      code = request_code(conn, user)
 
-      verify(conn, mfa_token, "wrong")
-      assert conn |> verify(mfa_token, code) |> json_response(429)
+      login_with_code(conn, user, "wrong")
+      response = conn |> login_with_code(user, code) |> json_response(429)
+      assert response["error"]["message"] =~ "10 minutes"
     end
   end
 
-  describe "resend_otp/2" do
-    test "sends the same code again", %{conn: conn, user: user} do
-      mfa_token = mfa_token(conn, user)
-      code = emailed_code()
+  describe "asking for a code again" do
+    test "sends the same code", %{conn: conn, user: user} do
+      code = request_code(conn, user)
 
-      new_token = json_response(resend(conn, mfa_token), 200)["data"]["mfa_token"]
+      assert conn |> login(user, %{"otp" => ""}) |> json_response(200)
       assert code == emailed_code()
-      assert conn |> verify(new_token, code) |> json_response(200)
+      assert conn |> login_with_code(user, code) |> json_response(200)
     end
 
-    test "a resend that fails leaves the earlier code working", %{conn: conn, user: user} do
+    test "a send that fails leaves the earlier code working", %{conn: conn, user: user} do
       user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
       test_pid = self()
 
@@ -428,48 +411,36 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
           send(test_pid, {:whatsapp_code, code})
           {:ok, :sent}
         end do
-        send(test_pid, {:mfa_token, mfa_token(conn, user)})
+        login(conn, user)
       end
 
       assert_receive {:whatsapp_code, code}
-      assert_receive {:mfa_token, mfa_token}
 
       mock_provider(400)
-      assert conn |> resend(mfa_token) |> json_response(503)
-      assert conn |> verify(mfa_token, code) |> json_response(200)
+      assert conn |> login(user) |> json_response(503)
+      assert conn |> login_with_code(user, code) |> json_response(200)
     end
 
-    test "logging in again while a code is waiting returns a token for it", %{
-      conn: conn,
-      user: user
-    } do
+    test "sends nothing within the limit while a code is waiting", %{conn: conn, user: user} do
       put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
-      login(conn, user)
-      code = emailed_code()
+      code = request_code(conn, user)
 
       data = json_response(login(conn, user), 200)["data"]
       assert data["sent_to"] == ["whatsapp", "email"]
       refute_receive {:email, _email}
-      assert conn |> verify(data["mfa_token"], code) |> json_response(200)
+      assert conn |> login_with_code(user, code) |> json_response(200)
 
       # The code is used up, so there is nothing left to enter.
       assert conn |> login(user) |> json_response(429)
     end
 
-    test "logging in again after a failed send is rate limited", %{conn: conn, user: user} do
+    test "is refused within the limit after a failed send", %{conn: conn, user: user} do
       put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
       user |> Ecto.Changeset.change(email: nil) |> Repo.update!()
       mock_provider(400)
 
       assert conn |> login(user) |> json_response(503)
       assert conn |> login(user) |> json_response(429)
-    end
-
-    test "is rate limited together with the login", %{conn: conn, user: user} do
-      put_env(:rate_limit_api_login_code_send, scale_ms: 600_000, count: 1)
-      mfa_token = mfa_token(conn, user)
-
-      assert conn |> resend(mfa_token) |> json_response(429)
     end
   end
 

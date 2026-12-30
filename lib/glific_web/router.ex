@@ -91,8 +91,6 @@ defmodule GlificWeb.Router do
     post("/registration/reset-password", RegistrationController, :reset_password)
     resources("/session", SessionController, singleton: true, only: [:delete])
     post("/session/renew", SessionController, :renew)
-    post("/session/verify-otp", SessionController, :verify_otp)
-    post("/session/resend-otp", SessionController, :resend_otp)
     post("/session/name", SessionController, :name)
     post("/session/tracker", SessionController, :tracker)
     post("/onboard/setup", OnboardController, :setup)
