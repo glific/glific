@@ -11,6 +11,7 @@ defmodule Glific.Flows.ActionTest do
     Flows.ContactField,
     Groups,
     Groups.ContactGroup,
+    Notifications,
     Partners,
     Profiles,
     Seeds.SeedsDev,
@@ -682,6 +683,27 @@ defmodule Glific.Flows.ActionTest do
     assert message.flow_label == "Age Group 11 to 14"
   end
 
+  test "execute an action when type is add_input_labels with a label expanding past the column",
+       attrs do
+    contact = Repo.get_by(Contact, %{name: "Default receiver"})
+    message = Fixtures.message_fixture(Map.put(attrs, :contact_id, contact.id))
+
+    context =
+      %FlowContext{
+        contact_id: contact.id,
+        flow_id: 1,
+        organization_id: attrs.organization_id,
+        last_message: message,
+        results: %{"answer" => %{"input" => String.duplicate("a", 300)}}
+      }
+      |> Repo.preload([:contact, :flow])
+
+    action = %Action{type: "add_input_labels", labels: [%{"name" => "@results.answer.input"}]}
+
+    assert {:ok, _context, []} = Action.execute(action, context, [])
+    assert Repo.get!(Glific.Messages.Message, message.id).flow_label == String.duplicate("a", 255)
+  end
+
   test "Invalid template expression will process the action as empty template", attrs do
     Partners.organization(attrs.organization_id)
 
@@ -868,6 +890,132 @@ defmodule Glific.Flows.ActionTest do
     assert {:ok, updated_context, _updated_message_stream} = result
     assert updated_context.results["video_code"]["category"] == "shyness"
     assert updated_context.results["video_code"]["value"] == "shyness"
+  end
+
+  test "execute a wait_for_time action for a WA Group arms the timer instead of raising", attrs do
+    [wa_group | _] = WAGroups.list_wa_groups(%{filter: %{limit: 1}})
+    [flow | _tail] = Flows.list_flows(%{filter: attrs})
+
+    {:ok, context} =
+      FlowContext.create_flow_context(%{
+        flow_id: flow.id,
+        flow_uuid: Ecto.UUID.generate(),
+        wa_group_id: wa_group.id,
+        organization_id: attrs.organization_id
+      })
+
+    context = Repo.preload(context, [:flow, :wa_group])
+
+    action = %Action{
+      uuid: "UUID 1",
+      node_uuid: "Test UUID",
+      type: "wait_for_time",
+      wait_time: 900
+    }
+
+    # before the wait clauses were moved above the WA group catch-all this raised
+    # UndefinedFunctionError instead of arming the timer
+    assert {:wait, %FlowContext{} = waiting_context, []} = Action.execute(action, context, [])
+
+    # a regression that armed wakeup_at at "now" would pass a mere non-nil assertion
+    assert_in_delta DateTime.diff(waiting_context.wakeup_at, DateTime.utc_now()),
+                    action.wait_time,
+                    5
+
+    assert waiting_context.is_await_result == false
+
+    no_response = Messages.create_temp_message(attrs.organization_id, "No Response")
+    assert {:ok, %FlowContext{}, []} = Action.execute(action, context, [no_response])
+  end
+
+  test "a WA Group context parked by wait_for_time is resumed by wakeup_one/1",
+       %{organization_id: organization_id} = _attrs do
+    flow = Flow.get_loaded_flow(organization_id, "published", %{keyword: "help"})
+    [node | _tail] = flow.nodes
+
+    context =
+      Fixtures.wa_flow_context_fixture(%{
+        node_uuid: node.uuid,
+        flow_uuid: flow.uuid,
+        flow_id: flow.id,
+        organization_id: organization_id
+      })
+      |> Repo.preload([:flow, :wa_group])
+
+    action = %Action{
+      uuid: "UUID 1",
+      node_uuid: node.uuid,
+      type: "wait_for_time",
+      wait_time: 900
+    }
+
+    assert {:wait, waiting_context, []} = Action.execute(action, context, [])
+    assert waiting_context.wakeup_at != nil
+
+    # wakeup_one/1 (no message) is the path a wait timer actually takes: mark_flows_complete and
+    # handle_nil_message must both tolerate a context with contact_id: nil
+    assert {:ok, _context, []} = FlowContext.wakeup_one(waiting_context)
+
+    resumed = Repo.get!(FlowContext, waiting_context.id)
+    assert resumed.wakeup_at == nil
+    assert resumed.is_await_result == false
+  end
+
+  test "execute a wait_for_result action for a contact still parks and awaits a result", attrs do
+    contact = Repo.get_by(Contact, %{name: "Default receiver"})
+
+    {:ok, context} =
+      FlowContext.create_flow_context(%{
+        contact_id: contact.id,
+        flow_id: 1,
+        flow_uuid: Ecto.UUID.generate(),
+        organization_id: attrs.organization_id
+      })
+
+    context = Repo.preload(context, [:contact, :flow])
+
+    action = %Action{
+      uuid: "UUID 1",
+      node_uuid: "Test UUID",
+      type: "wait_for_result",
+      wait_time: 900
+    }
+
+    # the WA-group rejection clause must not capture contacts: await_context/2 finds these by
+    # contact_id, so is_await_result has to stay true here
+    assert {:wait, waiting_context, []} = Action.execute(action, context, [])
+    assert waiting_context.is_await_result == true
+
+    assert_in_delta DateTime.diff(waiting_context.wakeup_at, DateTime.utc_now()),
+                    action.wait_time,
+                    5
+  end
+
+  test "execute a wait_for_result action for a WA Group is rejected, not parked", attrs do
+    [wa_group | _] = WAGroups.list_wa_groups(%{filter: %{limit: 1}})
+    [flow | _tail] = Flows.list_flows(%{filter: attrs})
+
+    {:ok, context} =
+      FlowContext.create_flow_context(%{
+        flow_id: flow.id,
+        flow_uuid: Ecto.UUID.generate(),
+        wa_group_id: wa_group.id,
+        organization_id: attrs.organization_id
+      })
+
+    context = Repo.preload(context, [:flow, :wa_group])
+
+    action = %Action{
+      uuid: "UUID 1",
+      node_uuid: "Test UUID",
+      type: "wait_for_result",
+      wait_time: 900
+    }
+
+    # await_context/2 filters on contact_id, so a parked group context is unresumable by a result
+    assert {:ok, skipped_context, []} = Action.execute(action, context, [])
+    assert skipped_context.wakeup_at == nil
+    assert skipped_context.is_await_result == false
   end
 
   test "execute an action for WA Group when type is set_run_result", attrs do
@@ -2171,12 +2319,17 @@ defmodule Glific.Flows.ActionTest do
     assert_raise(UndefinedFunctionError, fn -> Action.execute(action, context, message_stream) end)
   end
 
-  test "execute a wa group unsupported action",
-       _attrs do
+  test "execute a wa group unsupported action skips the node instead of raising",
+       attrs do
     [wa_group | _] = WAGroups.list_wa_groups(%{filter: %{limit: 1}})
 
     context =
-      %FlowContext{wa_group_id: wa_group.id, flow_id: 1, results: %{"test_result" => "field1"}}
+      %FlowContext{
+        wa_group_id: wa_group.id,
+        flow_id: 1,
+        organization_id: attrs.organization_id,
+        results: %{"test_result" => "field1"}
+      }
       |> Repo.preload([:wa_group, :flow])
 
     action = %Action{
@@ -2186,7 +2339,56 @@ defmodule Glific.Flows.ActionTest do
 
     message_stream = []
 
-    assert_raise(UndefinedFunctionError, fn -> Action.execute(action, context, message_stream) end)
+    # raising here retried the enclosing webhook job and duplicated an already-sent message
+    assert {:ok, ^context, ^message_stream} = Action.execute(action, context, message_stream)
+  end
+
+  test "execute a wa group unsupported action raises an org notification", attrs do
+    [wa_group | _] = WAGroups.list_wa_groups(%{filter: %{limit: 1}})
+
+    context =
+      %FlowContext{
+        wa_group_id: wa_group.id,
+        flow_id: 1,
+        flow_uuid: Ecto.UUID.generate(),
+        node_uuid: Ecto.UUID.generate(),
+        organization_id: attrs.organization_id
+      }
+      |> Repo.preload([:wa_group, :flow])
+
+    action = %Action{type: "add_contact_groups", value: ["1"]}
+
+    assert {:ok, _context, []} = Action.execute(action, context, [])
+
+    # AppSignal is suppressed on this path, so the notification is the only durable signal
+    [notification] =
+      Notifications.list_notifications(%{
+        filter: %{message: "add_contact_groups", category: "Flow"}
+      })
+
+    assert notification.severity == Notifications.types().warning
+    assert notification.organization_id == attrs.organization_id
+    assert notification.entity["action_type"] == "add_contact_groups"
+    assert notification.entity["wa_group_id"] == wa_group.id
+    assert notification.entity["node_uuid"] == context.node_uuid
+  end
+
+  test "execute a wa group unsupported action passes the message stream through untouched",
+       attrs do
+    [wa_group | _] = WAGroups.list_wa_groups(%{filter: %{limit: 1}})
+
+    context =
+      %FlowContext{
+        wa_group_id: wa_group.id,
+        flow_id: 1,
+        organization_id: attrs.organization_id
+      }
+      |> Repo.preload([:wa_group, :flow])
+
+    action = %Action{type: "set_contact_name", value: "New Name"}
+    message_stream = [Messages.create_temp_message(attrs.organization_id, "Success")]
+
+    assert {:ok, ^context, ^message_stream} = Action.execute(action, context, message_stream)
   end
 
   describe "call_webhook await state (park_async_webhook)" do
@@ -2332,19 +2534,15 @@ defmodule Glific.Flows.ActionTest do
     end
   end
 
-  describe "validate_expressions/3 — action expression guard" do
-    setup %{organization_id: organization_id} do
-      %{flow: %{organization_id: organization_id}}
-    end
-
-    test "flags disallowed code in a set_run_result value", %{flow: flow} do
+  describe "validate_expressions/2 — action expression guard" do
+    test "flags disallowed code in a set_run_result value" do
       action = %Action{type: "set_run_result", value: ~s|<%= System.cmd("id", []) %>|}
 
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Action value has an unsupported expression"
     end
 
-    test "flags disallowed code in enter_flow / interactive / template expressions", %{flow: flow} do
+    test "flags disallowed code in enter_flow / interactive / template expressions" do
       payload = ~s|<%= System.cmd("id", []) %>|
 
       for {field, label} <- [
@@ -2352,31 +2550,25 @@ defmodule Glific.Flows.ActionTest do
             {:interactive_template_expression, "Interactive template expression"}
           ] do
         action = struct(Action, [{:type, "some_type"}, {field, payload}])
-        assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+        assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
         assert message =~ label
       end
 
       templating = %Glific.Flows.Templating{expression: payload}
       action = %Action{type: "send_msg", templating: templating}
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Message template expression has an unsupported expression"
     end
 
     test "surfaces the specific interpreter reason to the author" do
-      # Fresh org so the ETS-cached flag never leaks into the shared org-1 tests;
-      # the DB write rolls back with the SQL sandbox (mirrors glific_test.exs).
-      organization = Fixtures.organization_fixture()
-      FunWithFlags.enable(:safe_expressions, for_actor: %{organization_id: organization.id})
-
-      flow = %{organization_id: organization.id}
       action = %Action{type: "set_run_result", value: ~s|<%= System.cmd("id", []) %>|}
 
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Action value has an unsupported expression:"
       assert message =~ "System.cmd/2"
     end
 
-    test "ignores non-string values (set_contact_profile stores a map)", %{flow: flow} do
+    test "ignores non-string values (set_contact_profile stores a map)" do
       # action.value is not always a string: set_contact_profile holds a map. It is
       # never evaluated as an expression, so validating it must not flag the flow.
       action = %Action{
@@ -2384,21 +2576,21 @@ defmodule Glific.Flows.ActionTest do
         value: %{"name" => "@results.name", "type" => "@results.role"}
       }
 
-      assert Action.validate_expressions(action, [], flow) == []
+      assert Action.validate_expressions(action, []) == []
     end
 
-    test "allows safe expressions and blank fields", %{flow: flow} do
+    test "allows safe expressions and blank fields" do
       safe = %Action{type: "set_run_result", value: "<%= 5 * 60 %>"}
-      assert Action.validate_expressions(safe, [], flow) == []
+      assert Action.validate_expressions(safe, []) == []
 
       blank = %Action{type: "set_run_result", value: nil}
-      assert Action.validate_expressions(blank, [], flow) == []
+      assert Action.validate_expressions(blank, []) == []
 
       plain = %Action{type: "set_run_result", value: "just some text"}
-      assert Action.validate_expressions(plain, [], flow) == []
+      assert Action.validate_expressions(plain, []) == []
     end
 
-    test "flags disallowed code in a set_run_results row value", %{flow: flow} do
+    test "flags disallowed code in a set_run_results row value" do
       action = %Action{
         type: "set_run_results",
         run_results: [
@@ -2407,7 +2599,7 @@ defmodule Glific.Flows.ActionTest do
         ]
       }
 
-      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [], flow)
+      assert [{EEx, message, "Critical"}] = Action.validate_expressions(action, [])
       assert message =~ "Result value for video_code has an unsupported expression"
     end
   end

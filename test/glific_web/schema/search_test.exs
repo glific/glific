@@ -82,7 +82,7 @@ defmodule GlificWeb.Schema.SearchTest do
     result = auth_query_gql_by(:list, user)
     assert {:ok, query_data} = result
     saved_searches = get_in(query_data, [:data, "savedSearches"])
-    assert length(saved_searches) > 0
+    assert [_ | _] = saved_searches
     [saved_search | _] = saved_searches
     assert get_in(saved_search, ["label"]) != nil
   end
@@ -908,6 +908,41 @@ defmodule GlificWeb.Schema.SearchTest do
     assert hd(contacts)["id"] != nil
     assert String.contains?(hd(messages)["contact"]["name"], "Default")
     assert messages != []
+  end
+
+  describe "searchMulti by username" do
+    setup do
+      contact = Fixtures.contact_without_phone_fixture(%{name: "Nameless visitor"})
+      Fixtures.contact_identity_fixture(%{contact_id: contact.id, identifier: "ravi_web"})
+      %{contact: contact}
+    end
+
+    defp search_multi_contact_ids(user, term) do
+      {:ok, query_data} =
+        auth_query_gql_by(:search_multi, user,
+          variables: %{
+            "filter" => %{"term" => term},
+            "contactOpts" => %{"limit" => 50},
+            "messageOpts" => %{"limit" => 1}
+          }
+        )
+
+      query_data |> get_in([:data, "searchMulti", "contacts"]) |> Enum.map(& &1["id"])
+    end
+
+    test "a manager finds a contact by the start of its username", %{
+      manager: user,
+      contact: contact
+    } do
+      assert "#{contact.id}" in search_multi_contact_ids(user, "ravi_w")
+    end
+
+    test "a staff user does not find a contact by its username", %{
+      staff: user,
+      contact: contact
+    } do
+      refute "#{contact.id}" in search_multi_contact_ids(user, "ravi_w")
+    end
   end
 
   test "WA Search by term will return the search input", %{staff: user} = attrs do

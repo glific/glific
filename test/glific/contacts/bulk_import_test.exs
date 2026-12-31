@@ -13,8 +13,10 @@ defmodule Glific.Contacts.BulkImportTest do
     Contacts,
     Contacts.Contact,
     Contacts.ContactHistory,
+    Contacts.ContactIdentity,
     Contacts.ContactsField,
     Contacts.Import,
+    Fixtures,
     Flows.ContactField,
     Groups,
     Groups.ContactGroup,
@@ -80,6 +82,42 @@ defmodule Glific.Contacts.BulkImportTest do
     |> join(:inner, [cg], g in Group, on: g.id == cg.group_id)
     |> where([cg, g], cg.contact_id == ^contact.id and g.label == ^label)
     |> Repo.aggregate(:count, :id) > 0
+  end
+
+  describe "WhatsApp identities" do
+    test "imported contacts get a (whatsapp, phone) identity, new and existing alike" do
+      assert %{success: 1} = run("name,phone,language\nFirst,+919876500301,english\n")
+      first = fetch("919876500301")
+
+      assert %{success: 1} =
+               run(
+                 "name,phone,language\nFirst again,+919876500301,english\nSecond,+919876500302,english\n"
+               )
+
+      second = fetch("919876500302")
+
+      assert %{contact_id: contact_id} =
+               Repo.get_by!(ContactIdentity, %{
+                 channel: :whatsapp,
+                 identifier: "919876500301"
+               })
+
+      assert contact_id == first.id
+
+      assert %{contact_id: second_id, organization_id: organization_id} =
+               Repo.get_by!(ContactIdentity, %{
+                 channel: :whatsapp,
+                 identifier: "919876500302"
+               })
+
+      assert second_id == second.id
+      assert organization_id == second.organization_id
+
+      assert 1 ==
+               ContactIdentity
+               |> where([i], i.identifier == "919876500301")
+               |> Repo.aggregate(:count)
+    end
   end
 
   describe "import_contact" do
@@ -652,6 +690,124 @@ defmodule Glific.Contacts.BulkImportTest do
 
       assert count_exact("919876560002") == 1
       assert field(fetch("919876560002"), "city") == "Mumbai"
+    end
+  end
+
+  describe "csv encoding" do
+    test "rejects a csv saved in a windows codepage without importing anything" do
+      windows_codepage =
+        <<"name,phone,language,city\nCaf", 0xE9, ",+919876570001,english,Pune\n">>
+
+      assert {:error, %{message: message, details: details}} =
+               Import.import_contacts(
+                 org_id(),
+                 %{user: admin(), collection: "harness", type: :import_contact},
+                 data: windows_codepage
+               )
+
+      assert message =~ "Line 2 is not valid UTF-8"
+      assert details =~ "No contacts were imported"
+      refute exists?("919876570001")
+      assert 0 == Repo.aggregate(UserJob, :count, :id)
+    end
+
+    test "rejects a non-utf8 csv downloaded from a url" do
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          <<"name,phone,language\nCaf", 0xE9, ",+919876570003,english\n">>
+        )
+      end)
+
+      assert {:error, %{message: message}} =
+               Import.import_contacts(
+                 org_id(),
+                 %{user: admin(), collection: "harness", type: :import_contact},
+                 url: "http://www.bar.com/foo.csv"
+               )
+
+      assert message =~ "Line 2 is not valid UTF-8"
+      refute exists?("919876570003")
+    end
+
+    test "reports a failed download instead of raising or parsing the error page" do
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(conn, 404, "<html>Not Found</html>")
+      end)
+
+      assert {:error, %{message: message}} =
+               Import.import_contacts(
+                 org_id(),
+                 %{user: admin(), collection: "harness", type: :import_contact},
+                 url: "http://www.bar.com/missing.csv"
+               )
+
+      assert message =~ "Could not download the CSV"
+      assert 0 == Repo.aggregate(UserJob, :count, :id)
+    end
+
+    test "adds existing contacts to a group from a csv and rejects a non-utf8 one" do
+      contact = Fixtures.contact_fixture(%{organization_id: org_id()})
+
+      assert {:ok, %{message: "1 contacts added to group encoded"}} =
+               Import.add_contacts_to_group(org_id(), "encoded",
+                 data: "Contact Number\n#{contact.phone}\n"
+               )
+
+      assert {:ok, %Group{id: group_id}} = Repo.fetch_by(Group, %{label: "encoded"})
+      assert Repo.exists?(from cg in ContactGroup, where: cg.group_id == ^group_id)
+
+      assert {:error, %{message: message}} =
+               Import.add_contacts_to_group(org_id(), "encoded",
+                 data: <<"Contact Number\nCaf", 0xE9, "\n">>
+               )
+
+      assert message =~ "not valid UTF-8"
+    end
+
+    test "strips the excel bom so the first header still parses" do
+      bom = <<0xEF, 0xBB, 0xBF>>
+
+      assert %{success: 1, failure: 0} =
+               run(bom <> "name,phone,language,city\nBom,+919876570002,english,Pune\n")
+
+      assert field(fetch("919876570002"), "city") == "Pune"
+    end
+  end
+
+  test "accepts a date_format alongside a single source" do
+    assert {:ok, _} =
+             Import.import_contacts(
+               org_id(),
+               %{user: admin(), collection: "harness", type: :import_contact},
+               data: "name,phone,language\nDated,+919876570005,english\n",
+               date_format: "{D}-{M}-{YYYY}"
+             )
+  end
+
+  test "returns an error when no source is given" do
+    assert {:error, %{message: message}} = Import.add_contacts_to_group(org_id(), "no-source")
+    assert message =~ "Please specify exactly one of"
+  end
+
+  test "raises when more than one source is given" do
+    assert_raise RuntimeError, ~r/only one of keyword arguments/, fn ->
+      Import.import_contacts(
+        org_id(),
+        %{user: admin(), collection: "harness", type: :import_contact},
+        data: "name,phone\n",
+        url: "http://www.bar.com/foo.csv"
+      )
+    end
+
+    assert_raise RuntimeError, ~r/only one of keyword arguments/, fn ->
+      Import.import_contacts(
+        org_id(),
+        %{user: admin(), type: :import_contact},
+        data: "name,phone\n",
+        url: "http://www.bar.com/foo.csv"
+      )
     end
   end
 end

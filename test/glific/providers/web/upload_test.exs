@@ -4,41 +4,51 @@ defmodule Glific.Providers.Web.UploadTest do
 
   alias Glific.{Partners, Providers.Web.Upload}
 
-  describe "issued_url?/2 — local media" do
+  # A contact id distinct from any other in these tests; the check only compares it to the path.
+  @contact_id 4242
+
+  describe "issued_url?/3 — local media" do
     test "accepts a URL under the organization's own upload directory", %{
       organization_id: organization_id
     } do
       url = "#{GlificWeb.Endpoint.url()}/uploads/#{organization_id}/file.png"
-      assert Upload.issued_url?(organization_id, url)
+      assert Upload.issued_url?(organization_id, @contact_id, url)
     end
 
     test "rejects a URL on the same host but under another organisation's directory", %{
       organization_id: organization_id
     } do
       url = "#{GlificWeb.Endpoint.url()}/uploads/#{organization_id + 1}/file.png"
-      refute Upload.issued_url?(organization_id, url)
+      refute Upload.issued_url?(organization_id, @contact_id, url)
     end
 
     test "rejects a URL on an entirely different host", %{organization_id: organization_id} do
-      refute Upload.issued_url?(organization_id, "https://evil.example.com/whatever.png")
+      refute Upload.issued_url?(organization_id, @contact_id, "https://evil.example.com/x.png")
     end
 
     test "rejects a non-http(s) scheme, a malformed URL, and a nil url", %{
       organization_id: organization_id
     } do
-      refute Upload.issued_url?(organization_id, "ftp://#{GlificWeb.Endpoint.url()}/whatever.png")
-      refute Upload.issued_url?(organization_id, "not a url")
-      refute Upload.issued_url?(organization_id, nil)
+      refute Upload.issued_url?(
+               organization_id,
+               @contact_id,
+               "ftp://#{GlificWeb.Endpoint.url()}/whatever.png"
+             )
+
+      refute Upload.issued_url?(organization_id, @contact_id, "not a url")
+      refute Upload.issued_url?(organization_id, @contact_id, nil)
     end
   end
 
-  describe "issued_url?/2 — GCS" do
+  describe "issued_url?/3 — GCS" do
     setup %{organization_id: organization_id} do
+      bucket = "org-#{organization_id}-bucket"
+
       {:ok, _credential} =
         Partners.create_credential(%{
           shortcode: "google_cloud_storage",
           secrets: %{
-            "bucket" => "org-#{organization_id}-bucket",
+            "bucket" => bucket,
             "service_account" =>
               Jason.encode!(%{
                 project_id: "DEFAULT PROJECT ID",
@@ -51,26 +61,67 @@ defmodule Glific.Providers.Web.UploadTest do
           organization_id: organization_id
         })
 
-      :ok
+      %{base: "https://storage.googleapis.com/#{bucket}/"}
     end
 
-    test "accepts a URL under the organization's own configured bucket", %{
-      organization_id: organization_id
+    test "accepts an object issued to the contact", %{
+      organization_id: organization_id,
+      base: base
     } do
-      url =
-        "https://storage.googleapis.com/org-#{organization_id}-bucket/outbound/2026-01/web_channel/file.png"
-
-      assert Upload.issued_url?(organization_id, url)
+      url = base <> Upload.object_name(@contact_id, "png")
+      assert Upload.issued_url?(organization_id, @contact_id, url)
     end
 
-    test "rejects a URL on the same GCS host but under another organisation's bucket", %{
+    test "rejects an object issued to another contact", %{
+      organization_id: organization_id,
+      base: base
+    } do
+      url = base <> Upload.object_name(@contact_id + 1, "png")
+      refute Upload.issued_url?(organization_id, @contact_id, url)
+    end
+
+    test "rejects other objects in the organization's own bucket", %{
+      organization_id: organization_id,
+      base: base
+    } do
+      uuid = Ecto.UUID.generate()
+
+      for object <- [
+            # Web uploads issued before the contact folder existed.
+            "uploads/#{uuid}.png",
+            # Inbound WhatsApp media and staff uploads.
+            "uploads/20261227120000_C1_F2_M3.jpg",
+            "uploads/outbound/2026-52/staff/#{uuid}.png",
+            # Not the issued name, inside the contact's own folder.
+            "uploads/webchat/#{@contact_id}/photo.png",
+            "uploads/webchat/#{@contact_id}/#{uuid}.png/extra",
+            # Walking out of the contact's folder, plain and percent-encoded.
+            "uploads/webchat/#{@contact_id}/../#{@contact_id + 1}/#{uuid}.png",
+            "uploads/webchat/#{@contact_id}/%2e%2e/#{@contact_id + 1}/#{uuid}.png"
+          ] do
+        refute Upload.issued_url?(organization_id, @contact_id, base <> object), object
+      end
+    end
+
+    test "rejects the contact's object path under another organisation's bucket", %{
       organization_id: organization_id
     } do
       # Every org's media shares one host, so the bucket segment is the only discriminator.
       url =
-        "https://storage.googleapis.com/some-other-orgs-bucket/outbound/2026-01/web_channel/file.png"
+        "https://storage.googleapis.com/some-other-orgs-bucket/" <>
+          Upload.object_name(@contact_id, "png")
 
-      refute Upload.issued_url?(organization_id, url)
+      refute Upload.issued_url?(organization_id, @contact_id, url)
+    end
+  end
+
+  describe "object_name/2" do
+    test "puts a fresh UUID file in the contact's own folder" do
+      name = Upload.object_name(@contact_id, "png")
+      assert ["uploads", "webchat", "4242", file] = String.split(name, "/")
+      assert [uuid, "png"] = String.split(file, ".")
+      assert {:ok, _uuid} = Ecto.UUID.cast(uuid)
+      refute Upload.object_name(@contact_id, "png") == name
     end
   end
 

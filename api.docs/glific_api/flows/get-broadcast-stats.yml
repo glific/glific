@@ -1,0 +1,56 @@
+info:
+  name: Get broadcast stats
+  type: graphql
+  seq: 23
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      query broadcastStats($messageBroadcastId: ID!) {
+        broadcastStats(messageBroadcastId: $messageBroadcastId)
+      }
+    variables: |-
+      {
+        "messageBroadcastId": "5"
+      }
+  auth: inherit
+
+docs: |
+  Returns delivery statistics for a broadcast: a flow started for a collection (**Start a
+  flow for a collection**, or a trigger) or a message sent to a collection.
+
+  **Role:** manager
+
+  ## Arguments
+
+  | Argument             | Type  | Required | Description          |
+  | -------------------- | ----- | -------- | -------------------- |
+  | `messageBroadcastId` | `ID!` | Yes      | The broadcast's ID.  |
+
+  ## Example response
+
+  The result is a `Json` scalar, so it arrives as a JSON-encoded string. Decoded:
+
+  | Field            | Description                                                                        |
+  | ---------------- | ---------------------------------------------------------------------------------- |
+  | `success`        | Contacts the flow or message was started for.                                      |
+  | `failed`         | Contacts attempted without a recorded success: the start failed or, while the broadcast is still running, it is in progress. |
+  | `pending`        | Contacts not yet attempted.                                                        |
+  | `msg_categories` | Counts of the broadcast's messages: `sent` by Glific status, and `delivered`, `read`, `enqueued` and `error` by the WhatsApp provider's status. |
+
+  ```json
+  {
+    "data": {
+      "broadcastStats": "{\"success\":120,\"pending\":0,\"msg_categories\":{\"sent\":120,\"read\":64,\"error\":3,\"enqueued\":0,\"delivered\":41},\"failed\":3}"
+    }
+  }
+  ```
+
+  ## Errors
+
+  A broadcast ID that is not a number, does not exist, or belongs to another organization
+  returns the error inside the `Json` string, decoded as
+  `{"errors": [{"key": "MessageBroadcast", "message": ["Message broadcast not found or permission denied."]}]}`.
+  A user without the manager role gets a top-level `Unauthorized` error.

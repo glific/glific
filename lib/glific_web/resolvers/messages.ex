@@ -8,6 +8,7 @@ defmodule GlificWeb.Resolvers.Messages do
 
   alias Glific.{
     Contacts.Contact,
+    GCS.MediaUrl,
     Groups.ContactGroups,
     Groups.Group,
     Groups.WAGroup,
@@ -82,10 +83,10 @@ defmodule GlificWeb.Resolvers.Messages do
   """
   @spec clear_messages(Absinthe.Resolution.t(), %{contact_id: integer}, %{context: map()}) ::
           {:ok, any} | {:error, any}
-  def clear_messages(_, %{contact_id: contact_id}, %{context: %{current_user: user}}) do
+  def clear_messages(_, %{contact_id: contact_id} = args, %{context: %{current_user: user}}) do
     with {:ok, contact} <-
            Repo.fetch_by(Contact, %{id: contact_id, organization_id: user.organization_id}),
-         :ok <- Messages.clear_messages(contact) do
+         :ok <- Messages.clear_messages(contact, args[:channel] || :whatsapp) do
       {:ok, %{success: true}}
     end
   end
@@ -199,6 +200,32 @@ defmodule GlificWeb.Resolvers.Messages do
   @spec count_messages_media(Absinthe.Resolution.t(), map(), %{context: map()}) :: {:ok, integer}
   def count_messages_media(_, args, _) do
     {:ok, Messages.count_messages_media(args)}
+  end
+
+  @doc """
+  A media URL field, signed for display when the organization signs its GCS media URLs.
+  """
+  @spec signed_media_url(map(), map(), Absinthe.Resolution.t()) :: {:ok, String.t() | nil}
+  def signed_media_url(media, _args, %{definition: %{schema_node: %{identifier: field}}}) do
+    {:ok,
+     media
+     |> Map.get(field)
+     |> MediaUrl.sign(Map.get(media, :organization_id),
+       expires_in: MediaUrl.display_expires_in()
+     )}
+  end
+
+  @doc """
+  A JSON field (interactive content, form response) with its media URLs signed for display.
+  """
+  @spec signed_media_content(map(), map(), Absinthe.Resolution.t()) :: {:ok, any()}
+  def signed_media_content(parent, _args, %{definition: %{schema_node: %{identifier: field}}}) do
+    {:ok,
+     parent
+     |> Map.get(field)
+     |> MediaUrl.sign_all(Map.get(parent, :organization_id),
+       expires_in: MediaUrl.display_expires_in()
+     )}
   end
 
   @doc """

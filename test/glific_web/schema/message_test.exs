@@ -3,11 +3,13 @@ defmodule GlificWeb.Schema.MessageTest do
     Contacts,
     Contacts.Contact,
     Fixtures,
+    GcsFixtures,
     Messages.Message,
     Partners,
     Repo,
     Seeds.SeedsDev,
-    Templates.SessionTemplate
+    Templates.SessionTemplate,
+    WhatsappForms.WhatsappFormResponse
   }
 
   use GlificWeb.ConnCase
@@ -58,6 +60,7 @@ defmodule GlificWeb.Schema.MessageTest do
   load_gql(:count, GlificWeb.Schema, "assets/gql/messages/count.gql")
   load_gql(:list, GlificWeb.Schema, "assets/gql/messages/list.gql")
   load_gql(:by_id, GlificWeb.Schema, "assets/gql/messages/by_id.gql")
+  load_gql(:media_content, GlificWeb.Schema, "assets/gql/messages/media_content.gql")
   load_gql(:create, GlificWeb.Schema, "assets/gql/messages/create.gql")
   load_gql(:update, GlificWeb.Schema, "assets/gql/messages/update.gql")
   load_gql(:delete, GlificWeb.Schema, "assets/gql/messages/delete.gql")
@@ -68,7 +71,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
 
     [message | _] = messages
 
@@ -100,7 +103,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
     [message | _] = messages
     assert get_in(message, ["body"]) == "Default message body"
 
@@ -112,7 +115,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
     [message | _] = messages
     assert get_in(message, ["receiver", "name"]) == "Default receiver"
 
@@ -139,7 +142,7 @@ defmodule GlificWeb.Schema.MessageTest do
 
     assert {:ok, query_data} = result
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
     [flow_message | _] = messages
 
     assert String.to_integer(flow_message["id"]) == message.id
@@ -157,7 +160,7 @@ defmodule GlificWeb.Schema.MessageTest do
     assert {:ok, query_data} = result
 
     messages = get_in(query_data, [:data, "messages"])
-    assert length(messages) > 0
+    assert [_ | _] = messages
 
     [message | _] = messages
 
@@ -333,6 +336,51 @@ defmodule GlificWeb.Schema.MessageTest do
     assert message == "Resource not found"
   end
 
+  test "clear messages of a contact on one channel", %{user: user} do
+    contact = Fixtures.contact_fixture()
+
+    [whatsapp, web] =
+      Enum.map([:whatsapp, :web], fn channel ->
+        Fixtures.message_fixture(%{
+          sender_id: contact.id,
+          receiver_id: contact.id,
+          contact_id: contact.id,
+          channel: channel
+        })
+      end)
+
+    result =
+      auth_query_gql_by(:clear, user, variables: %{"contactId" => contact.id, "channel" => "WEB"})
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "clearMessages", "success"]) == true
+
+    assert {:error, _} = Repo.fetch(Message, web.id)
+    assert {:ok, _} = Repo.fetch(Message, whatsapp.id)
+  end
+
+  test "clearing a contact's messages without a channel clears only WhatsApp", %{user: user} do
+    contact = Fixtures.contact_fixture()
+
+    [whatsapp, web] =
+      Enum.map([:whatsapp, :web], fn channel ->
+        Fixtures.message_fixture(%{
+          sender_id: contact.id,
+          receiver_id: contact.id,
+          contact_id: contact.id,
+          channel: channel
+        })
+      end)
+
+    result = auth_query_gql_by(:clear, user, variables: %{"contactId" => contact.id})
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "clearMessages", "success"]) == true
+
+    assert {:error, _} = Repo.fetch(Message, whatsapp.id)
+    assert {:ok, _} = Repo.fetch(Message, web.id)
+  end
+
   test "send message to a group", %{staff: user} = attrs do
     [cg1 | _] = Fixtures.group_contacts_fixture(attrs)
 
@@ -468,7 +516,14 @@ defmodule GlificWeb.Schema.MessageTest do
 
   test "create and send a message to invalid contact will not create a message", %{staff: user} do
     contact = Fixtures.contact_fixture()
-    Contacts.contact_opted_out(contact.phone, contact.organization_id, DateTime.utc_now())
+
+    Contacts.contact_opted_out(
+      :whatsapp,
+      contact.phone,
+      contact.organization_id,
+      DateTime.utc_now()
+    )
+
     message_body = Faker.Lorem.sentence()
 
     result =
@@ -514,5 +569,76 @@ defmodule GlificWeb.Schema.MessageTest do
 
     assert {:ok, query_data} = result
     assert get_in(query_data, [:data, "sendSessionMessage", "errors"]) == nil
+  end
+
+  test "interactive content and form response media in the organization's bucket are returned signed",
+       %{staff: user} do
+    organization_id = user.organization_id
+    {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+    bucket = "org-#{organization_id}-media"
+
+    GcsFixtures.create_gcs_credential(
+      organization_id,
+      bucket,
+      "media@example.iam.gserviceaccount.com",
+      private_key_pem
+    )
+
+    header_url = "https://storage.googleapis.com/#{bucket}/uploads/header.png"
+    photo_url = "https://storage.googleapis.com/#{bucket}/whatsapp_forms/photo.jpg"
+    {:ok, whatsapp_form} = Fixtures.whatsapp_form_fixture()
+    contact = Fixtures.contact_fixture()
+
+    form_response =
+      %WhatsappFormResponse{}
+      |> WhatsappFormResponse.changeset(%{
+        raw_response: %{
+          "name" => "Asha",
+          "photo" => [
+            %{
+              "id" => "1",
+              "mime_type" => "image/jpeg",
+              "file_name" => "photo.jpg",
+              "gcs_url" => photo_url
+            }
+          ]
+        },
+        submitted_at: DateTime.utc_now(),
+        contact_id: contact.id,
+        whatsapp_form_id: whatsapp_form.id,
+        organization_id: organization_id
+      })
+      |> Repo.insert!()
+
+    message =
+      Fixtures.message_fixture(%{
+        type: :whatsapp_form_response,
+        interactive_content: %{"type" => "quick_reply", "content" => %{"url" => header_url}},
+        whatsapp_form_response_id: form_response.id
+      })
+
+    FunWithFlags.enable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+    result = auth_query_gql_by(:media_content, user, variables: %{"id" => message.id})
+    FunWithFlags.disable(:gcs_signed_urls_enabled, for_actor: %{organization_id: organization_id})
+
+    assert {:ok, query_data} = result
+    message_data = get_in(query_data, [:data, "message", "message"])
+    interactive_content = Jason.decode!(message_data["interactiveContent"])
+    raw_response = Jason.decode!(message_data["whatsappFormResponse"]["rawResponse"])
+
+    signed_header_url = interactive_content["content"]["url"]
+    [%{"gcs_url" => signed_photo_url}] = raw_response["photo"]
+
+    for {signed_url, raw_url} <- [{signed_header_url, header_url}, {signed_photo_url, photo_url}] do
+      assert String.starts_with?(signed_url, raw_url <> "?")
+      assert signed_url =~ "X-Goog-Signature="
+      assert signed_url =~ "X-Goog-Expires=86400"
+    end
+
+    assert raw_response["name"] == "Asha"
+
+    assert Repo.get!(WhatsappFormResponse, form_response.id).raw_response["photo"]
+           |> hd()
+           |> Map.get("gcs_url") == photo_url
   end
 end

@@ -96,7 +96,10 @@ defmodule Glific.ThirdParty.Kaapi.AssistantCloneWorkerTest do
   end
 
   describe "perform/1" do
-    test "successfully clones assistant end-to-end", %{assistant: assistant} do
+    test "successfully clones assistant end-to-end", %{
+      assistant: assistant,
+      knowledge_base_version: knowledge_base_version
+    } do
       with_mock Req,
         get: fn url, _opts ->
           cond do
@@ -123,7 +126,7 @@ defmodule Glific.ThirdParty.Kaapi.AssistantCloneWorkerTest do
         end do
         Tesla.Mock.mock(fn
           # upload document to kaapi
-          %{method: :post, url: url} ->
+          %{method: :post, url: url, body: body} ->
             cond do
               String.contains?(url, "documents") ->
                 %Tesla.Env{
@@ -138,6 +141,8 @@ defmodule Glific.ThirdParty.Kaapi.AssistantCloneWorkerTest do
                 }
 
               String.contains?(url, "collections") ->
+                send(self(), {:collection_request, Jason.decode!(body)})
+
                 %Tesla.Env{
                   status: 200,
                   body: %{data: %{job_id: "clone_job_123"}}
@@ -174,6 +179,11 @@ defmodule Glific.ThirdParty.Kaapi.AssistantCloneWorkerTest do
                    organization_id: @org_id,
                    is_legacy: true
                  })
+
+        assert_received {:collection_request, collection_request}
+
+        assert collection_request["name"] ==
+                 "clone_#{assistant.id}_kbv_#{knowledge_base_version.id}"
 
         cloned =
           Assistant
@@ -996,6 +1006,53 @@ defmodule Glific.ThirdParty.Kaapi.AssistantCloneWorkerTest do
 
       refreshed = Repo.get!(Assistant, assistant.id)
       assert refreshed.clone_status == "completed"
+    end
+
+    test "copies guardrails from the source version to the clone", %{
+      assistant: assistant,
+      non_legacy_config_version: non_legacy_config_version
+    } do
+      input_guardrails = [%{"type" => "pii_remover", "on_fail" => "fix"}]
+      output_guardrails = [%{"type" => "gender_assumption_bias"}]
+
+      {:ok, _} =
+        non_legacy_config_version
+        |> AssistantConfigVersion.changeset(%{
+          input_guardrails: input_guardrails,
+          output_guardrails: output_guardrails
+        })
+        |> Repo.update()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: url, body: body} ->
+          if String.contains?(url, "configs") do
+            decoded_body = Jason.decode!(body)
+            assert decoded_body["config_blob"]["input_guardrails"] == input_guardrails
+            assert decoded_body["config_blob"]["output_guardrails"] == output_guardrails
+
+            %Tesla.Env{
+              status: 200,
+              body: %{data: %{id: "cloned_guarded_uuid", version: %{version: 1}}}
+            }
+          end
+      end)
+
+      assert :ok =
+               perform_job(AssistantCloneWorker, %{
+                 assistant_id: assistant.id,
+                 version_id: non_legacy_config_version.id,
+                 organization_id: @org_id,
+                 is_legacy: false
+               })
+
+      cloned_config =
+        AssistantConfigVersion
+        |> join(:inner, [acv], a in Assistant, on: a.id == acv.assistant_id)
+        |> where([_acv, a], a.kaapi_uuid == "cloned_guarded_uuid")
+        |> Repo.one()
+
+      assert cloned_config.input_guardrails == input_guardrails
+      assert cloned_config.output_guardrails == output_guardrails
     end
 
     test "auto-generates unique name with counter when clone name already exists", %{

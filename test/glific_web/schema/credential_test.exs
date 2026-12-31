@@ -154,67 +154,83 @@ defmodule GlificWeb.Schema.CredentialTest do
     assert %{"isActive" => true} = get_in(query_data, [:data, "updateCredential", "credential"])
   end
 
-  test "update a gcs credential and and set it to active, but bucket is missing", %{user: user} do
-    Tesla.Mock.mock(fn
-      _ -> %Tesla.Env{status: 200}
-    end)
+  test "credential secrets are returned masked", %{user: user} do
+    secrets = %{"api_key" => "abcd1234efgh5678", "app_name" => "short"}
 
-    [provider | _] =
-      Glific.Partners.list_providers(%{filter: %{shortcode: "google_cloud_storage"}})
+    auth_query_gql_by(:create, user,
+      variables: %{"input" => %{"shortcode" => "shortcode", "secrets" => Jason.encode!(secrets)}}
+    )
 
     {:ok, query_data} =
-      auth_query_gql_by(:create, user,
-        variables: %{
-          "input" => %{
-            "shortcode" => provider.shortcode,
-            "secrets" => Jason.encode!(%{"buckets" => "bucket"})
-          }
-        }
-      )
+      auth_query_gql_by(:by_shortcode, user, variables: %{"shortcode" => "shortcode"})
 
-    credential_id = query_data[:data]["createCredential"]["credential"]["id"]
+    masked_secrets =
+      query_data
+      |> get_in([:data, "credential", "credential", "secrets"])
+      |> Jason.decode!()
 
-    result =
-      auth_query_gql_by(:update, user,
-        variables: %{
-          "id" => credential_id,
-          "input" => %{"is_active" => true}
-        }
-      )
-
-    assert {:ok, %{errors: [%{message: "Invalid Credentials"}]}} = result
+    assert masked_secrets == %{"api_key" => "********", "app_name" => "********"}
   end
 
-  test "update a gcs credential and and set it to active, error in setting bucket logs", %{
-    user: user
-  } do
-    Tesla.Mock.mock(fn
-      _ -> %Tesla.Env{status: 400, body: %{"error" => %{"message" => "something went wrong"}}}
-    end)
-
-    [provider | _] =
-      Glific.Partners.list_providers(%{filter: %{shortcode: "google_cloud_storage"}})
+  test "updating with masked secrets keeps the stored values", %{user: user} do
+    secrets = %{"api_key" => "abcd1234efgh5678", "app_name" => "short"}
 
     {:ok, query_data} =
       auth_query_gql_by(:create, user,
         variables: %{
+          "input" => %{"shortcode" => "shortcode", "secrets" => Jason.encode!(secrets)}
+        }
+      )
+
+    credential_id = get_in(query_data, [:data, "createCredential", "credential", "id"])
+
+    auth_query_gql_by(:update, user,
+      variables: %{
+        "id" => credential_id,
+        "input" => %{
+          "secrets" => Jason.encode!(%{"api_key" => "********", "app_name" => "renamed"})
+        }
+      }
+    )
+
+    {:ok, credential} =
+      Glific.Partners.get_credential(%{
+        organization_id: user.organization_id,
+        shortcode: "shortcode"
+      })
+
+    assert credential.secrets == %{"api_key" => "abcd1234efgh5678", "app_name" => "renamed"}
+  end
+
+  test "updating with a mask that no longer matches is refused", %{user: user} do
+    {:ok, query_data} =
+      auth_query_gql_by(:create, user,
+        variables: %{
           "input" => %{
-            "shortcode" => provider.shortcode,
-            "secrets" => Jason.encode!(%{"bucket" => "bucket"})
+            "shortcode" => "shortcode",
+            "secrets" => Jason.encode!(%{"api_key" => "rotated-api-key-value"})
           }
         }
       )
 
-    credential_id = query_data[:data]["createCredential"]["credential"]["id"]
+    credential_id = get_in(query_data, [:data, "createCredential", "credential", "id"])
 
-    result =
+    {:ok, query_data} =
       auth_query_gql_by(:update, user,
         variables: %{
           "id" => credential_id,
-          "input" => %{"is_active" => true}
+          "input" => %{"secrets" => Jason.encode!(%{"api_key" => "********old1"})}
         }
       )
 
-    assert {:ok, %{errors: [%{message: "something went wrong"}]}} = result
+    assert get_in(query_data, [:errors, Access.at(0), :message]) =~ "reload the page"
+
+    {:ok, credential} =
+      Glific.Partners.get_credential(%{
+        organization_id: user.organization_id,
+        shortcode: "shortcode"
+      })
+
+    assert credential.secrets == %{"api_key" => "rotated-api-key-value"}
   end
 end

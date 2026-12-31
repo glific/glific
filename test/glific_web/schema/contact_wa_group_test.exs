@@ -201,7 +201,7 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
 
     assert {:ok, query_data} = result
     assert length(get_in(query_data, [:data, "listContactWaGroup"])) <= limit
-    assert length(get_in(query_data, [:data, "listContactWaGroup"])) > 0
+    assert [_ | _] = get_in(query_data, [:data, "listContactWaGroup"])
 
     # get the contacts using wa_group id
     result =
@@ -217,7 +217,7 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
     assert length(get_in(query_data, [:data, "listContactWaGroup"])) == 2
   end
 
-  test "sync contacts in wa groups", %{staff: user} do
+  test "sync contacts in wa groups", %{manager: user} do
     Tesla.Mock.mock(fn
       %{
         method: :get,
@@ -556,6 +556,22 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
       assert status =~ "in progress"
     end
 
+    test "rejects importing members by file path", %{glific_admin: user, wa_group: wa_group} do
+      result =
+        auth_query_gql_by(:import_members, user,
+          variables: %{
+            "waGroupId" => to_string(wa_group.id),
+            "type" => "FILE_PATH",
+            "data" => "/etc/passwd"
+          }
+        )
+
+      assert {:ok, query_data} = result
+      assert [%{message: message}] = query_data.errors
+      assert message =~ "type"
+      assert get_in(query_data, [:data, "importWaGroupContacts"]) == nil
+    end
+
     test "is rejected for a non-admin", %{staff: user, wa_group: wa_group} do
       result =
         auth_query_gql_by(:import_members, user,
@@ -732,5 +748,10 @@ defmodule GlificWeb.Schema.ContactWaGroupTest do
       assert csv =~ "Group,Reason"
       assert csv =~ "Group X (#7),not_a_member"
     end
+  end
+
+  test "staff cannot sync WhatsApp group contacts", %{staff: user} do
+    {:ok, query_data} = auth_query_gql_by(:sync, user, variables: %{})
+    assert get_in(query_data, [:errors, Access.at(0), :message]) == "Unauthorized"
   end
 end

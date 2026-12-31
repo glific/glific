@@ -50,6 +50,7 @@ defmodule Glific.DataCase do
 
     organization_id = 1
     organization_id |> Partners.get_organization!() |> Partners.fill_cache()
+    Fixtures.set_bsp_partner_tokens(organization_id)
 
     %{
       organization_id: organization_id,

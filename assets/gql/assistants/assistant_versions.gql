@@ -7,9 +7,13 @@ query AssistantVersions($assistant_id: ID!) {
     model
     prompt
     settings
+    input_guardrails
+    output_guardrails
     status
     is_live
     description
+    deprecated_at
+    deprecation_reason
     vector_store {
       id
       knowledge_base_version_id

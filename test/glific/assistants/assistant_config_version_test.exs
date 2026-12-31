@@ -35,6 +35,23 @@ defmodule Glific.Assistants.AssistantConfigVersionTest do
       assert get_change(changeset, :settings) == %{"temperature" => 0.7}
     end
 
+    test "changeset casts deprecated_at and deprecation_reason", %{valid_attrs: valid_attrs} do
+      deprecated_at = DateTime.utc_now()
+
+      changeset =
+        AssistantConfigVersion.changeset(
+          %AssistantConfigVersion{},
+          Map.merge(valid_attrs, %{
+            deprecated_at: deprecated_at,
+            deprecation_reason: "gpt-4o shutdown"
+          })
+        )
+
+      assert changeset.valid?
+      assert get_change(changeset, :deprecated_at) == deprecated_at
+      assert get_change(changeset, :deprecation_reason) == "gpt-4o shutdown"
+    end
+
     test "changeset without assistant_id returns error", %{valid_attrs: valid_attrs} do
       attrs = Map.delete(valid_attrs, :assistant_id)
       changeset = AssistantConfigVersion.changeset(%AssistantConfigVersion{}, attrs)
@@ -134,6 +151,36 @@ defmodule Glific.Assistants.AssistantConfigVersionTest do
       assert changeset.valid?
       assert get_change(changeset, :status) == nil
       assert get_field(changeset, :status) == :in_progress
+    end
+
+    test "changeset accepts guardrail specs with a type", %{valid_attrs: valid_attrs} do
+      attrs =
+        Map.merge(valid_attrs, %{
+          input_guardrails: [%{"type" => "pii_remover"}],
+          output_guardrails: [%{"type" => "gender_assumption_bias"}]
+        })
+
+      changeset = AssistantConfigVersion.changeset(%AssistantConfigVersion{}, attrs)
+
+      assert changeset.valid?
+    end
+
+    test "changeset rejects a guardrail spec without a type", %{valid_attrs: valid_attrs} do
+      attrs = Map.put(valid_attrs, :output_guardrails, [%{"on_fail" => "fix"}])
+      changeset = AssistantConfigVersion.changeset(%AssistantConfigVersion{}, attrs)
+
+      refute changeset.valid?
+
+      assert %{output_guardrails: ["each guardrail needs a non-empty \"type\""]} =
+               errors_on(changeset)
+    end
+
+    test "changeset rejects a non-list guardrail value", %{valid_attrs: valid_attrs} do
+      attrs = Map.put(valid_attrs, :input_guardrails, %{"type" => "pii_remover"})
+      changeset = AssistantConfigVersion.changeset(%AssistantConfigVersion{}, attrs)
+
+      refute changeset.valid?
+      assert %{input_guardrails: ["is invalid"]} = errors_on(changeset)
     end
   end
 

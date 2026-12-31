@@ -1,0 +1,76 @@
+info:
+  name: Send an OTP
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{api_url}}/v1/registration/send-otp"
+  body:
+    type: json
+    data: |-
+      {
+        "user": {
+          "phone": "910000000004",
+          "registration": "true",
+          "token": "recaptcha-token-from-the-browser"
+        }
+      }
+
+docs: |
+  Sends a one-time code over WhatsApp, for **Register a user** (`registration: "true"`) or
+  **Reset a password** (`registration: "false"`). The code is sent as the organization's
+  `verify_otp` template, or a session message if the contact is inside the 24-hour window. If
+  the organization's Gupshup balance is zero, the code is sent from Glific's own number.
+
+  For registration, the phone is opted in as a contact of the organization first.
+
+  Both flows need a Google reCAPTCHA v3 token minted for the action `register`, `resend` or
+  `reset_password`. A signed-in user (with an `authorization` header) asking for a password-reset
+  code to change their own password does not need one.
+
+  ## Request body
+
+  | Field               | Type   | Required | Description                                                       |
+  | ------------------- | ------ | -------- | ----------------------------------------------------------------- |
+  | `user.phone`        | String | Yes      | Phone number with country code.                                   |
+  | `user.registration` | String | Yes      | `"true"` to register a new user, `"false"` to reset a password.   |
+  | `user.token`        | String | Yes      | Google reCAPTCHA token. Optional only for a signed-in user resetting their password. |
+
+  ## Example response
+
+  Registration:
+
+  ```json
+  {
+    "data": {
+      "phone": "910000000004",
+      "message": "OTP sent successfully to 910000000004"
+    }
+  }
+  ```
+
+  Password reset always gets the same answer, whether or not the account exists or the
+  message was delivered:
+
+  ```json
+  {
+    "data": {
+      "phone": "910000000004",
+      "message": "If you have an account, you will receive an OTP to confirm"
+    }
+  }
+  ```
+
+  ## Errors
+
+  - `400`, as `{ "error": { "status": 400, "message": "..." } }`:
+    - no token: `Captcha token is missing`;
+    - the token failed verification, scored too low or was minted for another action:
+      `Failed to verify Google Captcha: ...`;
+    - `registration` is neither `"true"` nor `"false"`: `Invalid registration value`;
+    - registration only, a user with that phone exists:
+      `Account with phone number 910000000004 already exists`;
+    - registration only, the code could not be sent: `Cannot send the otp to 910000000004`.
+  - `429`: an OTP was already requested from this IP address in the last 30 seconds:
+    `An OTP was just sent. Please try again in 30 seconds.`

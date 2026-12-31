@@ -27,6 +27,7 @@ defmodule Glific.GCS.GcsWorker do
     Messages,
     Messages.MessageMedia,
     Partners,
+    PublicHttp,
     Repo,
     RepoReplica,
     SafeLog
@@ -149,7 +150,13 @@ defmodule Glific.GCS.GcsWorker do
       GCS.base_query(organization_id)
       |> where([m], m.id >= ^min_id and m.id <= ^max_id)
       |> where([m, _msg], is_nil(m.gcs_url))
-      |> select([m, msg], [m.id, m.url, msg.type, msg.contact_id, msg.flow_id])
+      |> select([m, msg: msg, wa_msg: wm], [
+        m.id,
+        m.url,
+        coalesce(msg.type, wm.type),
+        coalesce(msg.contact_id, wm.contact_id),
+        msg.flow_id
+      ])
 
     query
     |> RepoReplica.all()
@@ -334,6 +341,7 @@ defmodule Glific.GCS.GcsWorker do
   defp get_public_link(response) do
     Enum.join(["https://storage.googleapis.com", response.id], "/")
     |> String.replace("/#{response.generation}", "")
+    |> Glific.encode_url_path()
   end
 
   @spec upload_file_on_gcs(map()) ::
@@ -366,6 +374,26 @@ defmodule Glific.GCS.GcsWorker do
       response ->
         {:error, %{body: response}}
     end
+  end
+
+  @doc """
+  Remote path for a file a user uploads: the ISO week, then the user's name in snake case.
+  """
+  @spec outbound_media_path(Glific.Users.User.t(), String.t(), Ecto.UUID.t()) :: String.t()
+  def outbound_media_path(user, extension, uuid \\ Ecto.UUID.generate()) do
+    {year, week} = Timex.iso_week(Timex.now())
+    "outbound/#{year}-#{week}/#{user_folder(user)}/#{uuid}.#{extension}"
+  end
+
+  @spec user_folder(Glific.Users.User.t()) :: String.t()
+  defp user_folder(user) do
+    folder =
+      (user.name || "")
+      |> String.downcase()
+      |> String.replace(~r/[^\p{L}\p{M}\p{N}]+/u, "_")
+      |> String.trim("_")
+
+    if folder == "", do: "user_#{user.id}", else: folder
   end
 
   @doc """
@@ -435,11 +463,17 @@ defmodule Glific.GCS.GcsWorker do
   @spec download_file_to_temp(String.t(), String.t(), non_neg_integer) ::
           {:ok, String.t()} | {:error, any()}
   def download_file_to_temp(url, path, org_id) do
-    Logger.info("GCSWORKER: Downloading file: org_id: #{org_id}, url: #{url}")
+    # The query can hold a signature that grants access to a private file, so it stays out of logs.
+    Logger.info(
+      "GCSWORKER: Downloading file: org_id: #{org_id}, url: #{url |> URI.parse() |> Map.put(:query, nil) |> URI.to_string()}"
+    )
 
-    Tesla.get(url, opts: [adapter: [recv_timeout: 10_000]])
+    # The provider CDN serves deduplicated media behind a 302 to a shared content URL.
+    [url: url, max_redirects: 5]
+    |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 120_000)
+    |> Req.get()
     |> case do
-      {:ok, %Tesla.Env{status: status, body: body} = _env} when status in 200..299 ->
+      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         File.write!(path, body)
         {:ok, path}
 
@@ -447,20 +481,21 @@ defmodule Glific.GCS.GcsWorker do
       # provider — permanent, so signal the caller to stop retrying it. Other 4xx
       # (401/403 auth, 408 timeout, 429 rate-limit) are transient and fall through
       # to the catch-all below so they get retried.
-      {:ok, %Tesla.Env{status: status} = _env} when status in [400, 404, 410] ->
+      {:ok, %Req.Response{status: status}} when status in [400, 404, 410] ->
+        {:error, :invalid_media_id}
+
+      # A URL refused for its address is refused on every retry, so it is permanent too.
+      {:error, %ReqSSRF.BlockedError{reason: reason}}
+      when reason not in [:unresolvable_host, :resolution_failed] ->
         {:error, :invalid_media_id}
 
       # Any other non-2xx (401/403 auth, 408 timeout, 429 rate-limit, 5xx, …) is
-      # transient — return the bare env so the caller retries and so safe_inspect/1
-      # can strip its credentials when logging (it only sanitizes a raw %Tesla.Env{}).
-      {:ok, %Tesla.Env{} = env} ->
-        {:error, env}
+      # transient, so the caller retries it.
+      {:ok, %Req.Response{status: status}} ->
+        {:error, "media download returned status #{status}"}
 
-      {:error, :timeout} ->
+      {:error, %Mint.TransportError{reason: :timeout}} ->
         {:error, :timeout}
-
-      {:error, %Tesla.Error{reason: reason}} ->
-        {:error, reason}
 
       error ->
         {:error, error}

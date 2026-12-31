@@ -5,7 +5,10 @@ defmodule Glific.Flows.Webhooks.Kaapi do
   """
 
   alias Glific.Assistants.Assistant
+  alias Glific.Flags
   alias Glific.Flows.Webhooks.ErrorType
+  alias Glific.LlmCalls
+  alias Glific.LlmCalls.LlmCall
   alias Glific.Partners
   alias Glific.Repo
   alias Glific.SafeLog
@@ -90,32 +93,123 @@ defmodule Glific.Flows.Webhooks.Kaapi do
     {_, org_api_key} = Enum.find(headers, {nil, nil}, fn {key, _v} -> key == "X-API-KEY" end)
     {:ok, organization_id} = fields["organization_id"] |> Glific.parse_maybe_integer()
 
-    with {:ok, {kaapi_uuid, version_number}} <-
+    with :ok <- validate_question(fields["question"]),
+         {:ok, config} <- lookup_kaapi_config(fields["assistant_id"], organization_id) do
+      llm_call = maybe_create_llm_call(fields, organization_id, config, request_metadata)
+
+      request_metadata =
+        if llm_call,
+          do: Map.put(request_metadata, :llm_call_id, llm_call.id),
+          else: request_metadata
+
+      fields
+      |> dispatch_llm(config, callback_url, request_metadata, org_api_key, organization_id)
+      |> record_dispatch_failure(llm_call)
+    else
+      error -> dispatch_failure(error)
+    end
+  end
+
+  @spec dispatch_llm(map(), tuple(), String.t(), map(), String.t() | nil, non_neg_integer()) ::
+          map()
+  defp dispatch_llm(
+         fields,
+         {kaapi_uuid, version_number, _assistant_id, _config_version_id},
+         callback_url,
+         request_metadata,
+         org_api_key,
+         organization_id
+       ) do
+    payload =
+      fields
+      |> build_unified_llm_payload(kaapi_uuid, version_number, callback_url, request_metadata)
+      |> Map.put(
+        :include_guardrail_metadata,
+        Flags.get_flag_enabled(:is_ai_guardrail_enabled, Partners.organization(organization_id))
+      )
+
+    case ApiClient.call_llm(payload, org_api_key) do
+      {:ok, body} -> Kaapi.normalize_kaapi_body(body)
+      error -> dispatch_failure(error)
+    end
+  end
+
+  # Only the filesearch-gpt node is recorded; call_llm/4 is shared with the voice path.
+  @spec maybe_create_llm_call(map(), non_neg_integer(), tuple(), map()) :: LlmCall.t() | nil
+  defp maybe_create_llm_call(
+         fields,
+         organization_id,
+         {_kaapi_uuid, _version_number, assistant_id, config_version_id},
+         %{call_type: "llm"} = request_metadata
+       ) do
+    %{
+      organization_id: organization_id,
+      flow_id: request_metadata.flow_id,
+      contact_id: request_metadata.contact_id,
+      assistant_id: assistant_id,
+      assistant_config_version_id: config_version_id,
+      input_from_user: fields["question"],
+      conversation_id: resolved(fields["thread_id"])
+    }
+    |> LlmCalls.create_llm_call()
+    |> case do
+      {:ok, llm_call} ->
+        llm_call
+
+      {:error, changeset} ->
+        Glific.log_error(
+          "Failed to record LLM call for org_id=#{organization_id}: #{SafeLog.safe_inspect(changeset.errors)}"
+        )
+
+        nil
+    end
+  end
+
+  defp maybe_create_llm_call(_fields, _organization_id, _config, _request_metadata), do: nil
+
+  @spec record_dispatch_failure(map(), LlmCall.t() | nil) :: map()
+  defp record_dispatch_failure(%{success: false} = ack, %LlmCall{} = llm_call) do
+    LlmCalls.fail_pending_llm_call(llm_call, ack_reason(ack))
+    ack
+  end
+
+  defp record_dispatch_failure(ack, _llm_call), do: ack
+
+  @doc "Dispatches the async Kaapi speech-to-speech chain (STT -> LLM -> TTS) for a voice note."
+  @spec call_sts(map(), list(), String.t(), map(), map()) :: map()
+  def call_sts(fields, headers, callback_url, request_metadata, audio) do
+    {_, org_api_key} = Enum.find(headers, {nil, nil}, fn {key, _v} -> key == "X-API-KEY" end)
+    {:ok, organization_id} = fields["organization_id"] |> Glific.parse_maybe_integer()
+
+    with {:ok, {kaapi_uuid, version_number, _assistant_id, _config_version_id}} <-
            lookup_kaapi_config(fields["assistant_id"], organization_id),
          payload =
-           build_unified_llm_payload(
+           build_sts_payload(
              fields,
-             kaapi_uuid,
-             version_number,
+             {kaapi_uuid, version_number},
+             audio,
              callback_url,
              request_metadata
            ),
-         {:ok, body} <- ApiClient.call_llm(payload, org_api_key) do
+         {:ok, body} <- ApiClient.call_sts(payload, org_api_key) do
       Kaapi.normalize_kaapi_body(body)
     else
-      {:error, error_type, reason} when is_atom(error_type) ->
-        %{success: false, reason: reason, error_type: error_type}
-
-      {:error, %{status: status, body: body}} ->
-        %{success: false, reason: Jason.encode!(body), http_status: status, error_type: :unknown}
-
-      {:error, reason} when is_binary(reason) ->
-        %{success: false, reason: reason, error_type: :unknown}
-
-      {:error, reason} ->
-        %{success: false, reason: SafeLog.safe_inspect(reason), error_type: :unknown}
+      error -> dispatch_failure(error)
     end
   end
+
+  @spec dispatch_failure(tuple()) :: map()
+  defp dispatch_failure({:error, error_type, reason}) when is_atom(error_type),
+    do: %{success: false, reason: reason, error_type: error_type}
+
+  defp dispatch_failure({:error, %{status: status, body: body}}),
+    do: %{success: false, reason: Jason.encode!(body), http_status: status, error_type: :unknown}
+
+  defp dispatch_failure({:error, reason}) when is_binary(reason),
+    do: %{success: false, reason: reason, error_type: :unknown}
+
+  defp dispatch_failure({:error, reason}),
+    do: %{success: false, reason: SafeLog.safe_inspect(reason), error_type: :unknown}
 
   # Upstream busy/overloaded/rate-limited → :service_unavailable (system), not config. Kept
   # specific — a bare "try again" also appears in plenty of 4xx config errors.
@@ -241,9 +335,20 @@ defmodule Glific.Flows.Webhooks.Kaapi do
 
   def validate_media(_), do: {:error, :invalid_media_url, "Media URL is needed"}
 
+  # OpenAI rejects an empty input with a 400, so a blank question never leaves Glific.
+  @spec validate_question(any()) :: :ok | {:error, ErrorType.t(), String.t()}
+  defp validate_question(question) when is_binary(question) do
+    if String.trim(question) == "",
+      do: {:error, :invalid_input, "Question is empty"},
+      else: :ok
+  end
+
+  defp validate_question(_), do: {:error, :invalid_input, "Question is empty"}
+
   # An unresolvable assistant is a flow-author/config mistake → config.
   @spec lookup_kaapi_config(String.t() | nil, non_neg_integer()) ::
-          {:ok, {String.t(), non_neg_integer()}} | {:error, ErrorType.t(), String.t()}
+          {:ok, {String.t(), non_neg_integer(), non_neg_integer(), non_neg_integer()}}
+          | {:error, ErrorType.t(), String.t()}
   defp lookup_kaapi_config(assistant_display_id, _organization_id)
        when is_nil(assistant_display_id),
        do: {:error, :invalid_input, "assistant_id is required"}
@@ -256,9 +361,10 @@ defmodule Glific.Flows.Webhooks.Kaapi do
            }),
          assistant <- Repo.preload(assistant, :active_config_version),
          {:ok, kaapi_uuid} <- fetch_kaapi_uuid(assistant),
-         %{kaapi_version_number: kaapi_version_number} when not is_nil(kaapi_version_number) <-
+         %{kaapi_version_number: kaapi_version_number} = config_version
+         when not is_nil(kaapi_version_number) <-
            assistant.active_config_version do
-      {:ok, {kaapi_uuid, kaapi_version_number}}
+      {:ok, {kaapi_uuid, kaapi_version_number, assistant.id, config_version.id}}
     else
       {:error, :missing_kaapi_uuid} ->
         {:error, :invalid_input, "Assistant is still being set up"}
@@ -301,6 +407,61 @@ defmodule Glific.Flows.Webhooks.Kaapi do
       request_metadata: request_metadata
     }
   end
+
+  @spec build_sts_payload(map(), {String.t(), non_neg_integer()}, map(), String.t(), map()) ::
+          map()
+  defp build_sts_payload(
+         fields,
+         {kaapi_uuid, version_number},
+         audio,
+         callback_url,
+         request_metadata
+       ) do
+    %{
+      query: %{
+        input: %{
+          type: "audio",
+          content: %{format: "base64", value: audio.base64, mime_type: audio.mime_type}
+        }
+      },
+      config: %{
+        stt: sts_stt_step(fields),
+        llm: %{
+          id: kaapi_uuid,
+          version: version_number,
+          conversation: build_conversation(resolved(fields["thread_id"]))
+        },
+        tts: Kaapi.sts_tts_step(resolved(fields["voice"]))
+      },
+      callback_url: callback_url,
+      request_metadata: request_metadata
+    }
+  end
+
+  @spec sts_stt_step(map()) :: map()
+  defp sts_stt_step(fields) do
+    params =
+      %{}
+      |> put_present(:input_language, resolved(fields["input_language"]))
+      |> put_present(:output_language, resolved(fields["target_language"]))
+      |> put_present(:instructions, resolved(fields["instructions"]))
+
+    if params == %{}, do: %{provider: "google"}, else: %{provider: "google", params: params}
+  end
+
+  @spec put_present(map(), atom(), String.t() | nil) :: map()
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # A flow variable with no value reaches us as its literal expression (`@results.x.thread_id`
+  # on a first turn); sending it on makes Kaapi reject the whole chain.
+  @spec resolved(any()) :: String.t() | nil
+  defp resolved(value) when is_binary(value) do
+    value = String.trim(value)
+    if value == "" or String.starts_with?(value, "@"), do: nil, else: value
+  end
+
+  defp resolved(_value), do: nil
 
   @spec build_conversation(String.t() | nil) :: map()
   defp build_conversation(nil), do: %{auto_create: true}

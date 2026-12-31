@@ -285,7 +285,10 @@ defmodule Glific.Seeds.SeedsMigration do
           )
         end
 
-      Repo.insert_all(Contact, simulators)
+      Contacts.insert_contacts(simulators,
+        on_conflict: :nothing,
+        organization_id: organization.id
+      )
     end
 
     :ok
@@ -334,15 +337,13 @@ defmodule Glific.Seeds.SeedsMigration do
         }
       )
 
-    Contact
-    |> struct(attrs)
-    |> Repo.insert!()
+    {:ok, contact} = Contacts.create_contact(attrs)
+    contact
   end
 
   @spec create_saas_user(Contact.t()) :: User.t()
   defp create_saas_user(contact) do
-    {:ok, password} =
-      Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true, symbols: true)
+    password = Users.generate_password(%{name: contact.name, phone: contact.phone})
 
     {:ok, user} =
       Users.create_user(%{
@@ -410,7 +411,7 @@ defmodule Glific.Seeds.SeedsMigration do
   def sync_hsm_templates(org_id_list) do
     org_id_list
     |> Enum.each(fn org_id ->
-      Task.Supervisor.async_nolink(Glific.TaskSupervisor, fn ->
+      Glific.Task.Supervisor.async_nolink(fn ->
         Repo.put_process_state(org_id)
         Glific.Templates.sync_hsms_from_bsp(org_id)
       end)
@@ -426,7 +427,7 @@ defmodule Glific.Seeds.SeedsMigration do
   def sync_schema_with_bigquery(org_id_list) do
     org_id_list
     |> Enum.each(fn org_id ->
-      Task.Supervisor.async_nolink(Glific.TaskSupervisor, fn ->
+      Glific.Task.Supervisor.async_nolink(fn ->
         Repo.put_process_state(org_id)
         BigQuery.sync_schema_with_bigquery(org_id)
       end)

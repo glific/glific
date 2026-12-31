@@ -20,13 +20,8 @@ defmodule GlificWeb.Schema.GoldenQATest do
     "assets/gql/ai_evaluations/get_golden_qa_dataset.gql"
   )
 
-  setup %{organization_id: org_id} do
-    FunWithFlags.enable(:ai_evaluations, for_actor: %{organization_id: org_id})
-    :ok
-  end
-
   test "goldenQas returns totalItems for each dataset", %{
-    staff: user,
+    manager: user,
     organization_id: organization_id
   } do
     golden_qa =
@@ -47,7 +42,7 @@ defmodule GlificWeb.Schema.GoldenQATest do
   end
 
   test "goldenQa returns every declared field off the record", %{
-    staff: user,
+    manager: user,
     organization_id: organization_id
   } do
     golden_qa =

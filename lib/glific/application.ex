@@ -6,6 +6,7 @@ defmodule Glific.Application do
   use Application
 
   alias Glific.Communications.Mailer
+  alias Glific.Docs
 
   def start(_type, _args) do
     children = [
@@ -78,12 +79,17 @@ defmodule Glific.Application do
     # Add this :telemetry.attach/4 for Tesla success/failure call:
     attach_tesla_telemetry_event()
 
-    # Add this :telemetry.attach/4 for Ecto DB connection errors:
+    # Add this :telemetry.attach/4 for Ecto query timing:
     attach_repo_telemetry_event()
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: Glific.Supervisor]
+
+    # Read once into :persistent_term so every process searching the
+    # documentation reads it without copying it.
+    Docs.warm()
+
     Supervisor.start_link(children, opts)
   end
 

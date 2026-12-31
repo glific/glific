@@ -2,6 +2,7 @@ defmodule Glific.FLowsTest do
   use Glific.DataCase
 
   alias Glific.{
+    Contacts.Contact,
     Fixtures,
     Flows,
     Flows.Broadcast,
@@ -9,6 +10,7 @@ defmodule Glific.FLowsTest do
     Flows.FlowContext,
     Flows.FlowRevision,
     Flows.MessageBroadcast,
+    Flows.MessageBroadcastContact,
     Groups,
     Messages,
     Messages.Message,
@@ -272,7 +274,7 @@ defmodule Glific.FLowsTest do
       assert flow.name == @valid_attrs.name
       assert flow.flow_type == @valid_attrs.flow_type
       assert is_list(flow.revisions)
-      assert length(flow.revisions) > 0
+      assert [_ | _] = flow.revisions
     end
 
     test "update_flow/2 with valid data updates the flow" do
@@ -304,6 +306,19 @@ defmodule Glific.FLowsTest do
         |> Map.merge(%{keywords: ["test_keyword_2", "test_keyword_1"]})
 
       assert {:error, %Ecto.Changeset{}} = Flows.update_flow(flow, invalid_attrs)
+    end
+
+    test "a keyword is unique across channels: a web flow cannot reuse a WhatsApp flow's keyword" do
+      flow_fixture(Map.merge(@valid_attrs, %{name: "WhatsApp help", keywords: ["helpdesk"]}))
+
+      assert {:error, %Ecto.Changeset{} = changeset} =
+               @valid_attrs
+               |> Map.merge(%{name: "Web help", keywords: ["helpdesk"], channel: :web})
+               |> Map.put(:organization_id, Fixtures.get_org_id())
+               |> Flows.create_flow()
+
+      assert %{keywords: [error]} = errors_on(changeset)
+      assert error =~ "helpdesk"
     end
 
     test "delete_flow/1 deletes the flow" do
@@ -905,6 +920,38 @@ defmodule Glific.FLowsTest do
                  keyword != Glific.string_clean(keyword)
                end)
     end
+
+    test "flow keyword map records each flow's channel", attrs do
+      flow = flow_fixture(%{name: "Web channel flow", keywords: ["webchannel"], channel: :web})
+      Glific.Caches.remove(attrs.organization_id, ["flow_keywords_map"])
+
+      assert Flows.flow_keywords_map(attrs.organization_id)["channels"][flow.id] == :web
+    end
+  end
+
+  describe "published_keyword_flow_id/3" do
+    @keyword_map %{
+      "published" => %{"adopt" => 1, "help" => 2, "outofoffice" => 3},
+      "channels" => %{1 => :web, 2 => :whatsapp}
+    }
+
+    test "finds a keyword's flow only on the flow's own channel" do
+      assert Flows.published_keyword_flow_id(@keyword_map, "adopt", :web) == 1
+      assert Flows.published_keyword_flow_id(@keyword_map, "adopt", :whatsapp) == nil
+      assert Flows.published_keyword_flow_id(@keyword_map, "help", :whatsapp) == 2
+      assert Flows.published_keyword_flow_id(@keyword_map, "help", :web) == nil
+    end
+
+    # Out of office and the default flow are added as keywords without a row of their own.
+    test "treats a flow with no recorded channel as WhatsApp's" do
+      assert Flows.published_keyword_flow_id(@keyword_map, "outofoffice", :whatsapp) == 3
+      assert Flows.published_keyword_flow_id(@keyword_map, "outofoffice", :web) == nil
+    end
+
+    test "is nil for a word that is no flow's keyword" do
+      assert Flows.published_keyword_flow_id(@keyword_map, "hello", :web) == nil
+      assert Flows.published_keyword_flow_id(@keyword_map, nil, :whatsapp) == nil
+    end
   end
 
   defp clear_flow_cache(flow) do
@@ -1197,5 +1244,94 @@ defmodule Glific.FLowsTest do
     # do_publish_flow/2 still runs and stamps the revision with the user.
     {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
     assert revision.user_id == user.id
+  end
+
+  describe "flows for a contact without a phone" do
+    setup %{organization_id: organization_id} do
+      %{contact: Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})}
+    end
+
+    defp active_flow(organization_id) do
+      [flow | _] = Flows.list_flows(%{filter: %{organization_id: organization_id}})
+      {:ok, flow} = Flows.update_flow(flow, %{is_active: true})
+      flow
+    end
+
+    test "a flow started on the web channel runs and replies on the web",
+         %{contact: contact, organization_id: organization_id} do
+      flow = active_flow(organization_id)
+      contact = Fixtures.opt_in_to_web(contact)
+
+      {:ok, _flow} = Flows.start_contact_flow(flow, contact, %{}, :web)
+
+      assert {:ok, %FlowContext{channel: :web}} =
+               Repo.fetch_by(FlowContext, %{flow_id: flow.id, contact_id: contact.id})
+
+      replies =
+        Message
+        |> where([m], m.contact_id == ^contact.id and m.flow == :outbound)
+        |> Repo.all()
+
+      assert replies != []
+      assert Enum.all?(replies, &(&1.channel == :web and &1.status != :error))
+    end
+
+    test "a flow started on WhatsApp stops without sending or touching other contacts",
+         %{contact: contact, organization_id: organization_id} do
+      flow = active_flow(organization_id)
+      opted_out_before = Repo.aggregate(where(Contact, [c], not is_nil(c.optout_time)), :count)
+
+      Flows.start_contact_flow(flow, contact)
+
+      assert {:ok, %FlowContext{}} =
+               Repo.fetch_by(FlowContext, %{flow_id: flow.id, contact_id: contact.id})
+
+      assert [] ==
+               Message
+               |> where([m], m.contact_id == ^contact.id and m.flow == :outbound)
+               |> where([m], m.status != :error)
+               |> Repo.all()
+
+      assert opted_out_before ==
+               Repo.aggregate(where(Contact, [c], not is_nil(c.optout_time)), :count)
+    end
+
+    test "a WhatsApp collection flow completes, and sends nothing to the contact without a phone",
+         %{contact: contact, organization_id: organization_id} do
+      flow = active_flow(organization_id)
+      with_phone = Fixtures.contact_fixture(%{organization_id: organization_id})
+      group = Fixtures.group_fixture(%{organization_id: organization_id})
+
+      for member <- [contact, with_phone] do
+        Groups.create_contact_group(%{
+          group_id: group.id,
+          contact_id: member.id,
+          organization_id: organization_id
+        })
+      end
+
+      {:ok, _flow} = Flows.start_group_flow(flow, [group.id], %{})
+      Broadcast.execute_broadcasts(organization_id)
+      Broadcast.execute_broadcasts(organization_id)
+
+      {:ok, broadcast} = Repo.fetch_by(MessageBroadcast, %{group_id: group.id, flow_id: flow.id})
+
+      statuses =
+        MessageBroadcastContact
+        |> where([mbc], mbc.message_broadcast_id == ^broadcast.id)
+        |> select([mbc], {mbc.contact_id, mbc.status})
+        |> Repo.all()
+        |> Map.new()
+
+      assert statuses[with_phone.id] == "processed"
+      assert statuses[contact.id] == "processed"
+      assert broadcast.completed_at != nil
+
+      assert [] ==
+               Message
+               |> where([m], m.contact_id == ^contact.id and m.flow == :outbound)
+               |> where([m], m.status != :error)
+               |> Repo.all()
+    end
   end
 end

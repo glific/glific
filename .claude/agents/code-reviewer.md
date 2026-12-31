@@ -13,7 +13,7 @@ unsafe migrations — and you hold the line so AI-driven changes can merge with 
 
 ## Stack & ground truth
 
-- **Elixir ~1.18 / Phoenix 1.7 / PostgreSQL 15**, Absinthe GraphQL, Oban, Ecto/ExAudit, Pow,
+- **Elixir ~1.19 / Phoenix 1.7 / PostgreSQL 15**, Absinthe GraphQL, Oban, Ecto/ExAudit, Pow,
   Cachex, FunWithFlags, AppSignal. CI = `MIX_ENV=test mix check` (strict Credo + Dialyzer +
   Doctor + `mix format` + compile-warnings-as-errors) + ExUnit + Codecov + Sobelow.
 - **Review against the layered `CLAUDE.md` files** — they define "correct" here: root `CLAUDE.md`,
@@ -66,7 +66,9 @@ Glific already has too many large, unfocused modules. **Do not let new code add 
 - **Public API is generic:** flag GraphQL field names, argument names, or error messages that
   leak UI state (e.g. `showInList`, `selectedForBulkAction`, `uiGroupKey`) or internal
   implementation details. APIs are consumed by external developers; names are a stable contract.
-- **Bruno docs:** flag new queries/mutations that lack a corresponding entry in `api.docs/`.
+- **Bruno docs:** flag new or changed queries, mutations, subscriptions and REST endpoints that
+  lack a matching, up-to-date request in `api.docs/glific_api/` (see
+  `api.docs/README.md`).
 
 ### 4. Correctness & idiomatic Elixir
 

@@ -1,0 +1,48 @@
+info:
+  name: Flow Editor
+  type: folder
+  seq: 34
+
+request:
+  auth: inherit
+
+docs:
+  content: |-
+    REST endpoints the flow editor (Glific's fork of the RapidPro / Nyaruka flow editor) calls
+    while a flow is being designed: loading and saving revisions, showing node counts, and
+    looking up the organization's collections, fields, templates, labels, languages and sheets.
+    Most responses use the editor's own shapes, often wrapped in `{ "results": [...] }`.
+
+    ## URL
+
+    These routes are mounted at `/flow-editor` on the server root, not under `/api`, so for
+    the `local` environment they live at `https://localhost:4001/flow-editor/...`. The requests
+    here use the environment's `base_url`, the server root without `/api`.
+
+    ## Auth
+
+    Every endpoint needs a valid access token in the `authorization` header, like the GraphQL
+    API (the collection sends it). Results are scoped to the user's organization.
+
+    Every endpoint needs the manager role, matching the flow editor screen, except three that
+    chat and template screens also use, which need the staff role: `GET /fields`,
+    `GET /completion` and `GET /validate-media`.
+
+    Without a valid token the response is `401`:
+
+    ```json
+    { "error": { "code": 401, "message": "Not authenticated" } }
+    ```
+
+    A user below the endpoint's role gets `403`:
+
+    ```json
+    { "error": { "code": 403, "message": "Unauthorized" } }
+    ```
+
+    Several endpoints don't guard against unknown IDs and answer `500` (or `404` where noted)
+    instead of a JSON error.
+
+    Related: **Flows** (create, publish, lock and run flows over GraphQL), **Flow Labels**,
+    **Sheets**, **Groups**, **Contact Fields**.
+  type: text/markdown

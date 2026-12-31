@@ -15,12 +15,51 @@ defmodule Glific do
   @captcha_score_threshold 0.5
   @session_window_time 24
 
+  # Expression rejection reasons that embed the offending code snippet; only the
+  # category is logged because the snippet can contain substituted contact input.
+  @snippet_reason_categories [
+    "unsupported pattern",
+    "unsupported expression",
+    "disallowed expression",
+    "disallowed cond clause",
+    "disallowed case clause",
+    "disallowed with else clause",
+    "disallowed interpolation",
+    "bare atom"
+  ]
+
+  @fixed_expression_reasons [
+    "<> requires strings",
+    "bracket access on non-map",
+    "division by zero",
+    "expression exceeded resource limits",
+    "expression failed",
+    "expression output too large",
+    "expression timed out",
+    "expression too complex",
+    "field access on non-map",
+    "fn parameter did not match",
+    "hd requires a non-empty list",
+    "in requires a list",
+    "invalid expression syntax",
+    "malformed with",
+    "malformed with else",
+    "no case clause matched",
+    "no cond clause matched",
+    "no match of right hand side value in with",
+    "no with else clause matched",
+    "then requires a function",
+    "unsupported capture",
+    "unsupported fn arity"
+  ]
+
   require Logger
 
   alias Glific.{
     Flows.Expression,
     Partners,
-    Repo
+    Repo,
+    SafeLog
   }
 
   alias Tesla.Multipart
@@ -74,6 +113,40 @@ defmodule Glific do
       :error -> :error
     end
   end
+
+  @doc """
+  Percent-encodes each path segment of a URL, keeping valid existing escapes; the query and fragment are left as is.
+  """
+  @spec encode_url_path(String.t()) :: String.t()
+  def encode_url_path(url) do
+    uri = URI.parse(url)
+
+    case uri.path do
+      nil ->
+        url
+
+      path ->
+        encoded_path = path |> String.split("/") |> Enum.map_join("/", &encode_path_segment/1)
+        URI.to_string(%{uri | path: encoded_path})
+    end
+  end
+
+  @percent_escape ~r/%[0-9A-Fa-f]{2}/
+
+  @spec encode_path_segment(String.t()) :: String.t()
+  defp encode_path_segment(segment) do
+    @percent_escape
+    |> Regex.split(segment, include_captures: true)
+    |> Enum.map_join(fn piece ->
+      if Regex.match?(~r/\A%[0-9A-Fa-f]{2}\z/, piece),
+        do: piece,
+        else: URI.encode(piece, &path_segment_char?/1)
+    end)
+  end
+
+  @spec path_segment_char?(char()) :: boolean()
+  defp path_segment_char?(char),
+    do: URI.char_unreserved?(char) or char in ~c"!$&'()*+,;=:@"
 
   @doc """
   parse and integer and die if parse fails
@@ -218,201 +291,68 @@ defmodule Glific do
     Glific.SafeLog.safe_inspect(stacktrace)
   end
 
-  # A substring denylist. Tokens are chosen to be prose-safe: module-qualified
-  # forms (with a trailing "." or an Erlang ":") and paren call-forms, so they
-  # do not collide with ordinary message text ("apply for...", "you will
-  # receive...") that also flows through execute_eex/1 via set_run_result,
-  # contact fields, and templating.
-  @not_allowed [
-    # module / data access
-    "Repo.",
-    "IO.",
-    "File.",
-    "Code.",
-    # OS command execution and low-level runtime
-    "System.",
-    ":os.",
-    ":erlang.",
-    ":erpc.",
-    "Port.",
-    "Node.",
-    # indirection used to reach the above via a bare-atom module argument,
-    # e.g. apply(System, :cmd, ...) / apply(:os, :cmd, ...)
-    "apply(",
-    "spawn(",
-    "Kernel.",
-    "Function.",
-    "Module.",
-    "Macro.",
-    # concurrency primitives that can run arbitrary functions
-    "Task.",
-    "Agent.",
-    "GenServer.",
-    "Process.",
-    # meta-evaluation
-    "EEx."
-  ]
-
   @doc """
-  Really simple function to ensure folks do not add dangerous calls to an EEx
-  snippet. This is an extremely short term fix to avoid shooting ourselves in
-  the foot, but we should move to a sandboxed, non-Turing-complete evaluator
-  (e.g. Lua) for flows scripting in the near future.
-
-  IMPORTANT: this is a denylist and a denylist can never be complete — every
-  omitted token (aliasing tricks, module attributes, etc.) is a potential
-  bypass. This by no means should be considered remotely secure; it only raises
-  the bar until flow expressions no longer evaluate arbitrary Elixir.
-  """
-  @spec suspicious_code(String.t()) :: boolean()
-  def suspicious_code(code),
-    do: String.contains?(code, @not_allowed)
-
-  @doc """
-  execute string in eex
+  Render a flow expression template through the safe expression interpreter
   """
   @spec execute_eex(String.t()) :: String.t()
   def execute_eex(content) do
-    measure_expression(fn ->
-      try do
-        if safe_expressions_enabled?() do
-          interpret(content)
-        else
-          legacy_eval(content)
-        end
-      rescue
-        EEx.SyntaxError ->
-          Logger.error("EEx threw a SyntaxError: #{content}")
-          {"Invalid Code", "legacy", "syntax"}
-
-        _ ->
-          Logger.error("EEx threw a Error: #{content}")
-          {"Invalid Code", "legacy", "invalid"}
-      end
-    end)
-  end
-
-  # Time an evaluation and emit its AppSignal metrics. The wrapped function returns
-  # a `{result, path, status}` tuple; we record the count/latency (tagged by path
-  # and status) and hand back just the rendered result.
-  @spec measure_expression((-> {String.t(), String.t(), String.t()})) :: String.t()
-  defp measure_expression(eval_fun) do
     started_at = System.monotonic_time()
-    {result, path, status} = eval_fun.()
-    record_expression_metrics(path, status, started_at)
+    {result, status} = interpret(content)
+    record_expression_metrics(status, started_at)
     result
   end
 
-  # Flag ON: the fail-closed AST interpreter (Glific.Flows.Expression) is the sole
-  # gate. It never touches EEx, so the substring denylist — which exists only to
-  # guard EEx.eval_string — is intentionally NOT run here. Doing so would only
-  # cause false positives (e.g. "Node." inside a string literal or a substituted
-  # field value) while adding no safety: a real `System.cmd(...)` call node is not
-  # on the allowlist and is rejected to "Invalid Code" regardless. We deliberately
-  # do NOT fall back to EEx on this path.
-  @spec interpret(String.t()) :: {String.t(), String.t(), String.t()}
+  @spec interpret(String.t()) :: {String.t(), String.t()}
   defp interpret(content) do
     case Expression.eval(content) do
       {:ok, output} ->
-        {output, "safe", "ok"}
+        {output, "ok"}
 
       {:error, reason} ->
-        log_error("Safe expression eval failed: #{redact_reason(reason)}")
-        {"Invalid Code", "safe", "error"}
+        log_error("Safe expression eval failed: #{redact_reason(reason)}", false)
+        {"Invalid Code", "error"}
     end
   end
 
+  # Call reasons ("System.cmd/2", "+/2") name only atoms that already exist, since
+  # runtime parsing never creates atoms, so they cannot carry contact input. Any
+  # reason not recognised here is logged as a fixed fallback.
   @spec redact_reason(String.t()) :: String.t()
-  defp redact_reason("disallowed expression:" <> _snippet), do: "disallowed expression"
-  defp redact_reason(reason), do: reason
+  defp redact_reason(reason) when reason in @fixed_expression_reasons, do: reason
 
-  # Flag OFF: the legacy EEx evaluator. The substring denylist is its ONLY guard,
-  # so it runs here as the first gate before EEx.eval_string. The flag is a per-org
-  # kill switch: enable it once an org's expressions are verified to be covered,
-  # disable it to revert to this path instantly.
-  @spec legacy_eval(String.t()) :: {String.t(), String.t(), String.t()}
-  defp legacy_eval(content) do
-    if suspicious_code(content) do
-      log_error("EEx suspicious code blocked: #{content}")
-      {"Suspicious Code. Please change your code. #{content}", "denylist", "blocked"}
-    else
-      output =
-        content
-        |> EEx.eval_string()
-        |> String.trim()
+  defp redact_reason(reason) do
+    cond do
+      category = Enum.find(@snippet_reason_categories, &String.starts_with?(reason, &1)) ->
+        category
 
-      {output, "legacy", "ok"}
+      Regex.match?(~r{^\S+/\d+$}, reason) ->
+        reason
+
+      true ->
+        "rejected expression"
     end
   end
 
-  # Emit AppSignal telemetry for a flow-expression evaluation: a count and a
-  # latency distribution, tagged by evaluator `path` (safe/legacy/denylist) and
-  # `status`:
-  #   * ok      — rendered successfully
-  #   * error   — interpreter rejected/failed the expression (safe path)
-  #   * blocked — denylist hit before EEx (legacy path)
-  #   * syntax  — EEx.SyntaxError raised (legacy path)
-  #   * invalid — any other error raised while evaluating (legacy path)
-  # Mirrors the flow-webhook instrumentation so operators can watch performance
-  # and error rates as the interpreter rolls out. Tags stay low-cardinality (no
-  # org_id) by design.
-  @spec record_expression_metrics(String.t(), String.t(), integer()) :: :ok
-  defp record_expression_metrics(path, status, started_at) do
+  @spec record_expression_metrics(String.t(), integer()) :: :ok
+  defp record_expression_metrics(status, started_at) do
     duration_ms =
       System.convert_time_unit(System.monotonic_time() - started_at, :native, :millisecond)
 
-    tags = %{path: path, status: status}
+    tags = %{status: status}
     Appsignal.increment_counter("flow_expression_eval_count", 1, tags)
     Appsignal.add_distribution_value("flow_expression_eval_latency", duration_ms, tags)
     :ok
   end
 
-  # Per-org gate for the safe expression interpreter. At runtime the tenant comes
-  # from the process dictionary; publish-time validation passes the flow's org
-  # explicitly. A missing org (nil) resolves to the flag's default state
-  # (disabled), so unset contexts stay on the legacy EEx path.
-  @spec safe_expressions_enabled?(non_neg_integer() | nil) :: boolean()
-  defp safe_expressions_enabled?(organization_id \\ Repo.get_organization_id()) do
-    FunWithFlags.enabled?(:safe_expressions, for: %{organization_id: organization_id})
-  end
-
   @doc """
-  Validate a flow-authored expression at publish/import time, mirroring the
-  runtime path `execute_eex/1` will take for the org: the fail-closed safe
-  interpreter when the per-org `:safe_expressions` flag is on, otherwise the
-  legacy denylist + EEx syntax check. Blank expressions are always valid.
-
-  Returns `:ok` or `{:error, reason}` so each node's validator can shape its own
-  error tuple.
+  Validate a flow-authored expression at publish/import time; blank and non-string values are valid
   """
-  @spec validate_flow_expression(any(), non_neg_integer()) :: :ok | {:error, String.t()}
-  # Only string fields carry expressions. Some action `value` fields hold
-  # structured data instead — `set_contact_profile` stores a map — which is never
-  # evaluated as an expression and must not be validated as one.
-  def validate_flow_expression(expression, _organization_id) when not is_binary(expression),
-    do: :ok
-
-  def validate_flow_expression("", _organization_id), do: :ok
-
-  def validate_flow_expression(expression, organization_id) do
-    if safe_expressions_enabled?(organization_id),
-      do: Expression.validate(expression),
-      else: legacy_validate_expression(expression)
-  end
-
-  # Legacy publish-time check: the substring denylist plus an EEx syntax check,
-  # matching the flag-off runtime path (denylist + EEx.eval_string).
-  @spec legacy_validate_expression(String.t()) :: :ok | {:error, String.t()}
-  defp legacy_validate_expression(expression) do
-    if suspicious_code(expression) do
-      {:error, "unsupported expression"}
-    else
-      EEx.compile_string(expression)
-      :ok
-    end
-  rescue
-    _ -> {:error, "invalid expression"}
-  end
+  @spec validate_flow_expression(any()) :: :ok | {:error, String.t()}
+  # Some action `value` fields hold structured data instead — `set_contact_profile`
+  # stores a map — which is never evaluated as an expression.
+  def validate_flow_expression(expression) when not is_binary(expression), do: :ok
+  def validate_flow_expression(""), do: :ok
+  def validate_flow_expression(expression), do: Expression.validate(expression)
 
   @doc """
   Compute the signature at a specific time for the body
@@ -579,13 +519,30 @@ defmodule Glific do
   defp apply_appsignal_tags(span, tags), do: Appsignal.Span.set_sample_data(span, "tags", tags)
 
   @doc """
-  Verifying Google Captcha
+  Verifies a reCAPTCHA v3 token: it must pass, score above the threshold and be minted for one of `actions`.
   """
-  @spec verify_google_captcha(String.t()) :: {:ok, String.t()} | {:error, any()}
-  def verify_google_captcha(token) do
+  @spec verify_google_captcha(String.t() | nil, [String.t()]) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def verify_google_captcha(token, actions) when is_binary(token) and token != "" do
     create_request(token)
-    |> then(&Tesla.post(@captcha_verify_url, &1))
-    |> handle_response()
+    |> then(
+      &Tesla.post(@captcha_verify_url, &1, opts: [adapter: [ssl_options: captcha_ssl_options()]])
+    )
+    |> handle_response(actions)
+  end
+
+  def verify_google_captcha(_token, _actions), do: {:error, "Captcha token is missing"}
+
+  # The app-wide Tesla adapter skips certificate checks, and this request carries the captcha
+  # secret, so it uses hackney's verifying defaults plus the app-wide TLS 1.3 handshake workaround.
+  @spec captcha_ssl_options() :: Keyword.t()
+  defp captcha_ssl_options do
+    @captcha_verify_url
+    |> URI.parse()
+    |> Map.fetch!(:host)
+    |> String.to_charlist()
+    |> :hackney_ssl.check_hostname_opts()
+    |> Keyword.put(:middlebox_comp_mode, false)
   end
 
   @spec create_request(String.t()) :: Tesla.Multipart.t()
@@ -595,36 +552,57 @@ defmodule Glific do
     |> Multipart.add_field("response", token)
   end
 
-  @spec handle_response(tuple()) :: tuple()
-  defp handle_response(response) do
-    response
-    |> case do
-      {:ok, %Tesla.Env{status: 200, body: body}} ->
-        response_body = Jason.decode!(body)
+  @spec handle_response(tuple(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
+  defp handle_response({:ok, %Tesla.Env{status: 200, body: body}}, actions) do
+    case Jason.decode(body) do
+      {:ok, response_body} when is_map(response_body) ->
+        check_captcha_result(response_body, actions)
 
-        if response_body["success"] && response_body["score"] > @captcha_score_threshold do
-          {:ok, "success"}
-        else
-          captcha_error =
-            response_body
-            |> Map.get("error-codes", "Token verification failed")
-            |> parse_captcha_error()
-
-          Logger.info(
-            "Failed to verify Google Captcha: #{captcha_error} and captcha score #{response_body["score"]}"
-          )
-
-          {:error, "Failed to verify Google Captcha: #{captcha_error}"}
-        end
-
-      {_status, response} ->
-        Logger.info("Invalid response verifying Google Captcha: #{response}")
-        {:error, "invalid response #{Glific.SafeLog.safe_inspect(response)}"}
+      _ ->
+        invalid_captcha_response(body)
     end
   end
 
+  defp handle_response(response, _actions), do: invalid_captcha_response(response)
+
+  # A v2 token has no score, and `nil > 0.5` is true in Elixir, so the score must be a number.
+  @spec check_captcha_result(map(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
+  defp check_captcha_result(%{"success" => true, "score" => score} = response_body, actions)
+       when is_number(score) and score > @captcha_score_threshold do
+    if response_body["action"] in actions,
+      do: {:ok, "success"},
+      else:
+        captcha_failure(
+          "unexpected action #{SafeLog.safe_inspect(response_body["action"])}",
+          score
+        )
+  end
+
+  defp check_captcha_result(response_body, _actions) do
+    response_body
+    |> Map.get("error-codes", "Token verification failed")
+    |> parse_captcha_error()
+    |> captcha_failure(response_body["score"])
+  end
+
+  @spec captcha_failure(String.t(), any()) :: {:error, String.t()}
+  defp captcha_failure(reason, score) do
+    Logger.info(
+      "Failed to verify Google Captcha: #{reason} and captcha score #{SafeLog.safe_inspect(score)}"
+    )
+
+    {:error, "Failed to verify Google Captcha: #{reason}"}
+  end
+
+  @spec invalid_captcha_response(any()) :: {:error, String.t()}
+  defp invalid_captcha_response(response) do
+    Logger.info("Invalid response verifying Google Captcha: #{SafeLog.safe_inspect(response)}")
+    {:error, "Failed to verify Google Captcha: invalid response"}
+  end
+
   defp parse_captcha_error(error) when is_binary(error), do: error
-  defp parse_captcha_error(error), do: List.first(error)
+  defp parse_captcha_error([error | _]) when is_binary(error), do: error
+  defp parse_captcha_error(_error), do: "Token verification failed"
 
   @doc """
   Adds a limit to restrict accessing data from big tables like messages, contacts
@@ -704,7 +682,9 @@ defmodule Glific do
   @doc """
   mask last 5 digit of a phone number
   """
-  @spec mask_phone_number(String.t()) :: String.t()
+  @spec mask_phone_number(String.t() | integer() | nil) :: String.t()
+  def mask_phone_number(nil), do: ""
+
   def mask_phone_number(phone) when is_integer(phone) do
     phone
     |> Integer.to_string()

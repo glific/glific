@@ -7,6 +7,7 @@ defmodule Glific.GcsWorkerTest do
   use GlificWeb.ConnCase
   use Oban.Pro.Testing, repo: Glific.Repo
   import Mock
+  require Logger
   import Ecto.Query
 
   alias Glific.{
@@ -92,10 +93,55 @@ defmodule Glific.GcsWorkerTest do
     end
   end
 
+  test "upload_media/3 returns an encoded public URL when the object name has a space", attrs do
+    with_mock(
+      Waffle.Storage.Google.CloudStorage,
+      [],
+      put: fn _, _, _ ->
+        {:ok,
+         %{
+           id: "mock-bucket/outbound/2026-48/SAAS Admin/abc.mp4/1764000000",
+           generation: "1764000000",
+           selfLink:
+             "https://www.googleapis.com/storage/v1/b/mock-bucket/o/outbound%2F2026-48%2FSAAS%20Admin%2Fabc.mp4"
+         }}
+      end
+    ) do
+      local = Path.join(System.tmp_dir!(), "abc.mp4")
+      File.write!(local, "video")
+
+      assert {:ok, %{url: url}} =
+               GcsWorker.upload_media(
+                 local,
+                 "outbound/2026-48/SAAS Admin/abc.mp4",
+                 attrs.organization_id
+               )
+
+      assert url ==
+               "https://storage.googleapis.com/mock-bucket/outbound/2026-48/SAAS%20Admin/abc.mp4"
+    end
+  end
+
+  test "download_file_to_temp/3 keeps the URL's query string out of the log", attrs do
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
+    path = Path.join(System.tmp_dir!(), "gcs-download-#{System.unique_integer([:positive])}.png")
+    url = "https://storage.googleapis.com/mock-bucket/a.png?X-Goog-Signature=secret"
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info], fn ->
+        assert {:ok, ^path} = GcsWorker.download_file_to_temp(url, path, attrs.organization_id)
+      end)
+
+    File.rm(path)
+    assert log =~ "url: https://storage.googleapis.com/mock-bucket/a.png"
+    refute log =~ "X-Goog-Signature"
+  end
+
   test "perform_periodic/2, queuing only media_ids not older than 7 days", attrs do
-    Tesla.Mock.mock(fn %{method: :get} ->
-      %Tesla.Env{status: 200, body: "fake-media-bytes"}
-    end)
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
 
     with_mocks([
       {Goth.Token, [],
@@ -289,5 +335,132 @@ defmodule Glific.GcsWorkerTest do
     assert healthy.id in eligible_ids
     assert transient.id in eligible_ids
     refute permanent.id in eligible_ids
+  end
+
+  test "queue_urls/4 takes type and contact from messages or wa_messages, whichever links the media",
+       attrs do
+    organization_id = attrs.organization_id
+
+    message_media = Fixtures.message_media_fixture(%{organization_id: organization_id})
+
+    message =
+      Fixtures.message_fixture(%{
+        organization_id: organization_id,
+        type: :audio,
+        media_id: message_media.id
+      })
+
+    wa_media = Fixtures.message_media_fixture(%{organization_id: organization_id})
+
+    wa_message =
+      Fixtures.wa_message_fixture(%{
+        organization_id: organization_id,
+        type: :video,
+        media_id: wa_media.id
+      })
+
+    GcsWorker.queue_urls(organization_id, message_media.id, wa_media.id, "incremental")
+
+    jobs =
+      all_enqueued(worker: GcsWorker, prefix: "global")
+      |> Map.new(fn job -> {job.args["media"]["id"], job.args["media"]} end)
+
+    assert %{"type" => "audio", "contact_id" => contact_id} = jobs[message_media.id]
+    assert contact_id == message.contact_id
+
+    assert %{"type" => "video", "contact_id" => wa_contact_id, "flow_id" => 0} =
+             jobs[wa_media.id]
+
+    assert wa_contact_id == wa_message.contact_id
+  end
+
+  test "download_file_to_temp/3 follows a provider redirect to the media file" do
+    path = Path.join(System.tmp_dir!(), "gcs_redirect_test.mp4")
+
+    Req.Test.stub(Glific.PublicHttp, fn
+      %{request_path: "/api_media/abc"} = conn ->
+        conn
+        |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/content/hash")
+        |> Plug.Conn.send_resp(302, "Found. Redirecting to https://cdn.example.com/content/hash")
+
+      %{request_path: "/content/hash"} = conn ->
+        Plug.Conn.send_resp(conn, 200, "fake-video-bytes")
+    end)
+
+    assert {:ok, ^path} =
+             GcsWorker.download_file_to_temp("https://cdn.example.com/api_media/abc", path, 1)
+
+    assert File.read!(path) == "fake-video-bytes"
+    File.rm(path)
+  end
+
+  test "download_file_to_temp/3 treats an internal media URL as invalid media" do
+    path = Path.join(System.tmp_dir!(), "gcs_blocked_test.mp4")
+    Req.Test.stub(Glific.PublicHttp, fn _conn -> flunk("an internal URL was fetched") end)
+
+    for url <- ["http://169.254.169.254/latest/meta-data/", "http://internal.example/media.mp4"] do
+      assert {:error, :invalid_media_id} == GcsWorker.download_file_to_temp(url, path, 1)
+    end
+
+    refute File.exists?(path)
+  end
+
+  test "download_file_to_temp/3 refuses a redirect to an internal address" do
+    path = Path.join(System.tmp_dir!(), "gcs_redirect_blocked_test.mp4")
+
+    Req.Test.stub(Glific.PublicHttp, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin")
+      |> Plug.Conn.send_resp(302, "")
+    end)
+
+    assert {:error, :invalid_media_id} ==
+             GcsWorker.download_file_to_temp("https://cdn.example.com/api_media/abc", path, 1)
+  end
+
+  test "download_file_to_temp/3 retries a media URL whose host did not resolve" do
+    path = Path.join(System.tmp_dir!(), "gcs_unresolved_test.mp4")
+
+    assert {:error, {:error, %ReqSSRF.BlockedError{reason: :unresolvable_host}}} =
+             GcsWorker.download_file_to_temp("http://missing.example/media.mp4", path, 1)
+  end
+
+  test "download_file_to_temp/3 retries a transient provider status" do
+    path = Path.join(System.tmp_dir!(), "gcs_transient_test.mp4")
+    Req.Test.stub(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 503, ""))
+
+    assert {:error, "media download returned status 503"} ==
+             GcsWorker.download_file_to_temp("https://cdn.example.com/media.mp4", path, 1)
+  end
+
+  describe "outbound_media_path/3" do
+    test "puts the user's name in snake case, then the uuid and extension" do
+      user = %Glific.Users.User{id: 7, name: "SAAS Admin"}
+      {year, week} = Timex.iso_week(Timex.now())
+
+      assert GcsWorker.outbound_media_path(user, "mp4", "abc") ==
+               "outbound/#{year}-#{week}/saas_admin/abc.mp4"
+    end
+
+    test "drops characters that would break the URL and keeps non-Latin letters" do
+      assert GcsWorker.outbound_media_path(
+               %Glific.Users.User{id: 7, name: "Ankit/K #1?%"},
+               "png",
+               "abc"
+             )
+             |> String.ends_with?("/ankit_k_1/abc.png")
+
+      assert GcsWorker.outbound_media_path(
+               %Glific.Users.User{id: 7, name: "अंकित शर्मा"},
+               "png",
+               "abc"
+             )
+             |> String.ends_with?("/अंकित_शर्मा/abc.png")
+    end
+
+    test "falls back to the user id when nothing of the name is left" do
+      assert GcsWorker.outbound_media_path(%Glific.Users.User{id: 7, name: "?? !!"}, "png", "abc")
+             |> String.ends_with?("/user_7/abc.png")
+    end
   end
 end

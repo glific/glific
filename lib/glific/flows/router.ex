@@ -143,11 +143,11 @@ defmodule Glific.Flows.Router do
       else: category.exit_uuid
   end
 
-  @spec validate_eex(list(), map(), non_neg_integer()) :: list()
-  defp validate_eex(errors, router, organization_id) do
+  @spec validate_eex(list(), map()) :: list()
+  defp validate_eex(errors, router) do
     node_uuid_sliced = String.slice(router.node_uuid, -4, 4)
 
-    case Glific.validate_flow_expression(router.operand, organization_id) do
+    case Glific.validate_flow_expression(router.operand) do
       :ok ->
         errors
 
@@ -162,7 +162,7 @@ defmodule Glific.Flows.Router do
   """
   @spec validate(Router.t(), list(), map()) :: list()
   def validate(router, errors, flow) do
-    errors = validate_eex(errors, router, flow.organization_id)
+    errors = validate_eex(errors, router)
 
     errors =
       router.categories

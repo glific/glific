@@ -12,6 +12,7 @@ defmodule GlificWeb.Resolvers.Flows do
     Flows.Flow,
     Flows.FlowContext,
     Flows.FlowCount,
+    Flows.MessageBroadcast,
     Flows.Translate.Export,
     Flows.Translate.Import,
     Repo,
@@ -303,9 +304,9 @@ defmodule GlificWeb.Resolvers.Flows do
           map()
         ) ::
           {:ok, any} | {:error, any}
-  def terminate_contact_flows(_, %{contact_id: contact_id}, _context) do
+  def terminate_contact_flows(_, %{contact_id: contact_id} = args, _context) do
     with {:ok, contact_id} <- Glific.parse_maybe_integer(contact_id),
-         :ok <- Flows.terminate_contact_flows?(contact_id) do
+         :ok <- Flows.terminate_contact_flows?(contact_id, args[:channel] || :whatsapp) do
       {:ok, %{success: true}}
     end
   end
@@ -362,8 +363,22 @@ defmodule GlificWeb.Resolvers.Flows do
   """
   @spec broadcast_stats(Absinthe.Resolution.t(), map(), %{context: map()}) ::
           {:ok, any} | {:error, any}
-  def broadcast_stats(_, %{message_broadcast_id: message_broadcast_id}, _),
-    do: Broadcast.broadcast_stats(message_broadcast_id)
+  def broadcast_stats(_, %{message_broadcast_id: message_broadcast_id}, %{
+        context: %{current_user: user}
+      }) do
+    with {:ok, id} <- Glific.parse_maybe_integer(message_broadcast_id),
+         {:ok, message_broadcast} <-
+           Repo.fetch_by(MessageBroadcast, %{id: id, organization_id: user.organization_id}) do
+      Broadcast.broadcast_stats(message_broadcast)
+    else
+      _ ->
+        {:error,
+         [
+           "MessageBroadcast",
+           dgettext("errors", "Message broadcast not found or permission denied.")
+         ]}
+    end
+  end
 
   @doc """
   Reset the flow counts for a specific flow

@@ -14,10 +14,12 @@ defmodule Glific.Templates do
     Mails.MailLog,
     Mails.ReportGupshupMail,
     Notifications,
+    Notifications.Notification,
     Partners,
     Partners.Organization,
     Partners.Provider,
     Repo,
+    Settings,
     Settings.Language,
     Tags.Tag,
     Templates.SessionTemplate
@@ -140,7 +142,7 @@ defmodule Glific.Templates do
 
   """
   @spec create_session_template(map()) ::
-          {:ok, SessionTemplate.t()} | {:error, Ecto.Changeset.t()}
+          {:ok, SessionTemplate.t()} | {:error, Ecto.Changeset.t() | [String.t()] | String.t()}
   def create_session_template(%{is_hsm: true} = attrs) do
     # validate HSM before calling the BSP's API
     attrs =
@@ -422,7 +424,7 @@ defmodule Glific.Templates do
           {:ok, SessionTemplate.t()} | {:error, Ecto.Changeset.t()}
   def delete_session_template(%SessionTemplate{} = session_template) do
     if session_template.is_hsm do
-      Task.Supervisor.async_nolink(Glific.TaskSupervisor, fn ->
+      Glific.Task.Supervisor.async_nolink(fn ->
         org_id = session_template.organization_id
         bsp_module = Provider.bsp_module(org_id, :template)
         bsp_module.delete(org_id, Map.from_struct(session_template))
@@ -483,9 +485,13 @@ defmodule Glific.Templates do
   @spec update_hsms(list(), Organization.t()) :: :ok
   def update_hsms(templates, organization) do
     db_templates = hsm_template_uuid_map()
+    locales = Settings.locale_id_map()
 
     Enum.each(templates, fn template ->
       cond do
+        unsupported_language_form_template?(template, db_templates, locales) ->
+          notify_unsupported_language(template, organization)
+
         !Map.has_key?(db_templates, template["bsp_id"]) ->
           db_templates
           |> existing_template?(template, organization)
@@ -501,6 +507,39 @@ defmodule Glific.Templates do
           true
       end
     end)
+  end
+
+  # Form templates are sent through Gupshup V3 by name and language code, which must match the
+  # code the template was registered with. Codes like en_US have no Glific language.
+  @spec unsupported_language_form_template?(map(), map(), map()) :: boolean()
+  defp unsupported_language_form_template?(template, db_templates, locales) do
+    template["buttonSupported"] == "FLOW" and
+      not Map.has_key?(db_templates, template["bsp_id"]) and
+      not Map.has_key?(locales, template["languageCode"])
+  end
+
+  @spec notify_unsupported_language(map(), Organization.t()) :: any()
+  defp notify_unsupported_language(template, organization) do
+    already_notified? =
+      Notification
+      |> where([n], n.category == "Templates")
+      |> where([n], fragment("? ->> 'bsp_id' = ?", n.entity, ^template["bsp_id"]))
+      |> Repo.exists?()
+
+    if !already_notified? do
+      Notifications.create_notification(%{
+        category: "Templates",
+        message:
+          "WhatsApp form template #{template["elementName"]} was not synced because its language (#{template["languageCode"]}) isn't supported in Glific. Change the template's language in Meta and sync again.",
+        severity: Notifications.types().warning,
+        organization_id: organization.id,
+        entity: %{
+          bsp_id: template["bsp_id"],
+          shortcode: template["elementName"],
+          language_code: template["languageCode"]
+        }
+      })
+    end
   end
 
   @doc """
@@ -594,8 +633,8 @@ defmodule Glific.Templates do
       |> Enum.filter(fn db_template -> db_template.status == "APPROVED" end)
 
     with true <- template["status"] == "APPROVED",
-         true <- length(db_template_translations) >= 1,
-         true <- length(approved_db_templates) >= 1 do
+         true <- db_template_translations != [],
+         true <- approved_db_templates != [] do
       approved_db_templates
       |> Enum.each(fn approved_db_template ->
         update_hsm_translation(template, approved_db_template, organization, languages)

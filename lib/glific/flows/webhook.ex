@@ -9,8 +9,10 @@ defmodule Glific.Flows.Webhook do
   alias Glific.{
     Contacts.Contact,
     GCS.GcsWorker,
+    LlmCalls,
     Messages,
     Partners,
+    PublicHttp,
     Repo,
     SafeLog
   }
@@ -20,6 +22,7 @@ defmodule Glific.Flows.Webhook do
   alias Glific.Flows.Webhooks.{
     Dispatcher,
     Instrumentation,
+    KaapiChain,
     Registry,
     Request
   }
@@ -52,6 +55,11 @@ defmodule Glific.Flows.Webhook do
     "text_to_speech"
   ]
 
+  @timeout_error "Timeout: taking long to process response"
+
+  @http_timeout 10_000
+  @dns_timeout 5_000
+
   @doc """
   Execute a webhook action, could be either get or post for now
   """
@@ -67,6 +75,11 @@ defmodule Glific.Flows.Webhook do
 
     nil
   end
+
+  @doc "Record that the flow stopped waiting for this async webhook's callback."
+  @spec mark_timeout(non_neg_integer()) ::
+          {:ok, WebhookLog.t()} | {:error, Ecto.Changeset.t()}
+  def mark_timeout(webhook_log_id), do: update_log(webhook_log_id, @timeout_error)
 
   # Async callbacks without a webhook_log_id (e.g. non-Kaapi resumes) skip the log write.
   @spec maybe_update_log(non_neg_integer() | nil, map() | binary()) :: any()
@@ -204,15 +217,13 @@ defmodule Glific.Flows.Webhook do
 
   @spec do_action(String.t(), String.t(), map() | String.t(), list()) :: any
   defp do_action("post", url, body, headers),
-    do: Tesla.post(url, body, headers: headers)
+    do: public_request(:post, url, headers, body)
 
-  defp do_action("get", url, body, headers),
-    do:
-      Tesla.get(url,
-        headers: headers,
-        query: Enum.into(Jason.decode!(body), []),
-        opts: [adapter: [recv_timeout: 10_000]]
-      )
+  # Tesla.build_url keeps the nested `a[b]=c` query encoding webhooks have always sent.
+  defp do_action("get", url, body, headers) do
+    query = Enum.into(Jason.decode!(body), [])
+    public_request(:get, Tesla.build_url(url, query), headers, nil)
+  end
 
   defp do_action("function", function, fields, headers) do
     {
@@ -255,6 +266,7 @@ defmodule Glific.Flows.Webhook do
   @spec perform(Oban.Job.t()) :: :ok | {:error, String.t()} | {:snooze, pos_integer()}
   def perform(
         %Oban.Job{
+          attempt: attempt,
           args:
             %{
               "method" => method,
@@ -282,32 +294,68 @@ defmodule Glific.Flows.Webhook do
     }
 
     result =
-      case do_action(method, url, action_input(method, body, enrichment), headers) do
-        # Propagate a rate-limit snooze to Oban without logging or routing the flow.
-        {:ok, :function, {:snooze, _seconds} = snooze} ->
-          snooze
+      with true <- attempt > 1,
+           {:ok, webhook_log} <- Repo.fetch(WebhookLog, webhook_log_id),
+           true <- webhook_already_succeeded?(webhook_log) do
+        {:ok, webhook_log.response_json}
+      else
+        _ ->
+          input = action_input(method, body, enrichment)
 
-        {:ok, :function, function_result} ->
-          log_function_result(webhook_log_id, function_result)
-          function_result
-
-        {:ok, %Tesla.Env{status: status} = message} when status in 200..299 ->
-          decode_success_response(message, webhook_log_id)
-
-        {:ok, %Tesla.Env{} = message} ->
-          update_log(webhook_log_id, "Did not return a 200..299 status code" <> message.body)
-          {:error, :unknown, "Webhook did not return a 200..299 status code"}
-
-        {:error, error_message} ->
-          reason = SafeLog.safe_inspect(error_message)
-          update_log(webhook_log_id, reason)
-          {:error, :unknown, reason}
+          method
+          |> do_action(url, input, headers)
+          |> handle_action_response(webhook_log_id)
       end
 
     case result do
       {:snooze, seconds} -> {:snooze, seconds}
       _ -> handle_webhook_result(result, context, result_name, url, organization_id)
     end
+  end
+
+  # A retry only runs after something raised. Once the call's success is logged, its side effect
+  # (a sent message, an external POST) already happened, so resume on the logged result instead
+  # of repeating the call.
+  @spec webhook_already_succeeded?(WebhookLog.t()) :: boolean()
+  defp webhook_already_succeeded?(%WebhookLog{status_code: status, response_json: response}),
+    do: status in 200..299 and is_map(response)
+
+  @spec handle_action_response(any(), non_neg_integer()) :: any()
+  # Propagate a rate-limit snooze to Oban without logging or routing the flow.
+  defp handle_action_response({:ok, :function, {:snooze, _seconds} = snooze}, _webhook_log_id),
+    do: snooze
+
+  defp handle_action_response({:ok, :function, function_result}, webhook_log_id) do
+    log_function_result(webhook_log_id, function_result)
+    function_result
+  end
+
+  defp handle_action_response({:ok, %Req.Response{status: status} = message}, webhook_log_id)
+       when status in 200..299,
+       do: decode_success_response(message, webhook_log_id)
+
+  defp handle_action_response({:ok, %Req.Response{} = message}, webhook_log_id) do
+    update_log(webhook_log_id, "Did not return a 200..299 status code" <> message.body)
+    {:error, :unknown, "Webhook did not return a 200..299 status code"}
+  end
+
+  defp handle_action_response({:error, %ReqSSRF.BlockedError{reason: reason}}, webhook_log_id)
+       when reason not in [:unresolvable_host, :resolution_failed] do
+    message = "Webhook URL must be a public http or https address"
+    update_log(webhook_log_id, message)
+    {:error, :unknown, message}
+  end
+
+  defp handle_action_response({:error, %{__exception__: true} = exception}, webhook_log_id) do
+    reason = Exception.message(exception)
+    update_log(webhook_log_id, reason)
+    {:error, :unknown, reason}
+  end
+
+  defp handle_action_response({:error, error_message}, webhook_log_id) do
+    reason = SafeLog.safe_inspect(error_message)
+    update_log(webhook_log_id, reason)
+    {:error, :unknown, reason}
   end
 
   # Logs the unwrapped value of a function webhook's typed result (registered node or wrapped
@@ -322,7 +370,7 @@ defmodule Glific.Flows.Webhook do
 
   # Decodes a 2xx POST/GET response body into a typed `{:ok, map} | {:error, ...}`. A JSON list is
   # indexed into a map; an undecodable body or non-object routes the flow to Failure.
-  @spec decode_success_response(Tesla.Env.t(), non_neg_integer() | nil) :: any()
+  @spec decode_success_response(Req.Response.t(), non_neg_integer() | nil) :: any()
   defp decode_success_response(message, webhook_log_id) do
     case Jason.decode(message.body) do
       {:ok, list_response} when is_list(list_response) ->
@@ -339,6 +387,35 @@ defmodule Glific.Flows.Webhook do
         update_log(webhook_log_id, "Could not decode message body: " <> message.body)
         {:error, :unknown, "Webhook response body could not be decoded"}
     end
+  end
+
+  # ReqSSRF checks the URL and PublicHttp connects only to the public address it resolved, so a
+  # flow cannot reach loopback, private networks or cloud metadata, even through DNS rebinding.
+  # Redirects are not followed and certificates are not verified, as with the Tesla client before.
+  @spec public_request(:get | :post, String.t(), list(), String.t() | nil) ::
+          {:ok, Req.Response.t()} | {:error, Exception.t()}
+  defp public_request(method, url, headers, body) do
+    options = Application.get_env(:glific, :webhook_request, [])
+    ssrf_options = Keyword.merge([timeout: @dns_timeout], Keyword.get(options, :ssrf, []))
+
+    [
+      method: method,
+      url: url,
+      headers: headers,
+      body: body,
+      adapter: PublicHttp,
+      decode_body: false,
+      retry: false,
+      redirect: false
+    ]
+    |> Keyword.merge(Keyword.get(options, :req, []))
+    |> Req.new()
+    |> PublicHttp.put_options(
+      [verify: :verify_none, receive_timeout: @http_timeout, dns_timeout: @dns_timeout] ++
+        Keyword.take(ssrf_options, [:resolver])
+    )
+    |> ReqSSRF.attach(ssrf_options)
+    |> Req.request()
   end
 
   # format_response can yield a non-map (a scalar JSON body); only a map routes to Success.
@@ -502,9 +579,51 @@ defmodule Glific.Flows.Webhook do
     :ok
   end
 
+  # A callback resumes only the context still parked on its own call. A late, duplicate or stale
+  # callback is dropped whole, or it would hand its result to whichever async call the contact's
+  # flow is parked on now.
   @spec resume(non_neg_integer(), map(), map(), Contact.t()) :: :ok
   defp resume(organization_id, result, response, contact) do
-    maybe_update_log(response["webhook_log_id"], callback_log_message(result, response))
+    webhook_log_id = response["webhook_log_id"]
+
+    case awaiting_context(organization_id, contact, response, webhook_log_id) do
+      nil ->
+        Instrumentation.track_dropped_callback(response["webhook_name"])
+
+        Logger.info(
+          "Dropping async webhook callback with no flow awaiting it: webhook_log_id=#{webhook_log_id}"
+        )
+
+        maybe_record_llm_call(organization_id, result, response)
+
+      context ->
+        resume_flow(organization_id, result, response, contact, context)
+    end
+
+    :ok
+  end
+
+  # A callback without a webhook_log_id (anything other than Kaapi) may resume only a flow that
+  # is not waiting on an async call, so it can never answer a Kaapi call it did not make.
+  @spec awaiting_context(non_neg_integer(), Contact.t(), map(), non_neg_integer() | nil) ::
+          FlowContext.t() | nil
+  defp awaiting_context(organization_id, contact, response, nil) do
+    Instrumentation.track_callback_without_log_id(organization_id, response["webhook_name"])
+    FlowContext.await_result_context(contact.id, response["flow_id"])
+  end
+
+  defp awaiting_context(_organization_id, contact, response, webhook_log_id),
+    do: FlowContext.await_webhook_context(contact.id, response["flow_id"], webhook_log_id)
+
+  @spec resume_flow(non_neg_integer(), map(), map(), Contact.t(), FlowContext.t()) :: :ok
+  defp resume_flow(organization_id, result, response, contact, context) do
+    maybe_update_log(
+      response["webhook_log_id"],
+      KaapiChain.append_callback_result(
+        response["webhook_log_id"],
+        callback_log_message(result, response)
+      )
+    )
 
     shaped = Dispatcher.callback(response["webhook_name"], result, response)
 
@@ -512,12 +631,32 @@ defmodule Glific.Flows.Webhook do
 
     FlowContext.resume_contact_flow(
       contact,
-      response["flow_id"],
+      context,
       %{response_key => shaped},
       resume_message(result, response, organization_id)
     )
     |> report_resume_error(response)
+
+    maybe_record_llm_call(organization_id, result, response)
   end
+
+  # Only filesearch-gpt calls are recorded, matching the row inserted at send.
+  @spec maybe_record_llm_call(non_neg_integer(), map(), map()) :: :ok
+  defp maybe_record_llm_call(organization_id, result, %{"call_type" => "llm"} = response) do
+    case LlmCalls.update_llm_call_from_callback(organization_id, result, response) do
+      {:ok, _llm_call} ->
+        :ok
+
+      {:error, changeset} ->
+        Glific.log_error(
+          "Failed to record LLM call for org_id=#{organization_id}: #{SafeLog.safe_inspect(changeset.errors)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp maybe_record_llm_call(_organization_id, _result, _response), do: :ok
 
   # Route on the response-first outcome (a failed TTS upload overwrites it to success=false, so it
   # goes to Failure even though Kaapi reported success). nil keeps compatibility with non-Kaapi
@@ -560,6 +699,8 @@ defmodule Glific.Flows.Webhook do
     |> Map.put("thread_id", conversation_id)
     |> Map.put("output_type", output_type)
     |> Map.put("message", message)
+    |> Map.put("block_index", data["block_index"])
+    |> Map.put("total_blocks", data["total_blocks"])
   end
 
   # Fallback for unexpected formats

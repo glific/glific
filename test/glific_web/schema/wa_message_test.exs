@@ -100,6 +100,18 @@ defmodule GlificWeb.Schema.Api.WaMessageTest do
     end)
   end
 
+  # The Maytapi webhook applies the event in a spawned task, so the row can lag the response.
+  defp wait_for_bsp_error(poll_id, attempts) do
+    message = WAMessage |> where([wa], wa.poll_id == ^poll_id) |> Repo.one()
+
+    if message.bsp_status == :error or attempts == 0 do
+      message
+    else
+      Process.sleep(50)
+      wait_for_bsp_error(poll_id, attempts - 1)
+    end
+  end
+
   load_gql(:send_msg, GlificWeb.Schema, "assets/gql/messages/wa_group_message.gql")
 
   test "send message/2 in a whatsapp group", %{staff: user, conn: conn} do
@@ -224,14 +236,8 @@ defmodule GlificWeb.Schema.Api.WaMessageTest do
       |> where([wa], wa.bsp_id == "a3ff8460-c710-11ee-a8e7-5fbaaf152c1d")
       |> Repo.one()
 
-    assert message.poll_content == %{
-             "options" => [
-               %{"id" => 0, "name" => "Hola", "votes" => 0},
-               %{"id" => 1, "name" => "hoop", "votes" => 0},
-               %{"id" => 2, "name" => "hola hoop", "votes" => 1}
-             ],
-             "text" => "hola or hoop?"
-           }
+    # the ack copy of a poll vote is skipped; poll votes are saved from the message format
+    assert message.poll_content == %{}
   end
 
   test "send media message with caption", %{staff: user, conn: _conn} do
@@ -431,10 +437,7 @@ defmodule GlificWeb.Schema.Api.WaMessageTest do
 
     assert %Plug.Conn{} = post(conn, "/maytapi", @error_event)
 
-    assert %WAMessage{errors: _err, bsp_status: :error} =
-             WAMessage
-             |> where([wa], wa.poll_id == ^wa_poll.id)
-             |> Repo.one()
+    assert %WAMessage{errors: _err, bsp_status: :error} = wait_for_bsp_error(wa_poll.id, 40)
   end
 
   test "returns a user-facing error when the group has no active managed phones",

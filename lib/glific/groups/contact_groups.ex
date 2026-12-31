@@ -68,8 +68,8 @@ defmodule Glific.Groups.ContactGroups do
   @doc """
   Creates and/or deletes a list of contact groups, each group attached to the same contact
   """
-  @spec update_contact_groups(map()) :: ContactGroups.t()
-  def update_contact_groups(
+  @spec update_contact_memberships(map()) :: ContactGroups.t()
+  def update_contact_memberships(
         %{contact_id: contact_id, add_group_ids: add_ids, delete_group_ids: delete_ids} = attrs
       ) do
     # we'll ignore errors intentionally here. the return list indicates

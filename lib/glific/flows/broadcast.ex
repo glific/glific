@@ -29,6 +29,7 @@ defmodule Glific.Flows.Broadcast do
   @status "published"
   @contact_chunk 1000
   @default_bsp_limit 30
+
   @doc """
   The one simple public interface to broadcast a group
   """
@@ -95,7 +96,7 @@ defmodule Glific.Flows.Broadcast do
   """
   @spec broadcast_flow_to_wa_group(Flow.t(), list()) :: :ok
   def broadcast_flow_to_wa_group(flow, group_ids) do
-    Task.async_stream(group_ids, fn group_id ->
+    Glific.Task.Supervisor.async_stream(group_ids, fn group_id ->
       Repo.put_process_state(flow.organization_id)
 
       wa_group_collections =
@@ -404,8 +405,7 @@ defmodule Glific.Flows.Broadcast do
   @spec flow_tasks(Flow.t(), Contact.t(), Keyword.t()) :: :ok
   defp flow_tasks(flow, contacts, opts) do
     stream =
-      Task.Supervisor.async_stream_nolink(
-        Glific.Broadcast.Supervisor,
+      Glific.Task.Supervisor.async_stream_nolink(
         contacts,
         fn contact ->
           Repo.put_process_state(contact.organization_id)
@@ -426,38 +426,40 @@ defmodule Glific.Flows.Broadcast do
 
           :ok
         end,
+        supervisor: Glific.Broadcast.Supervisor,
         ordered: false,
         timeout: 11_000,
-        on_timeout: :kill_task
+        on_timeout: :kill_task,
+        zip_input_on_exit: true
       )
 
-    Stream.run(stream)
+    log_task_timeouts(stream, flow.organization_id)
   end
 
   @spec wa_group_tasks(Flow.t(), [non_neg_integer()], Keyword.t()) :: :ok
   defp wa_group_tasks(flow, wa_group_ids, opts) do
     stream =
-      Task.Supervisor.async_stream_nolink(
-        Glific.Broadcast.Supervisor,
+      Glific.Task.Supervisor.async_stream_nolink(
         wa_group_ids,
         fn wa_group_id ->
           Repo.put_process_state(flow.organization_id)
           FlowContext.init_wa_group_context(flow, wa_group_id, @status, opts)
           :ok
         end,
+        supervisor: Glific.Broadcast.Supervisor,
         ordered: false,
         timeout: 5_000,
-        on_timeout: :kill_task
+        on_timeout: :kill_task,
+        zip_input_on_exit: true
       )
 
-    Stream.run(stream)
+    log_task_timeouts(stream, flow.organization_id)
   end
 
   @spec message_tasks(map(), Contact.t(), Keyword.t()) :: :ok
   defp message_tasks(message_params, contacts, opts) do
     stream =
-      Task.Supervisor.async_stream_nolink(
-        Glific.Broadcast.Supervisor,
+      Glific.Task.Supervisor.async_stream_nolink(
         contacts,
         fn contact ->
           Repo.put_process_state(contact.organization_id)
@@ -485,12 +487,39 @@ defmodule Glific.Flows.Broadcast do
 
           :ok
         end,
+        supervisor: Glific.Broadcast.Supervisor,
         ordered: false,
         timeout: 5_000,
-        on_timeout: :kill_task
+        on_timeout: :kill_task,
+        zip_input_on_exit: true
       )
 
-    Stream.run(stream)
+    log_task_timeouts(stream, message_params.organization_id)
+  end
+
+  # A task killed by `on_timeout: :kill_task` logs nothing itself, so its exit is the only trace
+  # that the contact or group was never processed. Crashes are left to the task's own crash report.
+  @spec log_task_timeouts(Enumerable.t(), non_neg_integer()) :: :ok
+  defp log_task_timeouts(stream, organization_id) do
+    Enum.each(stream, fn
+      {:exit, {%Contact{id: contact_id}, :timeout}} ->
+        Logger.error("Broadcast task timed out for contact_id: #{contact_id}",
+          org_id: organization_id
+        )
+
+      {:exit, {wa_group_id, :timeout}} ->
+        Logger.error("Broadcast task timed out for wa_group_id: #{wa_group_id}",
+          org_id: organization_id
+        )
+
+      {:ok, _result} ->
+        :ok
+
+      result ->
+        Logger.error("Broadcast task failed: #{Glific.SafeLog.safe_inspect(result)}",
+          org_id: organization_id
+        )
+    end)
   end
 
   @spec init_msg_broadcast(map(), Messages.Message.t(), list(), boolean()) ::
@@ -585,28 +614,11 @@ defmodule Glific.Flows.Broadcast do
     {:ok, message_broadcast}
   end
 
-  @spec broadcast_stats_base_query(non_neg_integer()) :: String.t()
-  defp broadcast_stats_base_query(message_broadcast_id) do
-    """
-    SELECT distinct on (message_broadcast_contacts.contact_id)
-    messages.id as message_id,
-    messages.status,
-    message_broadcast_contacts.processed_at,
-    message_broadcast_contacts.status as message_broadcast_status,
-    messages.bsp_status,
-    messages.errors
-    FROM message_broadcast_contacts
-    left JOIN messages ON messages.message_broadcast_id = message_broadcast_contacts.message_broadcast_id
-    AND messages.contact_id = message_broadcast_contacts.contact_id
-    WHERE message_broadcast_contacts.message_broadcast_id = #{message_broadcast_id};
-    """
-  end
-
   @doc """
   Get broadcast stats for a flow
   """
-  @spec broadcast_stats(non_neg_integer()) :: {:ok, map()}
-  def broadcast_stats(message_broadcast_id) do
+  @spec broadcast_stats(MessageBroadcast.t()) :: {:ok, map()}
+  def broadcast_stats(%MessageBroadcast{id: message_broadcast_id} = message_broadcast) do
     results =
       %{
         success: 0,
@@ -621,96 +633,54 @@ defmodule Glific.Flows.Broadcast do
           error: 0
         }
       }
-      |> count_successful_deliveries(message_broadcast_id)
-      |> count_failed_deliveries(message_broadcast_id)
-      |> count_pending_deliveries(message_broadcast_id)
-      |> count_deliveries_by_category(message_broadcast_id)
+      |> count_deliveries_by_status(message_broadcast_id)
+      |> count_deliveries_by_category(message_broadcast)
 
     {:ok, results}
   end
 
-  @spec count_successful_deliveries(map(), non_neg_integer()) :: map()
-  defp count_successful_deliveries(map, message_broadcast_id) do
-    count =
+  @spec count_deliveries_by_status(map(), non_neg_integer()) :: map()
+  defp count_deliveries_by_status(map, message_broadcast_id) do
+    counts =
       MessageBroadcastContact
-      |> where([fbc], fbc.message_broadcast_id == ^message_broadcast_id)
-      |> where([fbc], not is_nil(fbc.processed_at))
-      |> where([fbc], fbc.status == "processed")
-      |> Repo.aggregate(:count)
+      |> where([mbc], mbc.message_broadcast_id == ^message_broadcast_id)
+      |> select([mbc], %{
+        success:
+          filter(count(mbc.id), not is_nil(mbc.processed_at) and mbc.status == "processed"),
+        failed: filter(count(mbc.id), not is_nil(mbc.processed_at) and mbc.status == "pending"),
+        pending: filter(count(mbc.id), is_nil(mbc.processed_at))
+      })
+      |> Repo.one()
 
-    Map.put_new(map, :success, count)
+    Map.merge(map, counts)
   end
 
-  @spec count_failed_deliveries(map(), non_neg_integer()) :: map()
-  defp count_failed_deliveries(map, message_broadcast_id) do
-    count =
+  @spec count_deliveries_by_category(map(), MessageBroadcast.t()) :: map()
+  defp count_deliveries_by_category(map, message_broadcast) do
+    Map.put(map, :msg_categories, msg_deliveries_by_category(message_broadcast))
+  end
+
+  @spec msg_deliveries_by_category(MessageBroadcast.t()) :: map()
+  defp msg_deliveries_by_category(message_broadcast) do
+    messages =
       MessageBroadcastContact
-      |> where([fbc], fbc.message_broadcast_id == ^message_broadcast_id)
-      |> where([fbc], not is_nil(fbc.processed_at))
-      |> where([fbc], fbc.status == "pending")
-      |> Repo.aggregate(:count)
-
-    Map.put_new(map, :failed, count)
-  end
-
-  @spec count_pending_deliveries(map(), non_neg_integer()) :: map()
-  defp count_pending_deliveries(map, message_broadcast_id) do
-    count =
-      MessageBroadcastContact
-      |> where([fbc], fbc.message_broadcast_id == ^message_broadcast_id)
-      |> where([fbc], is_nil(fbc.processed_at))
-      |> Repo.aggregate(:count)
-
-    Map.put_new(map, :failed, count)
-  end
-
-  @spec count_deliveries_by_category(map(), non_neg_integer()) :: map()
-  defp count_deliveries_by_category(map, message_broadcast_id) do
-    Map.put(map, :msg_categories, msg_deliveries_by_category(message_broadcast_id))
-  end
-
-  @spec msg_deliveries_by_category(non_neg_integer()) :: map()
-  defp msg_deliveries_by_category(message_broadcast_id) do
-    data =
-      broadcast_stats_base_query(message_broadcast_id)
-      |> Repo.query!()
-
-    sent_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, message_status, _processed_at, _broadcast_status, _bsp_status, _errors] = d
-        message_status == "sent"
-      end)
-
-    read_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "read"
-      end)
-
-    delivered_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "delivered"
-      end)
-
-    enqueued_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "enqueued"
-      end)
-
-    error_count =
-      Enum.count(data.rows, fn d ->
-        [_message_id, _message_status, _processed_at, _broadcast_status, bsp_status, _errors] = d
-        bsp_status == "error"
-      end)
+      |> join(:left, [mbc], m in Message,
+        on:
+          m.message_broadcast_id == mbc.message_broadcast_id and
+            m.contact_id == mbc.contact_id and
+            m.organization_id == mbc.organization_id
+      )
+      |> where([mbc], mbc.message_broadcast_id == ^message_broadcast.id)
+      |> distinct([mbc], mbc.contact_id)
+      |> select([_mbc, m], %{status: m.status, bsp_status: m.bsp_status})
+      |> Repo.all()
 
     %{
-      sent: sent_count,
-      read: read_count,
-      delivered: delivered_count,
-      enqueued: enqueued_count,
-      error: error_count
+      sent: Enum.count(messages, &(&1.status == :sent)),
+      read: Enum.count(messages, &(&1.bsp_status == :read)),
+      delivered: Enum.count(messages, &(&1.bsp_status == :delivered)),
+      enqueued: Enum.count(messages, &(&1.bsp_status == :enqueued)),
+      error: Enum.count(messages, &(&1.bsp_status == :error))
     }
   end
 end

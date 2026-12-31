@@ -14,7 +14,8 @@ defmodule Glific.OnboardTest do
     Partners.Organization,
     Partners.Saas,
     Saas.Onboard,
-    Seeds.SeedsDev
+    Seeds.SeedsDev,
+    Users.User
   }
 
   @valid_attrs %{
@@ -231,37 +232,35 @@ defmodule Glific.OnboardTest do
     test "success case", %{organization_id: org_id} do
       assert {:ok, "User was successfully updated"} = Onboard.update_ngo_password(org_id)
     end
-  end
 
-  test "reachout/1, invalid params" do
-    invalid_params = %{
-      "message" => String.duplicate(Faker.Lorem.paragraph(), 300),
-      "email" => "invalid@.com"
-    }
+    test "returns an error when the organization has no NGO Main Account",
+         %{organization_id: org_id} do
+      User
+      |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
+      |> Repo.update_all(set: [name: "Renamed Account"])
 
-    %{is_valid: false} = Onboard.reachout(invalid_params)
-  end
+      assert {:error, "Error updating password due to 0 NGO Main Account users"} =
+               Onboard.update_ngo_password(org_id)
+    end
 
-  test "reachout/1, valid params" do
-    invalid_params = %{
-      "name" => Faker.Person.name() |> String.slice(0, 24),
-      "message" => Faker.Lorem.paragraph() |> String.slice(0, 250),
-      "email" => Faker.Internet.email()
-    }
+    test "returns an error when several users are named NGO Main Account",
+         %{organization_id: org_id} do
+      Fixtures.user_fixture(%{name: "NGO Main Account", organization_id: org_id})
 
-    %{is_valid: true} = Onboard.reachout(invalid_params)
-  end
+      password_hashes = fn ->
+        User
+        |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
+        |> select([user], {user.id, user.password_hash})
+        |> Repo.all()
+      end
 
-  test "send_user_quer mail" do
-    assert %Swoosh.Email{} =
-             NewPartnerOnboardedMail.user_query_mail(
-               %{
-                 "name" => Faker.Person.name(),
-                 "message" => Faker.Lorem.paragraph(),
-                 "email" => Faker.Internet.email()
-               },
-               Saas.organization_id() |> Partners.get_organization!()
-             )
+      hashes_before = password_hashes.()
+
+      assert {:error, "Error updating password due to 2 NGO Main Account users"} =
+               Onboard.update_ngo_password(org_id)
+
+      assert password_hashes.() == hashes_before
+    end
   end
 
   test "create confirmation t&c mail" do
@@ -432,7 +431,7 @@ defmodule Glific.OnboardTest do
         select: %{version: schema.version}
 
     # making sure that migrations are still there for newglific
-    assert length(Repo.all(query, skip_organization_id: true)) > 0
+    assert [_ | _] = Repo.all(query, skip_organization_id: true)
   end
 
   test "onboard setup v2, invalid params" do
@@ -594,7 +593,7 @@ defmodule Glific.OnboardTest do
     assert organization.shortcode == "org"
   end
 
-  test "onboard setup v2, valid params, but erp api fails" do
+  test "onboard setup v2 does not depend on the erp api" do
     attrs = %{
       "name" => "orgname",
       "email" => "foobar@gmail.com",
@@ -602,17 +601,29 @@ defmodule Glific.OnboardTest do
     }
 
     Tesla.Mock.mock(fn
-      %{method: :get} ->
-        {:error,
+      %{method: :post, url: _} ->
+        {:ok,
          %Tesla.Env{
-           status: 500,
+           status: 201,
            body: %{
-             _server_messages: "[{\"message\":\"reason\"}]"
+             error: nil,
+             data: %{
+               user_id: 1,
+               api_key: "ApiKey abc",
+               organization_id: 1,
+               organization_name: "orgname",
+               project_name: "orgname",
+               project_id: 91,
+               user_email: "abc@kaapi.org"
+             },
+             metadata: nil,
+             success: true
            }
          }}
     end)
 
-    assert %{is_valid: false} = Onboard.setup_v2(attrs)
+    assert %{is_valid: true, organization: organization} = Onboard.setup_v2(attrs)
+    assert organization.shortcode == "org"
   end
 
   test "onboard setup v2, valid params for trial account" do

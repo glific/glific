@@ -74,7 +74,7 @@ defmodule Glific.Enums.Constants do
       @interactive_message_type_const [:list, :quick_reply, :location_request_message]
 
       # the different possible types of import contact types
-      @import_contacts_type_const [:file_path, :url, :data]
+      @import_contacts_type_const [:url, :data]
 
       # the possible question type constants
       @question_type_const [:text, :numeric, :date]
@@ -143,6 +143,7 @@ defmodule Glific.Enums.Constants do
       @assistant_config_version_bump_type_const [:minor, :major]
       @knowledge_base_status_const [:in_progress, :completed, :failed]
       @ai_evaluation_status_const [:create_in_progress, :processing, :failed, :completed]
+      @llm_call_status_const [:success, :error, :no_response]
 
       # Glific AI — see the schemas under Glific.AI
       @glific_ai_event_type_const [:user, :assistant, :tool_call, :tool_result, :routing]

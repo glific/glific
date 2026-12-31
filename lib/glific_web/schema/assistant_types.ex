@@ -83,9 +83,13 @@ defmodule GlificWeb.Schema.AssistantTypes do
     field :model, :string
     field :prompt, :string
     field :settings, :json
+    field :input_guardrails, :json
+    field :output_guardrails, :json
     field :status, :string
     field :is_live, :boolean
     field :description, :string
+    field :deprecated_at, :datetime
+    field :deprecation_reason, :string
 
     field :vector_store, :vector_store do
       resolve(&Resolvers.Assistants.resolve_vector_store/3)
@@ -116,6 +120,8 @@ defmodule GlificWeb.Schema.AssistantTypes do
     field :temperature, :float
     field :effort, :string
     field :settings, :json
+    field :input_guardrails, :json
+    field :output_guardrails, :json
     field :status, :string
     field :new_version_in_progress, :boolean
     field :live_version_label, :string
@@ -149,6 +155,8 @@ defmodule GlificWeb.Schema.AssistantTypes do
     field :temperature, :float
     field :effort, :string
     field :settings, :json
+    field :input_guardrails, :json
+    field :output_guardrails, :json
     field :knowledge_base_version_id, :string
   end
 
@@ -196,9 +204,13 @@ defmodule GlificWeb.Schema.AssistantTypes do
     field :provider, :string
     field :model, :string
     field :settings, :json
+    field :input_guardrails, :json
+    field :output_guardrails, :json
     field :status, :string
     field :assistant_name, :string
     field :failure_reason, :string
+    field :deprecated_at, :datetime
+    field :deprecation_reason, :string
     field :inserted_at, :datetime
     field :updated_at, :datetime
   end
@@ -307,7 +319,7 @@ defmodule GlificWeb.Schema.AssistantTypes do
   object :assistant_subscriptions do
     @desc "Delivers an assistant config version's status as it changes (e.g. once Kaapi's sync completes)."
     field :assistant_config_version_updated, :assistant_config_version do
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
 
       config(fn _args, %{context: %{current_user: user}} ->
         {:ok, topic: "#{user.organization_id}"}
@@ -318,7 +330,7 @@ defmodule GlificWeb.Schema.AssistantTypes do
 
     @desc "Delivers a knowledge base version's status as it changes (e.g. once Kaapi's indexing callback arrives)."
     field :knowledge_base_version_updated, :knowledge_base_version_update do
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
 
       config(fn _args, %{context: %{current_user: user}} ->
         {:ok, topic: "#{user.organization_id}"}

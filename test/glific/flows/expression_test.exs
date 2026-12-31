@@ -154,6 +154,16 @@ defmodule Glific.Flows.ExpressionTest do
       assert {:error, _} = Expression.eval("<%= div(5, 0) %>")
     end
 
+    test "a malformed shape the checks do not anticipate fails closed instead of raising" do
+      template = "<%= cond do: 1 %>"
+
+      assert {:error, "unsupported expression (Protocol.UndefinedError)"} =
+               Expression.eval(template)
+
+      assert {:error, "unsupported expression (Protocol.UndefinedError)"} =
+               Expression.validate(template)
+    end
+
     test "rejects invalid syntax; an unbound variable is nil (empty)" do
       assert {:error, _} = Expression.eval("<%= 4 + %>")
       assert {:ok, ""} = Expression.eval("<%= @missing %>", %{})
@@ -594,6 +604,48 @@ defmodule Glific.Flows.ExpressionTest do
         assert {:error, _} = Expression.eval(payload), "expected #{payload} to reject"
         assert {:error, _} = Expression.validate(payload)
       end
+    end
+
+    test "map keys cannot smuggle a module atom into a value position" do
+      # A module atom is barred as a value, but keys were the one unguarded atom
+      # position: lifting the key back out with Enum.map put an arbitrary module
+      # into the value domain. From there %{__struct__: mod} / %{calendar: mod}
+      # hands an author arbitrary-module dispatch past the @mfa gate (the
+      # days_in_month payload below raises rather than reads — the point is that
+      # `mod` is attacker-chosen, the primitive a real gadget would exploit).
+      # Reject module-naming keys outright so the primitive never exists.
+      for payload <- [
+            ~s|<%= %{:"Elixir.System" => 1} %>|,
+            ~S"""
+            <%= m = List.first(Enum.map(%{:"Elixir.System" => 1}, fn {k, _} -> k end))
+            Date.days_in_month(%{calendar: m, year: 2026, month: 1}) %>
+            """,
+            ~S"""
+            <%= m = List.first(Enum.map(%{:"Elixir.IO" => 1}, fn {k, _} -> k end))
+            to_string(%{__struct__: m, year: 1}) %>
+            """
+          ] do
+        assert {:error, _} = Expression.validate(payload), "expected #{payload} to reject"
+        assert {:error, _} = Expression.eval(payload), "expected #{payload} to reject"
+      end
+    end
+
+    test "a __struct__ key cannot forge a struct to bypass the is_struct guards" do
+      payload = ~s|<%= %{__struct__: Date, year: 1, month: 1, day: 1} %>|
+      assert {:error, _} = Expression.validate(payload)
+      assert {:error, _} = Expression.eval(payload)
+
+      # even with a safe (non-module) __struct__ value the forgery primitive is gone
+      forged = ~s|<%= %{__struct__: :ok, a: 1} %>|
+      assert {:error, _} = Expression.validate(forged)
+      assert {:error, _} = Expression.eval(forged)
+    end
+
+    test "ordinary maps with descriptive atom keys still work" do
+      assert {:ok, ~s|{"name":"Ada"}|} =
+               Expression.eval(~s|<%= Jason.encode!(%{name: @n}) %>|, %{"n" => "Ada"})
+
+      assert :ok = Expression.validate(~s|<%= %{enrollment_status: @s, score: 5} %>|)
     end
   end
 

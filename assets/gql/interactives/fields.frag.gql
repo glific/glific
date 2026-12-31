@@ -1,6 +1,7 @@
 fragment InteractiveTemplateFields on InteractiveTemplateResult {
 interactiveTemplate {
     interactiveContent
+    translations
     label
     type
   }

@@ -10,6 +10,7 @@ defmodule Glific.ContactsTest do
     Contacts,
     Contacts.BulkImportWorker,
     Contacts.Contact,
+    Contacts.ContactIdentity,
     Contacts.Import,
     Jobs.UserJob,
     Partners,
@@ -44,17 +45,6 @@ defmodule Glific.ContactsTest do
     SeedsDev.seed_groups()
     SeedsDev.seed_users()
     :ok
-  end
-
-  defp get_tmp_path(name \\ "fixture.csv") do
-    System.tmp_dir!()
-    |> Path.join(name)
-  end
-
-  defp get_tmp_file(name \\ "fixture.csv") do
-    name
-    |> get_tmp_path()
-    |> File.open!([:write, :utf8])
   end
 
   describe "contacts" do
@@ -180,6 +170,17 @@ defmodule Glific.ContactsTest do
         |> Contacts.create_contact()
 
       contact
+    end
+
+    defp close_session(contact) do
+      Repo.update_all(from(c in Contact, where: c.id == ^contact.id), set: [bsp_status: :hsm])
+    end
+
+    defp whatsapp_bsp_status(contact) do
+      ContactIdentity
+      |> where([i], i.contact_id == ^contact.id and i.channel == :whatsapp)
+      |> select([i], i.bsp_status)
+      |> Repo.all()
     end
 
     test "list_contacts/1 returns all contacts", %{organization_id: _organization_id} = attrs do
@@ -419,7 +420,7 @@ defmodule Glific.ContactsTest do
     test "import_contact/3 raises an exception if more than one keyword argument provided" do
       assert_raise RuntimeError, fn ->
         Import.import_contacts(999, "admin",
-          file_path: "file_path",
+          data: "data",
           url: ""
         )
       end
@@ -461,15 +462,14 @@ defmodule Glific.ContactsTest do
       assert error == "Phone number is missing"
     end
 
-    test "import_contact/3 with valid data from file inserts new contacts in the database" do
-      file = get_tmp_file()
-
-      [
-        ~w(name phone Language opt_in collection),
-        ["test", "+919989329297", "english", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+    test "import_contact/3 with a collection column inserts new contacts in the database" do
+      data =
+        [
+          ~w(name phone Language opt_in collection),
+          ["test", "+919989329297", "english", @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -478,7 +478,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -492,14 +492,13 @@ defmodule Glific.ContactsTest do
     end
 
     test "import_contact/3 does not insert contacts without country code prefix" do
-      file = get_tmp_file()
-
-      [
-        ~w(name phone Language opt_in collection),
-        ["test", "9989329297", "english", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in collection),
+          ["test", "9989329297", "english", @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -508,7 +507,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -656,17 +655,14 @@ defmodule Glific.ContactsTest do
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
 
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
-          }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
+        )
       end)
 
       [organization | _] = Partners.list_organizations()
@@ -695,17 +691,14 @@ defmodule Glific.ContactsTest do
         |> Map.put(:roles, [:staff])
         |> Map.put(:upload_contacts, true)
 
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
-          }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "name,phone,Language,opt_in\ntest,+919876543210,english,2021-03-09 12:34:25\n"
+        )
       end)
 
       [organization | _] = Partners.list_organizations()
@@ -722,43 +715,6 @@ defmodule Glific.ContactsTest do
                Oban.drain_queue(queue: :contact_import_bulk, with_scheduled: true)
 
       count = Contacts.count_contacts(%{filter: %{name: "test"}})
-
-      assert count == 1
-    end
-
-    test "import_contact/3 with valid data from file updates existing contacts in the database",
-         attrs do
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
-      end)
-
-      {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
-
-      file = get_tmp_file()
-      {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
-
-      [
-        ~w(name phone Language opt_in collection),
-        ["updated", "#{contact.phone}", "english", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
-
-      [organization | _] = Partners.list_organizations()
-
-      Import.import_contacts(organization.id, %{user: user, type: :import_contact},
-        file_path: get_tmp_path()
-      )
-
-      assert_enqueued(worker: BulkImportWorker, prefix: "global")
-
-      assert %{success: 1, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
-               Oban.drain_queue(queue: :contact_import_bulk, with_scheduled: true)
-
-      count = Contacts.count_contacts(%{filter: %{name: "updated", phone: contact.phone}})
 
       assert count == 1
     end
@@ -829,18 +785,14 @@ defmodule Glific.ContactsTest do
          attrs do
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
 
-      Tesla.Mock.mock(fn
-        %{method: :post} ->
-          %Tesla.Env{
-            status: 200
-          }
+      Tesla.Mock.mock(fn %{method: :post} -> %Tesla.Env{status: 200} end)
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              "name,phone,Language,opt_in,collection\nupdated,#{contact.phone},english,2021-03-09 12:34:25,collection\n"
-          }
+      Req.Test.stub(Glific.CSV.Encoding, fn conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "name,phone,Language,opt_in,collection\nupdated,#{contact.phone},english,2021-03-09 12:34:25,collection\n"
+        )
       end)
 
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -869,24 +821,24 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
 
-      [
-        ~w(name phone Language opt_in delete),
-        ["updated", "#{contact.phone}", "english", @optin_date, 1]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in delete),
+          ["updated", "#{contact.phone}", "english", @optin_date, 1]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
 
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -908,16 +860,16 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
 
-      [
-        ~w(name phone Language opt_in delete collection),
-        ["updated", "#{contact.phone}", "english", @optin_date, 1, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in delete collection),
+          ["updated", "#{contact.phone}", "english", @optin_date, 1, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
 
@@ -925,7 +877,7 @@ defmodule Glific.ContactsTest do
         Import.import_contacts(
           organization.id,
           %{user: user, collection: "collection", type: :import_contact},
-          file_path: get_tmp_path()
+          data: data
         )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -950,25 +902,25 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
       Contacts.delete_contact(contact)
 
-      [
-        ~w(name phone Language opt_in delete),
-        ["updated", "#{contact.phone}", "english", @optin_date, 1]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone Language opt_in delete),
+          ["updated", "#{contact.phone}", "english", @optin_date, 1]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
 
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -996,12 +948,11 @@ defmodule Glific.ContactsTest do
           [optin_contact: fn _url -> {:ok, %{token: "0xFAKETOKEN_Q="}} end]
         }
       ]) do
-        file = get_tmp_file()
-
-        [~w(name phone Language opt_in)]
-        |> Enum.concat([["updated", "9989329297", "english", ""]])
-        |> CSV.encode()
-        |> Enum.each(&IO.write(file, &1))
+        data =
+          [~w(name phone Language opt_in)]
+          |> Enum.concat([["updated", "9989329297", "english", ""]])
+          |> CSV.encode()
+          |> Enum.join()
 
         [organization | _] = Partners.list_organizations()
 
@@ -1011,7 +962,7 @@ defmodule Glific.ContactsTest do
         Import.import_contacts(
           organization.id,
           %{user: user, collection: "collection", type: :import_contact},
-          file_path: get_tmp_path()
+          data: data
         )
 
         assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -1031,11 +982,10 @@ defmodule Glific.ContactsTest do
           }
       end)
 
-      file = get_tmp_file()
-
-      [~w(name phone Language opt_in), ["test", "9989329297", "english", @optin_date]]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [~w(name phone Language opt_in), ["test", "9989329297", "english", @optin_date]]
+        |> CSV.encode()
+        |> Enum.join()
 
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
 
@@ -1043,7 +993,7 @@ defmodule Glific.ContactsTest do
                Import.import_contacts(
                  999,
                  %{user: user, collection: "collection", type: :import_contact},
-                 file_path: get_tmp_path()
+                 data: data
                )
     end
 
@@ -1437,7 +1387,8 @@ defmodule Glific.ContactsTest do
       optin_time = DateTime.utc_now()
       message_id = Ecto.UUID.generate()
 
-      Contacts.contact_opted_in(%{phone: contact.phone}, organization_id, optin_time,
+      Contacts.contact_opted_in(:whatsapp, contact.phone, %{organization_id: organization_id},
+        utc_time: optin_time,
         method: "Testing",
         message_id: message_id
       )
@@ -1462,7 +1413,7 @@ defmodule Glific.ContactsTest do
 
       # if the contact is blocked he want be able to optin again
       Contacts.update_contact(contact, %{status: :blocked})
-      Contacts.contact_opted_in(%{phone: contact.phone}, organization_id, DateTime.utc_now())
+      Contacts.contact_opted_in(:whatsapp, contact.phone, %{organization_id: organization_id})
 
       {:ok, contact} =
         Repo.fetch_by(
@@ -1478,6 +1429,7 @@ defmodule Glific.ContactsTest do
       contact = contact_fixture(%{organization_id: organization_id, status: :valid})
 
       Contacts.contact_opted_out(
+        :whatsapp,
         contact.phone,
         organization_id,
         DateTime.utc_now(),
@@ -1500,7 +1452,12 @@ defmodule Glific.ContactsTest do
 
       assert history.event_meta["method"] == "OptedoutTesting"
 
-      assert Contacts.contact_opted_out("8910928313", organization_id, DateTime.utc_now()) ==
+      assert Contacts.contact_opted_out(
+               :whatsapp,
+               "8910928313",
+               organization_id,
+               DateTime.utc_now()
+             ) ==
                :error
     end
 
@@ -1512,10 +1469,6 @@ defmodule Glific.ContactsTest do
       assert "demo phone 2" == contact.name
     end
 
-    test "set_session_status/2 will return :ok if contact list is empty" do
-      assert :ok == Contacts.set_session_status([], :none)
-    end
-
     test "set_session_status/2 will set provider status of not opted in contact",
          %{organization_id: organization_id} do
       contact =
@@ -1525,9 +1478,6 @@ defmodule Glific.ContactsTest do
           optin_time: nil,
           optin_status: false
         })
-
-      {:ok, contact} = Contacts.set_session_status(contact, :none)
-      assert contact.bsp_status == :none
 
       {:ok, contact} = Contacts.set_session_status(contact, :session)
       assert contact.bsp_status == :session
@@ -1542,9 +1492,6 @@ defmodule Glific.ContactsTest do
           optin_time: DateTime.utc_now(),
           optin_status: true
         })
-
-      {:ok, contact} = Contacts.set_session_status(contact, :none)
-      assert contact.bsp_status == :hsm
 
       {:ok, contact} = Contacts.set_session_status(contact, :session)
       assert contact.bsp_status == :session_and_hsm
@@ -1565,6 +1512,136 @@ defmodule Glific.ContactsTest do
 
       updated_contact = Contacts.get_contact!(contact.id)
       assert updated_contact.bsp_status == :hsm
+    end
+
+    test "update_contact_status closes only expired sessions and mirrors them to the identity",
+         %{organization_id: organization_id} do
+      expired_at = Timex.shift(DateTime.utc_now(), hours: -25)
+
+      not_opted_in =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :session,
+          optin_time: nil,
+          optin_status: false,
+          last_message_at: expired_at
+        })
+
+      opted_in =
+        contact_fixture(%{
+          organization_id: organization_id,
+          phone: Phone.EnUs.phone(),
+          bsp_status: :session_and_hsm,
+          optin_time: expired_at,
+          optin_status: true,
+          last_message_at: expired_at
+        })
+
+      active =
+        contact_fixture(%{
+          organization_id: organization_id,
+          phone: Phone.EnUs.phone(),
+          bsp_status: :session_and_hsm,
+          optin_time: expired_at,
+          optin_status: true,
+          last_message_at: DateTime.utc_now()
+        })
+
+      Contacts.update_contact_status(organization_id, nil)
+
+      assert Contacts.get_contact!(not_opted_in.id).bsp_status == :none
+      assert Contacts.get_contact!(opted_in.id).bsp_status == :hsm
+      assert Contacts.get_contact!(active.id).bsp_status == :session_and_hsm
+      assert whatsapp_bsp_status(not_opted_in) == [:none]
+      assert whatsapp_bsp_status(opted_in) == [:hsm]
+    end
+
+    test "set_session_status/2 reopens a session closed after the contact was loaded",
+         %{organization_id: organization_id} do
+      contact =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :session_and_hsm,
+          optin_time: DateTime.utc_now(),
+          optin_status: true
+        })
+
+      # the session sweep closes it while the inbound message still holds the loaded struct
+      close_session(contact)
+
+      {:ok, returned} = Contacts.set_session_status(contact, :session)
+
+      stored = Contacts.get_contact!(contact.id)
+      assert %{bsp_status: :session_and_hsm} = stored
+      assert returned.updated_at == stored.updated_at
+      assert whatsapp_bsp_status(contact) == [:session_and_hsm]
+    end
+
+    test "set_session_status/2 takes the opt-in from the stored row",
+         %{organization_id: organization_id} do
+      contact =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :hsm,
+          optin_time: DateTime.utc_now(),
+          optin_status: true
+        })
+
+      # opted out after the inbound message loaded the contact
+      Repo.update_all(from(c in Contact, where: c.id == ^contact.id),
+        set: [optin_time: nil, optin_status: false, bsp_status: :none]
+      )
+
+      {:ok, returned} = Contacts.set_session_status(contact, :session)
+
+      assert returned.bsp_status == :session
+      assert Contacts.get_contact!(contact.id).bsp_status == :session
+    end
+
+    test "an inbound web message leaves the WhatsApp session alone",
+         %{organization_id: organization_id} do
+      contact =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :hsm,
+          optin_time: DateTime.utc_now(),
+          optin_status: true
+        })
+
+      Fixtures.message_fixture(%{
+        organization_id: organization_id,
+        sender_id: contact.id,
+        receiver_id: contact.id,
+        flow: :inbound,
+        channel: :web
+      })
+
+      assert %{bsp_status: :hsm, last_message_at: nil} = Contacts.get_contact!(contact.id)
+      assert whatsapp_bsp_status(contact) == [:hsm]
+    end
+
+    test "the inbound message insert reopens a session the sweep closed after set_session_status/2",
+         %{organization_id: organization_id} do
+      contact =
+        contact_fixture(%{
+          organization_id: organization_id,
+          bsp_status: :hsm,
+          optin_time: DateTime.utc_now(),
+          optin_status: true
+        })
+
+      {:ok, _} = Contacts.set_session_status(contact, :session)
+      close_session(contact)
+
+      Fixtures.message_fixture(%{
+        organization_id: organization_id,
+        sender_id: contact.id,
+        receiver_id: contact.id,
+        flow: :inbound
+      })
+
+      assert Contacts.get_contact!(contact.id).bsp_status == :session_and_hsm
+      assert whatsapp_bsp_status(contact) == [:session_and_hsm]
     end
 
     test "contact_blocked?/1 will check if the contact is blocked",
@@ -1743,7 +1820,6 @@ defmodule Glific.ContactsTest do
     end
 
     test "import_contact/3 should not update the language of user if not given in csv" do
-      file = get_tmp_file()
       [organization | _] = Partners.list_organizations()
 
       contact =
@@ -1752,12 +1828,13 @@ defmodule Glific.ContactsTest do
           language_id: 2
         })
 
-      [
-        ~w(name phone opt_in collection),
-        ["test", contact.phone, @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone opt_in collection),
+          ["test", contact.phone, @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
       user = Map.put(user, :roles, [:glific_admin])
@@ -1765,7 +1842,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -1781,14 +1858,14 @@ defmodule Glific.ContactsTest do
     test "import_contact/3 logs language change for a contact if language exists",
          attrs do
       {:ok, contact} = Contacts.create_contact(Map.merge(attrs, @valid_attrs_4))
-      file = get_tmp_file()
 
-      [
-        ~w(name phone language opt_in collection),
-        ["test", "#{contact.phone}", "hindi", @optin_date, "collection"]
-      ]
-      |> CSV.encode()
-      |> Enum.each(&IO.write(file, &1))
+      data =
+        [
+          ~w(name phone language opt_in collection),
+          ["test", "#{contact.phone}", "hindi", @optin_date, "collection"]
+        ]
+        |> CSV.encode()
+        |> Enum.join()
 
       [organization | _] = Partners.list_organizations()
       {:ok, user} = Repo.fetch_by(Users.User, %{name: "NGO Staff"})
@@ -1797,7 +1874,7 @@ defmodule Glific.ContactsTest do
       Import.import_contacts(
         organization.id,
         %{user: user, collection: "collection", type: :import_contact},
-        file_path: get_tmp_path()
+        data: data
       )
 
       assert_enqueued(worker: BulkImportWorker, prefix: "global")
@@ -1944,6 +2021,241 @@ defmodule Glific.ContactsTest do
       # Should still be only 1 contact, not duplicated
       count = Contacts.count_contacts(%{filter: %{phone: "919876543210"}})
       assert count == 1
+    end
+  end
+
+  describe "contacts without a phone" do
+    test "simulator_contact?/1 is false for a nil phone" do
+      refute Contacts.simulator_contact?(nil)
+    end
+
+    test "fetch_by_identity/2 refuses a nil or empty identifier without querying" do
+      assert {:error, :no_identifier} == Contacts.fetch_by_identity(:whatsapp, nil)
+      assert {:error, :no_identifier} == Contacts.fetch_by_identity(:whatsapp, "")
+    end
+
+    test "fetch_by_identity/2 finds a WhatsApp contact by phone", %{
+      organization_id: organization_id
+    } do
+      contact = Fixtures.contact_fixture(%{organization_id: organization_id})
+
+      assert {:ok, %Contact{id: id}} = Contacts.fetch_by_identity(:whatsapp, contact.phone)
+      assert id == contact.id
+      assert {:error, :not_found} == Contacts.fetch_by_identity(:whatsapp, "919999900000")
+    end
+
+    test "fetch_by_identity/2 only finds contacts in the current organization", %{
+      organization_id: organization_id
+    } do
+      contact = Fixtures.contact_fixture(%{organization_id: organization_id})
+      other_organization = Fixtures.organization_fixture()
+
+      Repo.put_organization_id(other_organization.id)
+      assert {:error, :not_found} == Contacts.fetch_by_identity(:whatsapp, contact.phone)
+
+      Repo.put_organization_id(organization_id)
+      assert {:ok, %Contact{}} = Contacts.fetch_by_identity(:whatsapp, contact.phone)
+    end
+
+    test "whatsapp_phone/1 returns the phone only when there is one" do
+      assert {:ok, "919876543211"} == Contacts.whatsapp_phone(%Contact{phone: "919876543211"})
+      assert {:error, :no_phone} == Contacts.whatsapp_phone(%Contact{phone: nil})
+      assert {:error, :no_phone} == Contacts.whatsapp_phone(%Contact{phone: ""})
+    end
+
+    test "maybe_create_contact/1 never resolves a nil phone to an existing contact",
+         %{organization_id: organization_id} do
+      Fixtures.contact_fixture(%{organization_id: organization_id})
+
+      for phone <- [nil, ""] do
+        assert {:error, %Ecto.Changeset{} = changeset} =
+                 Contacts.maybe_create_contact(%{phone: phone, organization_id: organization_id})
+
+        assert %{phone: ["can't be blank"]} = errors_on(changeset)
+      end
+
+      assert {:error, %Ecto.Changeset{}} =
+               Contacts.maybe_create_contact(%{organization_id: organization_id})
+    end
+
+    test "maybe_update_contact/1 reports a missing phone" do
+      assert {:error, "Phone number is missing"} ==
+               Contacts.maybe_update_contact(%{phone: nil, name: "x"})
+    end
+
+    test "contact_opted_in/4 and contact_opted_out/5 refuse a nil phone",
+         %{organization_id: organization_id} do
+      now = DateTime.utc_now()
+
+      assert {:error, %Ecto.Changeset{}} =
+               Contacts.contact_opted_in(:whatsapp, nil, %{organization_id: organization_id},
+                 utc_time: now
+               )
+
+      assert :error == Contacts.contact_opted_out(:whatsapp, nil, organization_id, now)
+    end
+
+    test "optin_contact/1 refuses a contact without a phone", %{organization_id: organization_id} do
+      assert {:error, "Contact has no WhatsApp number."} ==
+               Contacts.optin_contact(%{phone: nil, organization_id: organization_id})
+    end
+
+    test "can_send_message_to? refuses WhatsApp sends, and web sends until opted in on web",
+         %{organization_id: organization_id} do
+      contact = %Contact{
+        phone: nil,
+        status: :valid,
+        bsp_status: :session_and_hsm,
+        optin_time: DateTime.utc_now(),
+        last_message_at: DateTime.utc_now(),
+        organization_id: organization_id
+      }
+
+      no_number = {:error, "Contact has no WhatsApp number."}
+
+      assert no_number == Contacts.can_send_message_to?(contact)
+      assert no_number == Contacts.can_send_message_to?(contact, true)
+      assert no_number == Contacts.can_send_message_to?(contact, true, %{is_optin_flow: true})
+      assert no_number == Contacts.can_send_message_to?(contact, false, %{is_optin_flow: true})
+
+      assert no_number ==
+               Contacts.can_send_message_to?(contact, true, %{is_web_channel_otp: true})
+
+      assert {:error, "Contact has not opted in on the web channel."} ==
+               Contacts.can_send_message_to?(contact, false, %{channel: :web})
+
+      web_contact =
+        %{organization_id: organization_id}
+        |> Fixtures.contact_without_phone_fixture()
+        |> Fixtures.opt_in_to_web()
+
+      assert {:ok, nil} == Contacts.can_send_message_to?(web_contact, false, %{channel: :web})
+    end
+
+    test "contact_blocked?/1 does not consult client block rules without a phone" do
+      refute Contacts.contact_blocked?(%Contact{phone: nil, status: :valid, organization_id: 1})
+      assert Contacts.contact_blocked?(%Contact{phone: nil, status: :blocked, organization_id: 1})
+    end
+
+    test "get_contact_by_phone!/1 raises a clear error for a nil phone" do
+      assert_raise ArgumentError, ~r/phone number is required/, fn ->
+        Contacts.get_contact_by_phone!(nil)
+      end
+    end
+
+    test "file_key/1 is the phone, or the contact id when there is no phone" do
+      assert "919876543211" == Contacts.file_key(%Contact{id: 7, phone: "919876543211"})
+      assert "contact-7" == Contacts.file_key(%Contact{id: 7, phone: nil})
+      assert "contact-7" == Contacts.file_key(%Contact{id: 7, phone: ""})
+    end
+
+    test "populate_masked_phone/1 leaves masked_phone nil when there is no phone" do
+      assert %Contact{masked_phone: nil} = Contact.populate_masked_phone(%Contact{phone: nil})
+    end
+
+    test "several contacts without phone can exist in one organization", %{
+      organization_id: organization_id
+    } do
+      first = Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+      second = Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+
+      assert [nil, nil] == Enum.map([first, second], &Repo.reload!(&1).phone)
+    end
+
+    test "a phone-less contact can be updated, blocked and deleted", %{
+      organization_id: organization_id
+    } do
+      contact = Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+
+      assert {:ok, %Contact{name: "Ravi", phone: nil}} =
+               Contacts.update_contact(contact, %{name: "Ravi"})
+
+      assert {:ok, %Contact{status: :blocked}} =
+               Contacts.update_contact(contact, %{status: :blocked})
+
+      assert {:ok, _} = Contacts.delete_contact(Repo.reload!(contact))
+    end
+
+    test "are listed and found by name, with no phone or masked phone",
+         %{organization_id: organization_id} do
+      contact = Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+
+      assert [%Contact{phone: nil} = found] =
+               Contacts.list_contacts(%{filter: %{name: contact.name}})
+
+      assert found.id == contact.id
+      assert %Contact{masked_phone: nil} = Contact.populate_masked_phone(found)
+    end
+
+    test "can be given a phone later", %{organization_id: organization_id} do
+      contact = Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+
+      assert {:ok, %Contact{phone: "919876543299"}} =
+               Contacts.update_contact(contact, %{phone: "919876543299"})
+    end
+
+    test "a contact's phone can be changed but not removed", %{organization_id: organization_id} do
+      contact = Fixtures.contact_fixture(%{organization_id: organization_id})
+
+      for phone <- [nil, ""] do
+        assert {:error, changeset} = Contacts.update_contact(contact, %{phone: phone})
+        assert %{phone: ["can't be removed once set"]} = errors_on(changeset)
+      end
+
+      assert {:ok, %Contact{phone: "919876543298"}} =
+               Contacts.update_contact(contact, %{phone: "919876543298"})
+    end
+
+    test "a new WhatsApp contact needs a phone, a new contact on the web channel doesn't", %{
+      organization_id: organization_id
+    } do
+      attrs = %{name: "No phone", language_id: 1, organization_id: organization_id}
+
+      assert %{phone: ["can't be blank"]} =
+               %Contact{} |> Contact.changeset(attrs) |> errors_on()
+
+      assert {:ok, %Contact{phone: nil}} =
+               attrs |> Contacts.new_contact_changeset(:web) |> Repo.insert()
+    end
+
+    test "create_contact/1 still requires a phone", %{organization_id: organization_id} do
+      assert {:error, changeset} =
+               Contacts.create_contact(%{name: "No phone", organization_id: organization_id})
+
+      assert %{phone: ["can't be blank"]} = errors_on(changeset)
+    end
+
+    test "upsert/1 refuses a missing phone instead of inserting a contact without one",
+         %{organization_id: organization_id} do
+      assert_raise Ecto.InvalidChangesetError, fn ->
+        Contacts.upsert(%{name: "No phone", organization_id: organization_id})
+      end
+    end
+
+    test "upsert/1 still matches an existing contact on phone", %{
+      organization_id: organization_id
+    } do
+      contact = Fixtures.contact_fixture(%{organization_id: organization_id})
+
+      assert {:ok, %Contact{id: id}} =
+               Contacts.upsert(%{
+                 phone: contact.phone,
+                 name: "Renamed",
+                 organization_id: organization_id
+               })
+
+      assert id == contact.id
+    end
+
+    test "maybe_create_contact/1 refuses a nil phone rather than resolving to one of them",
+         %{organization_id: organization_id} do
+      contact = Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+      Fixtures.contact_without_phone_fixture(%{organization_id: organization_id})
+
+      assert {:error, %Ecto.Changeset{}} =
+               Contacts.maybe_create_contact(%{phone: nil, organization_id: organization_id})
+
+      assert [] == Glific.Messages.list_messages(%{filter: %{contact_id: contact.id}})
     end
   end
 end

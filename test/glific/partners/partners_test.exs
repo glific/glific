@@ -6,6 +6,7 @@ defmodule Glific.PartnersTest do
   import Swoosh.TestAssertions
 
   alias Glific.{
+    Caches,
     Communications.Mailer,
     Fixtures,
     Mails.MailLog,
@@ -70,7 +71,7 @@ defmodule Glific.PartnersTest do
 
     test "list_providers/0 returns all providers" do
       _provider = provider_fixture()
-      assert length(Partners.list_providers()) >= 1
+      assert [_ | _] = Partners.list_providers()
     end
 
     test "list_providers/1 with multiple provider filteres" do
@@ -146,6 +147,7 @@ defmodule Glific.PartnersTest do
 
     test "set business profile" do
       org = SeedsDev.seed_organizations()
+      Fixtures.set_bsp_partner_tokens(org.id)
 
       Tesla.Mock.mock(fn
         %{method: :put} ->
@@ -161,6 +163,7 @@ defmodule Glific.PartnersTest do
 
     test "enable template messaging for an app" do
       org = SeedsDev.seed_organizations()
+      Fixtures.set_bsp_partner_tokens(org.id)
 
       Tesla.Mock.mock(fn
         %{method: :put} ->
@@ -172,54 +175,6 @@ defmodule Glific.PartnersTest do
 
       {:ok, result} = PartnerAPI.enable_template_messaging(org.id)
       assert %{"status" => "success"} == result
-    end
-
-    test "successfully fetches HSM templates" do
-      org = SeedsDev.seed_organizations()
-
-      Tesla.Mock.mock(fn
-        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
-          %Tesla.Env{
-            status: 200,
-            body:
-              Jason.encode!(%{
-                status: "success",
-                data: %{
-                  token: "sk_test_partner_token"
-                }
-              })
-          }
-
-        %{method: :get, url: url} ->
-          cond do
-            String.contains?(url, "/token") ->
-              %Tesla.Env{
-                status: 200,
-                body:
-                  Jason.encode!(%{
-                    partner_app_token: "sk_test_partner_app_token"
-                  })
-              }
-
-            String.contains?(url, "/templates") ->
-              %Tesla.Env{
-                status: 200,
-                body:
-                  Jason.encode!(%{
-                    status: "success",
-                    templates: []
-                  })
-              }
-
-            true ->
-              raise "Unexpected GET request to: #{url}"
-          end
-      end)
-
-      {:ok, response} = PartnerAPI.get_templates(org.id)
-      decoded_body = Jason.decode!(response.body)
-
-      assert decoded_body["status"] == "success"
     end
 
     test "recharge_partner/2 should transfer balance from ISV partner to app" do
@@ -265,6 +220,206 @@ defmodule Glific.PartnersTest do
     test "ensure that creating providers with same name give an error" do
       provider_fixture(@valid_attrs)
       assert {:error, %Ecto.Changeset{}} = Partners.create_provider(@valid_attrs)
+    end
+  end
+
+  describe "get_templates/1" do
+    test "fetches every page until a short page" do
+      org = SeedsDev.seed_organizations()
+      test_pid = self()
+
+      mock_template_pages(fn page_no ->
+        send(test_pid, {:template_page, page_no})
+
+        case page_no do
+          1 -> template_page_response(1..100)
+          2 -> template_page_response(101..200)
+          3 -> template_page_response(201..203)
+        end
+      end)
+
+      assert {:ok, templates} = PartnerAPI.get_templates(org.id)
+      assert length(templates) == 203
+      assert Enum.map(templates, & &1["id"]) == Enum.map(1..203, &"template-#{&1}")
+      assert_received {:template_page, 1}
+      assert_received {:template_page, 2}
+      assert_received {:template_page, 3}
+      refute_received {:template_page, 4}
+    end
+
+    test "stops on an empty page when the last page is full" do
+      org = SeedsDev.seed_organizations()
+
+      mock_template_pages(fn
+        1 -> template_page_response(1..100)
+        2 -> template_page_response([])
+      end)
+
+      assert {:ok, templates} = PartnerAPI.get_templates(org.id)
+      assert length(templates) == 100
+    end
+
+    test "drops templates repeated across pages" do
+      org = SeedsDev.seed_organizations()
+
+      mock_template_pages(fn
+        1 -> template_page_response(1..100)
+        2 -> template_page_response([100, 101])
+      end)
+
+      assert {:ok, templates} = PartnerAPI.get_templates(org.id)
+      assert length(templates) == 101
+    end
+
+    test "fails when a page after the first fails" do
+      org = SeedsDev.seed_organizations()
+
+      mock_template_pages(fn
+        1 -> template_page_response(1..100)
+        2 -> %Tesla.Env{status: 500, body: Jason.encode!(%{status: "error"})}
+      end)
+
+      assert {:error, message} = PartnerAPI.get_templates(org.id)
+      assert message =~ "Fetching templates page 2 failed"
+    end
+
+    test "fails when a page has no template list" do
+      org = SeedsDev.seed_organizations()
+
+      mock_template_pages(fn 1 -> %Tesla.Env{status: 200, body: Jason.encode!(%{})} end)
+
+      assert {:error, "Invalid templates response for page 1"} =
+               PartnerAPI.get_templates(org.id)
+    end
+
+    test "retries a rate limited page once" do
+      org = SeedsDev.seed_organizations()
+      {:ok, attempts} = Agent.start_link(fn -> 0 end)
+
+      mock_template_pages(fn 1 ->
+        case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+          0 ->
+            %Tesla.Env{
+              status: 429,
+              headers: [{"X-Rate-Limit-Retry-After-Seconds", "0"}],
+              body: Jason.encode!(%{status: "error"})
+            }
+
+          _ ->
+            template_page_response(1..3)
+        end
+      end)
+
+      assert {:ok, templates} = PartnerAPI.get_templates(org.id)
+      assert length(templates) == 3
+      assert Agent.get(attempts, & &1) == 2
+    end
+
+    test "waits one second before retrying a rate limited page without a retry header" do
+      org = SeedsDev.seed_organizations()
+      {:ok, attempts} = Agent.start_link(fn -> 0 end)
+
+      mock_template_pages(fn 1 ->
+        case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+          0 ->
+            %Tesla.Env{
+              status: 429,
+              headers: [{"content-type", "application/json"}],
+              body: Jason.encode!(%{status: "error"})
+            }
+
+          _ ->
+            template_page_response(1..3)
+        end
+      end)
+
+      {elapsed_microseconds, result} = :timer.tc(fn -> PartnerAPI.get_templates(org.id) end)
+
+      assert {:ok, templates} = result
+      assert length(templates) == 3
+      assert Agent.get(attempts, & &1) == 2
+      assert elapsed_microseconds >= :timer.seconds(1) * 1000
+    end
+
+    test "fails when a page is rate limited twice" do
+      org = SeedsDev.seed_organizations()
+
+      mock_template_pages(fn 1 ->
+        %Tesla.Env{
+          status: 429,
+          headers: [{"x-rate-limit-retry-after-seconds", "0"}],
+          body: Jason.encode!(%{status: "error"})
+        }
+      end)
+
+      assert {:error, message} = PartnerAPI.get_templates(org.id)
+      assert message =~ "Fetching templates page 1 failed"
+    end
+
+    test "fails when every page is full up to the page limit" do
+      org = SeedsDev.seed_organizations()
+      full_page = template_page_response(1..100)
+
+      mock_template_pages(fn _page_no -> full_page end)
+
+      assert {:error, "Template list has more than 100 pages"} = PartnerAPI.get_templates(org.id)
+    end
+  end
+
+  describe "fetch_gupshup_app_details/1" do
+    test "pages through apps until the exact name is found" do
+      test_pid = self()
+
+      mock_partner_apps(fn params ->
+        send(test_pid, {:partner_apps_params, params})
+
+        case params["page"] do
+          "1" -> partner_apps_response(["glific app staging"], 2)
+          "2" -> partner_apps_response(["glific app"], 2)
+        end
+      end)
+
+      assert %{"name" => "glific app", "id" => "glific app-id"} =
+               PartnerAPI.fetch_gupshup_app_details(app_name: "glific app")
+
+      assert_received {:partner_apps_params,
+                       %{"page" => "1", "pageSize" => "100", "searchTerm" => "glific app"}}
+
+      assert_received {:partner_apps_params, %{"page" => "2"}}
+    end
+
+    test "rejects an app name with only partial matches" do
+      mock_partner_apps(fn %{"page" => "1"} ->
+        partner_apps_response(["glific app staging"], 1)
+      end)
+
+      assert "Invalid Gupshup App" == PartnerAPI.fetch_gupshup_app_details(app_name: "glific app")
+    end
+
+    test "stops when the response has no page count" do
+      mock_partner_apps(fn %{"page" => "1"} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{partnerAppsList: [%{"name" => "glific app staging"}]})
+        }
+      end)
+
+      assert "Invalid Gupshup App" == PartnerAPI.fetch_gupshup_app_details(app_name: "glific app")
+    end
+
+    test "rejects a response without an app list" do
+      mock_partner_apps(fn %{"page" => "1"} ->
+        %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}
+      end)
+
+      assert "Invalid Gupshup App" == PartnerAPI.fetch_gupshup_app_details(app_name: "glific app")
+    end
+
+    test "reports a failed app lookup" do
+      mock_partner_apps(fn _params -> %Tesla.Env{status: 500, body: "error"} end)
+
+      assert "Fetching app details failed, please double check App name and API key are correct" ==
+               PartnerAPI.fetch_gupshup_app_details(app_name: "glific app")
     end
   end
 
@@ -328,7 +483,7 @@ defmodule Glific.PartnersTest do
 
     test "list_organizations/0 returns all organizations" do
       _organization = Fixtures.organization_fixture()
-      assert length(Partners.list_organizations()) >= 1
+      assert [_ | _] = Partners.list_organizations()
     end
 
     test "count_organizations/0 returns count of all organizations" do
@@ -960,6 +1115,53 @@ defmodule Glific.PartnersTest do
       assert credential.secrets == valid_update_attrs.secrets
     end
 
+    test "update_credential/2 for google_cloud_storage saves without changing bucket settings",
+         %{organization_id: organization_id} = _attrs do
+      {:ok, credential} =
+        Partners.create_credential(%{
+          shortcode: "google_cloud_storage",
+          secrets: %{
+            "bucket" => "old-bucket",
+            "service_account" => Jason.encode!(%{"client_email" => "gcs@example.com"})
+          },
+          is_active: true,
+          organization_id: organization_id
+        })
+
+      Tesla.Mock.mock(fn %{method: :patch} -> flunk("saving GCS settings patched the bucket") end)
+
+      updated_secrets = %{
+        "bucket" => "new-bucket",
+        "service_account" => Jason.encode!(%{"client_email" => "gcs@example.com"})
+      }
+
+      assert {:ok, %Credential{} = updated_credential} =
+               Partners.update_credential(credential, %{secrets: updated_secrets})
+
+      assert updated_credential.secrets == updated_secrets
+    end
+
+    test "update_credential/2 for google_cloud_storage drops the cached access token",
+         %{organization_id: organization_id} = _attrs do
+      {:ok, credential} =
+        Partners.create_credential(%{
+          shortcode: "google_cloud_storage",
+          secrets: %{"bucket" => "bucket", "service_account" => "{}"},
+          is_active: true,
+          organization_id: organization_id
+        })
+
+      Caches.set(organization_id, {:provider_token, "google_cloud_storage"}, "old-token")
+
+      assert {:ok, %Credential{}} =
+               Partners.update_credential(credential, %{
+                 secrets: %{"bucket" => "bucket", "service_account" => "{}"}
+               })
+
+      assert {:ok, false} =
+               Caches.get(organization_id, {:provider_token, "google_cloud_storage"})
+    end
+
     test "update_credential/2 for gupshup enterprise should update credentials",
          %{organization_id: organization_id} = _attrs do
       {:ok, provider} = Repo.fetch_by(Provider, %{shortcode: "gupshup_enterprise"})
@@ -981,6 +1183,8 @@ defmodule Glific.PartnersTest do
 
     test "update_credential/2 for gupshup should update credentials and apply gupshup settings",
          %{organization_id: organization_id} = _attrs do
+      test_pid = self()
+
       Tesla.Mock.mock(fn
         %{method: :get, url: "https://partner.gupshup.io/partner/app/some_id/token"} ->
           {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{success: true})}}
@@ -1014,8 +1218,13 @@ defmodule Glific.PartnersTest do
         %{method: :put, url: "https://partner.gupshup.io/partner/app/some_id/appPreference"} ->
           {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{success: true})}}
 
-        # Validates that the subscription is set
-        %{method: :post, url: "https://partner.gupshup.io/partner/app/some_id/subscription"} ->
+        # Validates that the subscriptions are set
+        %{
+          method: :post,
+          url: "https://partner.gupshup.io/partner/app/some_id/subscription",
+          body: body
+        } ->
+          send(test_pid, {:subscription, URI.decode_query(body)})
           {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}}
       end)
 
@@ -1035,6 +1244,66 @@ defmodule Glific.PartnersTest do
       assert "some_app" == updated_credential.secrets["app_name"]
       assert "some_id" == updated_credential.secrets["app_id"]
       assert "some_key" == updated_credential.secrets["api_key"]
+
+      assert_received {:subscription, %{"version" => "2"}}
+
+      assert_received {:subscription,
+                       %{
+                         "version" => "3",
+                         "modes" => "FLOW_MESSAGE",
+                         "tag" => "whatsapp_forms_webhook_" <> _
+                       }}
+    end
+
+    test "update_credential/2 for gupshup sets the form reply subscription even when an earlier step fails",
+         %{organization_id: organization_id} = _attrs do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn
+        %{method: :get, url: "https://partner.gupshup.io/partner/app/some_id/token"} ->
+          {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{success: true})}}
+
+        %{method: :get, url: "https://partner.gupshup.io/partner/app/some_id/details"} ->
+          {:ok,
+           %Tesla.Env{
+             status: 200,
+             body: Jason.encode!(%{appDetails: %{name: "some_app", id: "some_id"}})
+           }}
+
+        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+          {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{success: true})}}
+
+        # The OTP template already exists, so the steps inside the try stop here
+        %{method: :post, url: "https://partner.gupshup.io/partner/app/some_id/templates"} ->
+          {:ok, %Tesla.Env{status: 400, body: Jason.encode!(%{status: "error"})}}
+
+        %{
+          method: :post,
+          url: "https://partner.gupshup.io/partner/app/some_id/subscription",
+          body: body
+        } ->
+          send(test_pid, {:subscription, URI.decode_query(body)})
+          {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}}
+      end)
+
+      {:ok, provider} = Repo.fetch_by(Provider, %{shortcode: "gupshup"})
+
+      assert {:ok, %Credential{} = credential} =
+               Repo.fetch_by(Credential, %{provider_id: provider.id})
+
+      valid_update_attrs = %{
+        keys: %{},
+        shortcode: provider.shortcode,
+        secrets: %{"app_name" => "some_app", "api_key" => "some_key", "app_id" => "some_id"},
+        organization_id: organization_id
+      }
+
+      with_mock Appsignal, [:passthrough], send_error: fn _, _, _ -> nil end do
+        assert {:ok, _credential} = Partners.update_credential(credential, valid_update_attrs)
+      end
+
+      assert_received {:subscription, %{"version" => "3", "modes" => "FLOW_MESSAGE"}}
+      refute_received {:subscription, %{"version" => "2"}}
     end
 
     test "update_credential/2 for gupshup with mismatched App Name and App ID should give proper error" <>
@@ -2007,53 +2276,90 @@ defmodule Glific.PartnersTest do
   end
 
   describe "get_resource_local_path/2" do
-    test "successfull file download to local" do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "sample data"
-          }
-      end)
+    test "downloads to a unique file in the temp dir" do
+      Glific.PublicHttpStub.respond(200, "sample data")
+      url = "https://example.com/sample.png"
 
-      assert {:ok, "template-asset-sample.png"} =
-               PartnerAPI.get_resource_local_path("sample.png", "sample")
+      assert {:ok, first_path} = PartnerAPI.get_resource_local_path(url, "sample")
+      assert {:ok, second_path} = PartnerAPI.get_resource_local_path(url, "sample")
 
-      File.rm("template-asset-sample.png")
+      assert Path.dirname(first_path) == Path.expand(System.tmp_dir!())
+      assert Path.extname(first_path) == ".png"
+      assert File.read!(first_path) == "sample data"
+      refute first_path == second_path
+
+      File.rm(first_path)
+      File.rm(second_path)
     end
 
     test "file download to local failed" do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          {:error, "error"}
-      end)
+      Req.Test.stub(Glific.PublicHttp, &Req.Test.transport_error(&1, :econnrefused))
 
-      assert {:error, _} = PartnerAPI.get_resource_local_path("sample.png", "sample")
-    end
-  end
-
-  describe "delete_local_resource/1" do
-    test "successfull file delete from local" do
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: "sample data"
-          }
-      end)
-
-      assert {:ok, "template-asset-sample.png"} =
-               PartnerAPI.get_resource_local_path("sample.png", "sample")
-
-      assert :ok = PartnerAPI.delete_local_resource("sample.png", "sample")
+      assert {:error, "Could not download the template media" <> _} =
+               PartnerAPI.get_resource_local_path("https://example.com/sample.png", "sample")
     end
 
-    test "local file deletion failed" do
-      assert {:error, :enoent} = PartnerAPI.delete_local_resource("sample2.png", "sample2")
+    test "refuses template media on an internal address" do
+      Req.Test.stub(Glific.PublicHttp, fn _conn -> flunk("an internal URL was fetched") end)
+
+      assert {:error, "Could not download the template media" <> _} =
+               PartnerAPI.get_resource_local_path(
+                 "http://169.254.169.254/latest/meta-data/x.png",
+                 "sample"
+               )
+    end
+
+    test "returns an error and writes no file when the download is not successful" do
+      Glific.PublicHttpStub.respond(404, "<Error><Code>NoSuchKey</Code></Error>")
+
+      assert {:error, "Could not download the template media, status 404"} =
+               PartnerAPI.get_resource_local_path("https://example.com/sample.png", "no_file")
+
+      assert Path.wildcard(Path.join(System.tmp_dir!(), "template-asset-no_file-*")) == []
+    end
+
+    test "follows a redirect to the media" do
+      Req.Test.stub(Glific.PublicHttp, fn
+        %{host: "example.com", request_path: "/moved.png"} = conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "https://cdn.example.com/media.png")
+          |> Plug.Conn.send_resp(302, "")
+
+        %{host: "cdn.example.com", request_path: "/media.png"} = conn ->
+          Plug.Conn.send_resp(conn, 200, "sample data")
+      end)
+
+      assert {:ok, path} =
+               PartnerAPI.get_resource_local_path("https://example.com/moved.png", "sample")
+
+      assert File.read!(path) == "sample data"
+      File.rm(path)
+    end
+
+    test "encodes spaces and non-ASCII characters in the url, but not existing escapes" do
+      Req.Test.stub(Glific.PublicHttp, fn conn ->
+        send(self(), {:requested_url, Plug.Conn.request_url(conn)})
+        Plug.Conn.send_resp(conn, 200, "sample data")
+      end)
+
+      assert {:ok, path} =
+               PartnerAPI.get_resource_local_path(
+                 "https://storage.googleapis.com/bucket/outbound/SAAS Admin/अंकित/a%20b.mp4",
+                 "sample"
+               )
+
+      assert_received {:requested_url,
+                       "https://storage.googleapis.com/bucket/outbound/SAAS%20Admin/%E0%A4%85%E0%A4%82%E0%A4%95%E0%A4%BF%E0%A4%A4/a%20b.mp4"}
+
+      File.rm(path)
     end
   end
 
   describe "test gupshup error handling on applying for template/3" do
+    setup do
+      Fixtures.set_bsp_partner_tokens()
+    end
+
     test "successfull gupshup error handling for HSM template" do
       Tesla.Mock.mock(fn
         %{method: :post} ->
@@ -2071,6 +2377,10 @@ defmodule Glific.PartnersTest do
   end
 
   describe "test sucessful response on the api: applying for template/3" do
+    setup do
+      Fixtures.set_bsp_partner_tokens()
+    end
+
     test "successfull response for applying for HSM template" do
       Tesla.Mock.mock(fn
         %{method: :get} ->
@@ -2236,6 +2546,112 @@ defmodule Glific.PartnersTest do
              } = data
     end
 
+    test "set_whatsapp_forms_subscription/1 subscribes the app to form replies over V3" do
+      org = SeedsDev.seed_organizations()
+      test_pid = self()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+          %Tesla.Env{status: 200, body: JSON.encode!(%{"token" => "token"})}
+
+        %{method: :post, body: body} ->
+          send(test_pid, {:subscription, URI.decode_query(body)})
+          %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{partner_app_token: "sk_test_partner_app_token"})
+          }
+      end)
+
+      assert :ok == PartnerAPI.set_whatsapp_forms_subscription(org.id)
+
+      shortcode = org.shortcode
+
+      assert_received {:subscription,
+                       %{
+                         "version" => "3",
+                         "modes" => "FLOW_MESSAGE",
+                         "tag" => "whatsapp_forms_webhook_" <> ^shortcode
+                       }}
+    end
+
+    test "set_whatsapp_forms_subscription/1 treats an existing subscription as success" do
+      org = SeedsDev.seed_organizations()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+          %Tesla.Env{status: 200, body: JSON.encode!(%{"token" => "token"})}
+
+        %{method: :post} ->
+          %Tesla.Env{status: 400, body: "Duplicate component tag"}
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{partner_app_token: "sk_test_partner_app_token"})
+          }
+      end)
+
+      with_mock Appsignal, [:passthrough], send_error: fn _, _, _ -> nil end do
+        assert :ok == PartnerAPI.set_whatsapp_forms_subscription(org.id)
+        refute called(Appsignal.send_error(:_, :_, :_))
+      end
+    end
+
+    test "set_whatsapp_forms_subscription/1 reports a failure to AppSignal" do
+      org = SeedsDev.seed_organizations()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+          %Tesla.Env{status: 200, body: JSON.encode!(%{"token" => "token"})}
+
+        %{method: :post} ->
+          %Tesla.Env{status: 400, body: "Invalid mode"}
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{partner_app_token: "sk_test_partner_app_token"})
+          }
+      end)
+
+      with_mock Appsignal, [:passthrough], send_error: fn _, _, _ -> nil end do
+        assert {:error, message} = PartnerAPI.set_whatsapp_forms_subscription(org.id)
+
+        assert message ==
+                 "Failed to set the WhatsApp Forms webhook subscription for org #{org.id}: \"Invalid mode\""
+
+        assert called(Appsignal.send_error(:error, message, :_))
+      end
+    end
+
+    test "set_whatsapp_forms_subscription/1 reports a server error to AppSignal" do
+      org = SeedsDev.seed_organizations()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+          %Tesla.Env{status: 200, body: JSON.encode!(%{"token" => "token"})}
+
+        %{method: :post} ->
+          %Tesla.Env{status: 500, body: "Internal Server Error"}
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{partner_app_token: "sk_test_partner_app_token"})
+          }
+      end)
+
+      with_mock Appsignal, [:passthrough], send_error: fn _, _, _ -> nil end do
+        assert {:error, "Failed to set the WhatsApp Forms webhook subscription for org " <> _} =
+                 PartnerAPI.set_whatsapp_forms_subscription(org.id)
+
+        assert called(Appsignal.send_error(:error, :_, :_))
+      end
+    end
+
     test "enable webhook subscription for an app, duplicate webhook error", state do
       org = SeedsDev.seed_organizations()
 
@@ -2245,5 +2661,165 @@ defmodule Glific.PartnersTest do
       assert body ==
                JSON.encode!(state.error)
     end
+  end
+
+  defp mock_template_pages(page_response) do
+    Tesla.Mock.mock(fn
+      %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{status: "success", data: %{token: "sk_test_partner_token"}})
+        }
+
+      %{method: :get, url: url, query: query} ->
+        cond do
+          String.ends_with?(url, "/token") ->
+            %Tesla.Env{
+              status: 200,
+              body: Jason.encode!(%{token: %{token: "sk_test_partner_app_token"}})
+            }
+
+          String.ends_with?(url, "/template/list") ->
+            assert query[:pageSize] == 100
+            page_response.(query[:pageNo])
+
+          true ->
+            raise "Unexpected GET request to: #{url}"
+        end
+    end)
+  end
+
+  defp template_page_response(template_numbers) do
+    templates =
+      Enum.map(template_numbers, fn number ->
+        %{"id" => "template-#{number}", "elementName" => "template_#{number}"}
+      end)
+
+    %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success", templates: templates})}
+  end
+
+  defp mock_partner_apps(page_response) do
+    Tesla.Mock.mock(fn
+      %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{status: "success", data: %{token: "sk_test_partner_token"}})
+        }
+
+      %{method: :get, url: "https://partner.gupshup.io/partner/account/api/partnerApps?" <> query} ->
+        query
+        |> URI.decode_query()
+        |> page_response.()
+    end)
+  end
+
+  defp partner_apps_response(app_names, total_pages) do
+    apps = Enum.map(app_names, &%{"name" => &1, "id" => "#{&1}-id"})
+
+    %Tesla.Env{
+      status: 200,
+      body:
+        Jason.encode!(%{
+          status: "success",
+          partnerAppsList: apps,
+          totalPages: total_pages
+        })
+    }
+  end
+
+  describe "gupshup app token" do
+    setup %{organization_id: organization_id} do
+      organization = Partners.get_organization!(organization_id)
+      on_exit(fn -> clear_organization_cache(organization) end)
+      {:ok, credential} = gupshup_credential(organization_id)
+      %{credential: credential}
+    end
+
+    test "put_gupshup_app_token/2 stores the token and keeps the other secrets",
+         %{organization_id: organization_id, credential: credential} do
+      assert {:ok, updated} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+
+      assert updated.secrets["app_token"] == "stored-app-token"
+
+      assert Map.delete(updated.secrets, "app_token") ==
+               Map.delete(credential.secrets, "app_token")
+
+      assert Partners.organization(organization_id).services["bsp"].secrets["app_token"] ==
+               "stored-app-token"
+    end
+
+    test "put_gupshup_app_token/2 replaces a cached app token",
+         %{organization_id: organization_id} do
+      on_exit(fn -> Caches.remove(organization_id, ["partner_app_token"]) end)
+      Caches.set(organization_id, "partner_app_token", "old-app-token")
+
+      {:ok, _} = Partners.put_gupshup_app_token(organization_id, "new-app-token")
+
+      assert {:ok, %{partner_app_token: "new-app-token"}} =
+               PartnerAPI.get_app_token(organization_id)
+    end
+
+    test "update_credential/2 keeps the stored app token when the app id is unchanged",
+         %{organization_id: organization_id, credential: credential} do
+      mock_gupshup_settings(credential.secrets["app_id"], credential.secrets["app_name"])
+      {:ok, credential} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+
+      secrets = Map.delete(credential.secrets, "app_token")
+
+      assert {:ok, updated} =
+               Partners.update_credential(credential, %{
+                 secrets: secrets,
+                 organization_id: organization_id
+               })
+
+      assert updated.secrets["app_token"] == "stored-app-token"
+    end
+
+    test "update_credential/2 drops the stored app token when the app id changes",
+         %{organization_id: organization_id, credential: credential} do
+      mock_gupshup_settings("new_app_id", credential.secrets["app_name"])
+      {:ok, credential} = Partners.put_gupshup_app_token(organization_id, "stored-app-token")
+
+      secrets =
+        credential.secrets
+        |> Map.delete("app_token")
+        |> Map.put("app_id", "new_app_id")
+
+      assert {:ok, updated} =
+               Partners.update_credential(credential, %{
+                 secrets: secrets,
+                 organization_id: organization_id
+               })
+
+      refute Map.has_key?(updated.secrets, "app_token")
+    end
+  end
+
+  defp gupshup_credential(organization_id),
+    do: Partners.get_credential(%{organization_id: organization_id, shortcode: "gupshup"})
+
+  # on_exit runs outside the sandbox, so clear the cached organization without touching the DB.
+  defp clear_organization_cache(organization) do
+    Caches.remove(0, [
+      {:organization, organization.id},
+      {:organization, organization.shortcode},
+      "organization_services"
+    ])
+  end
+
+  defp mock_gupshup_settings(app_id, app_name) do
+    details_url = "https://partner.gupshup.io/partner/app/#{app_id}/details"
+
+    Tesla.Mock.mock(fn
+      %{method: :get, url: ^details_url} ->
+        {:ok,
+         %Tesla.Env{
+           status: 200,
+           body: Jason.encode!(%{appDetails: %{name: app_name, id: app_id}})
+         }}
+
+      _ ->
+        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{status: "success"})}}
+    end)
   end
 end

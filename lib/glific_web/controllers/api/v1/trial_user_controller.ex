@@ -21,6 +21,8 @@ defmodule GlificWeb.API.V1.TrialUsersController do
 
   import Ecto.Query
 
+  @captcha_actions ["trial", "resend"]
+
   @doc """
   Create trial user and send OTP via email
   """
@@ -32,9 +34,10 @@ defmodule GlificWeb.API.V1.TrialUsersController do
           "email" => email,
           "phone" => phone,
           "organization_name" => organization_name
-        }
+        } = params
       ) do
-    with {:ok, parsed_phone} <- Contacts.parse_phone_number(phone),
+    with {:ok, _} <- Glific.verify_google_captcha(params["token"], @captcha_actions),
+         {:ok, parsed_phone} <- Contacts.parse_phone_number(phone),
          {:ok, trial_user} <-
            create_or_handle_existing_trial_user(
              username,
@@ -42,7 +45,8 @@ defmodule GlificWeb.API.V1.TrialUsersController do
              parsed_phone,
              organization_name
            ),
-         {:ok, _result} <- send_otp_to_trial_user(trial_user, username) do
+         {:ok, _result} <-
+           send_otp_to_trial_user(trial_user, username, conn.assigns[:organization_id]) do
       json(conn, %{
         data: %{message: "OTP sent successfully to #{trial_user.email}"}
       })
@@ -123,10 +127,10 @@ defmodule GlificWeb.API.V1.TrialUsersController do
     end
   end
 
-  @spec send_otp_to_trial_user(TrialUsers.t(), String.t()) ::
+  @spec send_otp_to_trial_user(TrialUsers.t(), String.t(), non_neg_integer()) ::
           {:ok, term()} | {:error, :email_send_failed, term()}
-  defp send_otp_to_trial_user(trial_user, username) do
-    code = OTP.generate_code(:trial, trial_user.phone)
+  defp send_otp_to_trial_user(trial_user, username, organization_id) do
+    code = OTP.generate_code(:trial, organization_id, trial_user.phone)
     org = Saas.organization_id() |> Partners.get_organization!()
 
     case TrialAccountMail.otp_verification_mail(org, trial_user.email, code, username)

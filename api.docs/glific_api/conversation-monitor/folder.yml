@@ -1,0 +1,19 @@
+info:
+  name: Conversation Monitor
+  type: folder
+  seq: 86
+
+request:
+  auth: inherit
+
+docs:
+  content: |-
+    The conversation monitor shows the LLM calls an assistant served from flows (the
+    `filesearch-gpt` node): what the contact sent, what went back, which guardrail validators
+    ran, and how long Kaapi took to answer.
+
+    A call is recorded when it is sent and completed when Kaapi's callback arrives. A call with
+    no callback yet is hidden for the node's default wait time (60 seconds); after that its
+    `status` is `NO_RESPONSE`. A guardrail side is triggered when any of its validators returned
+    `FAIL`. Reading the monitor needs the manager role.
+  type: text/markdown

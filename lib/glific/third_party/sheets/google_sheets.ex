@@ -46,15 +46,31 @@ defmodule Glific.Sheets.GoogleSheets do
   end
 
   @doc """
-  Insert new row to the spreadsheet.
+  Get the values of `range` from the spreadsheet; an unqualified range reads its first tab.
   """
-  @spec insert_row(non_neg_integer(), String.t(), map()) :: {:ok, any()} | {:error, any()}
-  def insert_row(org_id, spreadsheet_id, %{range: range, data: data} = _params) do
+  @spec get_values(non_neg_integer(), String.t(), String.t()) ::
+          {:ok, list(list(String.t()))} | {:error, any()}
+  def get_values(org_id, spreadsheet_id, range) do
+    with {:ok, %{conn: conn}} <- fetch_credentials(org_id),
+         {:ok, response} <-
+           Spreadsheets.sheets_spreadsheets_values_get(conn, spreadsheet_id, range) do
+      {:ok, response.values || []}
+    end
+  end
+
+  @doc """
+  Insert new row to the spreadsheet; `value_input_option: "RAW"` stores values exactly as sent.
+  """
+  @spec insert_row(non_neg_integer(), String.t(), map(), keyword()) ::
+          {:ok, any()} | {:error, any()}
+  def insert_row(org_id, spreadsheet_id, %{range: range, data: data} = _params, opts \\ []) do
     with {:ok, %{conn: conn}} <- fetch_credentials(org_id) do
       Glific.Metrics.increment("Sheets Write", org_id)
 
       params = [
-        valueInputOption: "USER_ENTERED",
+        valueInputOption: Keyword.get(opts, :value_input_option, "USER_ENTERED"),
+        # The default, OVERWRITE, lets concurrent appends land on the same row and replace each other.
+        insertDataOption: "INSERT_ROWS",
         body: %{majorDimension: "ROWS", values: data}
       ]
 
@@ -88,7 +104,7 @@ defmodule Glific.Sheets.GoogleSheets do
 
         if is_nil(token),
           do: {:error, "Error fetching token with Service Account JSON"},
-          else: {:ok, %{conn: build_conn(token.token)}}
+          else: {:ok, %{conn: build_conn(token.token, organization_id)}}
 
       {:error, _error} ->
         {:error, "Invalid Service Account JSON"}
@@ -151,15 +167,32 @@ defmodule Glific.Sheets.GoogleSheets do
     end
   end
 
-  @spec build_conn(String.t()) :: Tesla.Client.t()
-  defp build_conn(token) do
+  @spec build_conn(String.t(), non_neg_integer()) :: Tesla.Client.t()
+  defp build_conn(token, organization_id) do
+    # The organization's own service account makes these calls, so Google's rate limit is its quota
+    telemetry_metadata = %{
+      provider: "google_sheets_api",
+      quota: :organization,
+      organization_id: organization_id,
+      url_template: &url_template/1
+    }
+
     extra = [
       {Tesla.Middleware.Opts, [recv_timeout: 10_000]},
-      {Tesla.Middleware.Telemetry, metadata: %{provider: "google_sheets_api"}}
+      {Tesla.Middleware.Telemetry, metadata: telemetry_metadata}
       | Glific.get_tesla_retry_middleware()
     ]
 
     Tesla.client(extra ++ Tesla.Client.middleware(Connection.new(token)))
+  end
+
+  # The Google client fills in the spreadsheet id and range (both percent-encoded, so neither holds
+  # a "/" or ":") before the request reaches Tesla, so the template is rebuilt from the URL.
+  @spec url_template(String.t()) :: String.t()
+  defp url_template(url) do
+    url
+    |> String.replace(~r{/spreadsheets/[^/:]+}, "/spreadsheets/:id")
+    |> String.replace(~r{/values/[^/:]+}, "/values/:range")
   end
 
   @doc """

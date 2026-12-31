@@ -89,7 +89,7 @@ defmodule GlificWeb.Schema.ContactWaGroupTypes do
     end
 
     field :sync_wa_group_contacts, :sync_wa_contacts do
-      middleware(Authorize, :staff)
+      middleware(Authorize, :manager)
       resolve(&Resolvers.WaGroup.sync_wa_group_contacts/3)
     end
   end

@@ -29,7 +29,7 @@ defmodule GlificWeb.Endpoint do
   # forwarded headers are the only way WebChannelSocket can rate limit by address.
   socket("/web_socket", GlificWeb.WebChannelSocket,
     websocket: [
-      connect_info: [:x_headers, :peer_data],
+      connect_info: [:x_headers, :peer_data, :uri],
       error_handler: {GlificWeb.WebChannelSocket, :handle_connect_error, []}
     ],
     longpoll: false
@@ -60,6 +60,9 @@ defmodule GlificWeb.Endpoint do
 
   # Only gigalixir's x-forwarded-for is trusted; RemoteIp's other default headers are caller-set.
   plug(RemoteIp, headers: ~w[x-forwarded-for])
+
+  # Before Plug.Telemetry so the request start and stop lines carry the metadata too.
+  plug(GlificWeb.Plugs.LogMetadata)
 
   plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint])
 

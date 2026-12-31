@@ -2,6 +2,8 @@ defmodule Glific.TemplatesTest do
   use Glific.DataCase
   use Oban.Pro.Testing, repo: Glific.Repo
 
+  import Mock
+
   alias Glific.{
     Caches,
     Fixtures,
@@ -13,7 +15,6 @@ defmodule Glific.TemplatesTest do
     Notifications.Notification,
     Partners,
     Providers.Gupshup,
-    Providers.Gupshup.PartnerAPI,
     Providers.GupshupEnterprise.Template,
     Seeds.SeedsDev,
     Seeds.SeedsMigration,
@@ -29,7 +30,7 @@ defmodule Glific.TemplatesTest do
     active_language_ids = Partners.organization(organization.id).active_language_ids
     Caches.remove(organization.id, [{:template_library, active_language_ids}])
 
-    :ok
+    Fixtures.set_bsp_partner_tokens(organization.id)
   end
 
   describe "session_template" do
@@ -593,16 +594,10 @@ defmodule Glific.TemplatesTest do
          attrs do
       whatspp_hsm_uuid = "16e84186-97fa-454e-ac3b-8c9b94e53b4b"
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            headers: %{
-              "content-type" => "image",
-              "content-length" => "1232"
-            }
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
 
       data =
         "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample101.jpg,FALSE,,,,,,,,,,"
@@ -679,20 +674,14 @@ defmodule Glific.TemplatesTest do
       assert session_template.language_id == language.id
     end
 
-    test "create_session_template/1 for HSM data with image url but get_media_handle_id raises error ",
+    test "create_session_template/1 for HSM media returns an error when the upload response has no handle",
          attrs do
       whatspp_hsm_uuid = "16e84186-97fa-454e-ac3b-8c9b94e53b4b"
 
-      Tesla.Mock.mock(fn
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            headers: %{
-              "content-type" => "image",
-              "content-length" => "1232"
-            }
-          }
-      end)
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
 
       data =
         "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg,FALSE,,,,,,,,,,"
@@ -708,7 +697,6 @@ defmodule Glific.TemplatesTest do
         )
         |> Repo.one()
 
-      # get_media_handle_id raises because the body doesnt have correct response
       body =
         Jason.encode!(%{
           "status" => "success",
@@ -759,21 +747,211 @@ defmodule Glific.TemplatesTest do
         message_media_id: msg_id
       }
 
-      resp =
-        try do
-          Templates.create_session_template(attrs)
-        rescue
-          _ ->
-            "Invalid response"
-        end
+      assert {:error,
+              ["BSP", "Couldn't submit for approval: Could not upload the template media" <> _]} =
+               Templates.create_session_template(attrs)
 
-      assert resp == "Invalid response"
+      assert template_asset_files(attrs.shortcode) == []
+    end
 
-      # need explicit cleanup, since the test raises error (and should be), so auto cleanup won't happen
-      PartnerAPI.delete_local_resource(
-        "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg",
-        attrs.shortcode
-      )
+    test "create_session_template/1 for HSM media returns the Gupshup error when the media upload is rejected",
+         attrs do
+      media_url = "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg"
+
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
+
+      data =
+        "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,#{media_url},FALSE,,,,,,,,,,"
+
+      {:ok, %{csv_rows: _csv_rows}} =
+        Gupshup.Template.bulk_apply_templates(attrs.organization_id, data)
+
+      %{id: msg_id} =
+        MessageMedia
+        |> where([msg], msg.url == ^media_url)
+        |> Repo.one()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: url} ->
+          if String.ends_with?(url, "/upload/media"),
+            do: %Tesla.Env{
+              status: 400,
+              body:
+                Jason.encode!(%{
+                  "status" => "error",
+                  "message" => "The template media contents do not match its .jpeg extension."
+                })
+            },
+            else: %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "success"})}
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"token" => %{"token" => "Fake Token"}})
+          }
+      end)
+
+      language = language_fixture()
+
+      attrs = %{
+        body: "Your train ticket no. {{1}}",
+        label: "New Label",
+        language_id: language.id,
+        is_hsm: true,
+        type: :image,
+        shortcode: "ticket_update_status",
+        category: "ACCOUNT_UPDATE",
+        example: "Your train ticket no. [1234]",
+        organization_id: attrs.organization_id,
+        message_media_id: msg_id
+      }
+
+      assert {:error,
+              [
+                "BSP",
+                "Couldn't submit for approval: Could not upload the template media: The template media contents do not match its .jpeg extension."
+              ]} = Templates.create_session_template(attrs)
+
+      assert template_asset_files(attrs.shortcode) == []
+    end
+
+    test "create_session_template/1 for HSM media removes the downloaded file when the template is rejected",
+         attrs do
+      media_url = "https://www.buildquickbots.com/whatsapp/media/sample/jpg/sample02.jpg"
+
+      Glific.PublicHttpStub.respond(200, "", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
+
+      data =
+        "Language,Title,Message,Sample Message,Element Name,Category,Attachment Type,Attachment URL,Has Buttons,Button Type,CTA Button 1 Type,CTA Button 1 Title,CTA Button 1 Value,CTA Button 2 Type,CTA Button 2 Title,CTA Button 2 Value,Quick Reply 1 Title,Quick Reply 2 Title,Quick Reply 3 Title\r\nEnglish,Activity,\"Hi {{1}},\nLook at this image.\",\"Hi [Akhilesh],\nLook at this image.\",activity,UTILITY,image,#{media_url},FALSE,,,,,,,,,,"
+
+      {:ok, %{csv_rows: _csv_rows}} =
+        Gupshup.Template.bulk_apply_templates(attrs.organization_id, data)
+
+      %{id: msg_id} =
+        MessageMedia
+        |> where([msg], msg.url == ^media_url)
+        |> Repo.one()
+
+      Tesla.Mock.mock(fn
+        %{method: :post, url: url} ->
+          if String.ends_with?(url, "/upload/media"),
+            do: %Tesla.Env{
+              status: 200,
+              body:
+                Jason.encode!(%{"status" => "success", "handleId" => %{"message" => "a_handle"}})
+            },
+            else: %Tesla.Env{
+              status: 400,
+              body: Jason.encode!(%{"status" => "error", "message" => "Template already exists"})
+            }
+
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"token" => %{"token" => "Fake Token"}})
+          }
+      end)
+
+      language = language_fixture()
+
+      attrs = %{
+        body: "Your train ticket no. {{1}}",
+        label: "New Label",
+        language_id: language.id,
+        is_hsm: true,
+        type: :image,
+        shortcode: "ticket_update_status",
+        category: "ACCOUNT_UPDATE",
+        example: "Your train ticket no. [1234]",
+        organization_id: attrs.organization_id,
+        message_media_id: msg_id
+      }
+
+      assert {:error, ["BSP", "Couldn't submit for approval: " <> _]} =
+               Templates.create_session_template(attrs)
+
+      assert template_asset_files(attrs.shortcode) == []
+    end
+
+    test "create_session_template/1 for HSM media returns an error when the media does not exist",
+         attrs do
+      Tesla.Mock.mock(fn
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"token" => %{"token" => "Fake Token"}})
+          }
+      end)
+
+      language = language_fixture()
+
+      attrs = %{
+        body: "Your train ticket no. {{1}}",
+        label: "New Label",
+        language_id: language.id,
+        is_hsm: true,
+        type: :image,
+        shortcode: "ticket_update_status",
+        category: "ACCOUNT_UPDATE",
+        example: "Your train ticket no. [1234]",
+        organization_id: attrs.organization_id,
+        message_media_id: 0
+      }
+
+      assert {:error, ["BSP", "Couldn't submit for approval: Template media not found"]} =
+               Templates.create_session_template(attrs)
+    end
+
+    test "TemplateWorker cancels the job and notifies the org when a bulk-applied template fails",
+         attrs do
+      Tesla.Mock.mock(fn
+        %{method: :get} ->
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"token" => %{"token" => "Fake Token"}})
+          }
+      end)
+
+      language = language_fixture()
+
+      template = %{
+        "body" => "Your train ticket no. {{1}}",
+        "label" => "New Label",
+        "language_id" => language.id,
+        "is_hsm" => true,
+        "type" => "image",
+        "shortcode" => "ticket_update_status",
+        "category" => "ACCOUNT_UPDATE",
+        "example" => "Your train ticket no. [1234]",
+        "organization_id" => attrs.organization_id,
+        "message_media_id" => 0
+      }
+
+      job = %Oban.Job{
+        args: %{
+          "title" => "ticket_update_status",
+          "organization_id" => attrs.organization_id,
+          "template" => template
+        }
+      }
+
+      message =
+        "Failed to apply template ticket_update_status: Couldn't submit for approval: Template media not found"
+
+      assert {:cancel, ^message} = TemplateWorker.perform(job)
+
+      assert Repo.exists?(
+               from n in Notification,
+                 where:
+                   n.organization_id == ^attrs.organization_id and
+                     n.category == "HSM template" and n.message == ^message
+             )
     end
 
     test "create_session_template/1 for HSM button template should submit it for approval",
@@ -1169,6 +1347,19 @@ defmodule Glific.TemplatesTest do
       end
     end
 
+    test "delete_session_template/1 deletes an HSM at the BSP with the caller's org_id metadata",
+         attrs do
+      session_template = %{session_template_fixture(attrs) | is_hsm: true}
+
+      with_mock Glific.Providers.Gupshup.Template, [:passthrough],
+        delete: fn organization_id, _attrs ->
+          {:ok, Logger.metadata()[:org_id] == organization_id}
+        end do
+        assert {:ok, %SessionTemplate{}} = Templates.delete_session_template(session_template)
+        assert_receive {_ref, {:ok, true}}, 1_000
+      end
+    end
+
     test "change_session_template/1 returns a session_template changeset", attrs do
       session_template = session_template_fixture(attrs)
       assert %Ecto.Changeset{} = Templates.change_session_template(session_template)
@@ -1179,6 +1370,11 @@ defmodule Glific.TemplatesTest do
     end
 
     test "bulk_apply_templates/2 should bulk apply templates", attrs do
+      Glific.PublicHttpStub.respond(200, "{}", [
+        {"content-type", "image"},
+        {"content-length", "1232"}
+      ])
+
       Tesla.Mock.mock(fn
         %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
           %Tesla.Env{
@@ -1409,6 +1605,50 @@ defmodule Glific.TemplatesTest do
       assert hsm.buttons == [
                %{"text" => "confirm", "type" => "FLOW"}
              ]
+    end
+
+    test "update_hsms/1 skips a whatsapp form template in an unsupported language and notifies once",
+         attrs do
+      bsp_id = "5a0f6c21-0b1e-4b0a-9c55-0d6c9f8f1a10"
+
+      template =
+        bsp_template(%{
+          "id" => bsp_id,
+          "elementName" => "footy_v5",
+          "languageCode" => "en_US",
+          "buttonSupported" => "FLOW",
+          "containerMeta" =>
+            Jason.encode!(%{"buttons" => [%{"text" => "Fill", "type" => "FLOW"}]})
+        })
+
+      mock_bsp_templates([template])
+
+      Templates.sync_hsms_from_bsp(attrs.organization_id)
+      Templates.sync_hsms_from_bsp(attrs.organization_id)
+
+      assert {:error, _} = Repo.fetch_by(SessionTemplate, %{bsp_id: bsp_id})
+
+      assert [notification] =
+               Notification
+               |> Repo.all()
+               |> Enum.filter(&(&1.entity["bsp_id"] == bsp_id))
+
+      assert notification.category == "Templates"
+      assert notification.severity == Notifications.types().warning
+      assert notification.message =~ "footy_v5"
+      assert notification.message =~ "en_US"
+    end
+
+    test "update_hsms/1 still syncs a non-form template in an unsupported language", attrs do
+      bsp_id = "7c3d2b19-6f4e-4e2a-8d1b-2f9e0c4a5b66"
+
+      mock_bsp_templates([
+        bsp_template(%{"id" => bsp_id, "elementName" => "welcome_us", "languageCode" => "en_US"})
+      ])
+
+      Templates.sync_hsms_from_bsp(attrs.organization_id)
+
+      assert {:ok, %SessionTemplate{}} = Repo.fetch_by(SessionTemplate, %{bsp_id: bsp_id})
     end
 
     test "update_hsms/1 should handle whatsapp form responses when containerMeta is empty",
@@ -2144,6 +2384,30 @@ defmodule Glific.TemplatesTest do
     Partners.update_credential(cred, updated_attrs)
   end
 
+  defp mock_bsp_templates(templates) do
+    response_body = Jason.encode!(%{"status" => "success", "templates" => templates})
+
+    Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: response_body} end)
+  end
+
+  defp bsp_template(attrs) do
+    Map.merge(
+      %{
+        "category" => "ACCOUNT_UPDATE",
+        "createdOn" => 1_595_904_220_495,
+        "data" => "Your conference ticket no. {{1}}",
+        "languagePolicy" => "deterministic",
+        "master" => true,
+        "meta" => "{\"example\":\"Your conference ticket no. [1234]\"}",
+        "modifiedOn" => 1_595_904_220_495,
+        "status" => "APPROVED",
+        "templateType" => "TEXT",
+        "vertical" => "ACTION_BUTTON"
+      },
+      attrs
+    )
+  end
+
   test "create_session_template/1 for HSM button template should not accept improper input",
        attrs do
     whatspp_hsm_uuid = "16e84186-97fa-454e-ac3b-8c9c94e53b4b"
@@ -2347,7 +2611,7 @@ defmodule Glific.TemplatesTest do
             })
         }
 
-      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/templates"} ->
+      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/template/list"} ->
         %Tesla.Env{
           status: 200,
           body:
@@ -2416,7 +2680,7 @@ defmodule Glific.TemplatesTest do
             })
         }
 
-      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/templates"} ->
+      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/template/list"} ->
         %Tesla.Env{
           status: 500,
           body: "Internal Server Error"
@@ -2450,6 +2714,43 @@ defmodule Glific.TemplatesTest do
 
     severities = Enum.map(notifications, & &1.severity)
     assert Notifications.types().critical in severities
+  end
+
+  test "sync_hsms_from_bsp/1 syncs templates from every page" do
+    mock_paged_templates(fn
+      1 -> paged_templates_response(1..100)
+      2 -> paged_templates_response(101..102)
+    end)
+
+    assert :ok = Templates.sync_hsms_from_bsp(@org_id)
+    assert synced_template_count(1..102) == 102
+  end
+
+  test "sync_hsms_from_bsp/1 leaves templates untouched when a later page fails" do
+    [existing_template | _] = Templates.list_session_templates(%{filter: %{is_hsm: true}})
+    existing_status = existing_template.status
+
+    mock_paged_templates(fn
+      1 ->
+        changed_template = %{
+          "id" => existing_template.bsp_id,
+          "elementName" => existing_template.shortcode,
+          "languageCode" => "en",
+          "category" => "MARKETING",
+          "status" => "REJECTED",
+          "templateType" => "TEXT",
+          "data" => existing_template.body
+        }
+
+        paged_templates_response(1..99, [changed_template])
+
+      2 ->
+        %Tesla.Env{status: 500, body: "Internal Server Error"}
+    end)
+
+    assert {:error, "BSP Couldn't connect"} = Templates.sync_hsms_from_bsp(@org_id)
+    assert synced_template_count(1..99) == 0
+    assert Repo.get!(SessionTemplate, existing_template.id).status == existing_status
   end
 
   test "submit_otp_template_for_org/1 should submit verify_otp template for approval", attrs do
@@ -2520,7 +2821,7 @@ defmodule Glific.TemplatesTest do
            ]
   end
 
-  test "create_and_send_otp_template_message/2 validates parameters and sends OTP", attrs do
+  test "create_and_send_hsm_message/1 validates the number of parameters", attrs do
     contact = Fixtures.contact_fixture(attrs)
 
     template =
@@ -2581,7 +2882,7 @@ defmodule Glific.TemplatesTest do
     whatspp_hsm_uuid = "16e84186-97fa-454e-ac3b-8c9c94e53b4b"
 
     Tesla.Mock.mock(fn
-      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/templates"} ->
+      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/template/list"} ->
         %Tesla.Env{
           status: 200,
           body:
@@ -2997,4 +3298,64 @@ defmodule Glific.TemplatesTest do
     # call is served from the {:ok, templates} -> {:ok, templates} cache branch
     assert Agent.get(counter, & &1) == 1
   end
+
+  defp mock_paged_templates(page_response) do
+    Tesla.Mock.mock(fn
+      %{method: :post, url: "https://partner.gupshup.io/partner/account/login"} ->
+        %Tesla.Env{status: 200, body: Jason.encode!(%{"token" => "sk_test_partner_token"})}
+
+      %{method: :get, url: "https://partner.gupshup.io/partner/app/Glific42/token"} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{"token" => %{"token" => "sk_test_partner_app_token"}})
+        }
+
+      %{
+        method: :get,
+        url: "https://partner.gupshup.io/partner/app/Glific42/template/list",
+        query: query
+      } ->
+        page_response.(query[:pageNo])
+    end)
+  end
+
+  defp paged_templates_response(template_numbers, extra_templates \\ []) do
+    templates =
+      Enum.map(template_numbers, fn number ->
+        %{
+          "id" => paged_template_id(number),
+          "elementName" => "paged_template_#{number}",
+          "languageCode" => "en",
+          "category" => "UTILITY",
+          "status" => "APPROVED",
+          "templateType" => "TEXT",
+          "data" => "Paged template #{number} for {{1}}"
+        }
+      end)
+
+    %Tesla.Env{
+      status: 200,
+      body: Jason.encode!(%{"status" => "success", "templates" => templates ++ extra_templates})
+    }
+  end
+
+  defp synced_template_count(template_numbers) do
+    bsp_ids = Enum.map(template_numbers, &paged_template_id/1)
+
+    SessionTemplate
+    |> where([template], template.bsp_id in ^bsp_ids)
+    |> Repo.aggregate(:count)
+  end
+
+  defp paged_template_id(number) do
+    suffix =
+      number
+      |> Integer.to_string()
+      |> String.pad_leading(12, "0")
+
+    "00000000-0000-4000-8000-" <> suffix
+  end
+
+  defp template_asset_files(shortcode),
+    do: Path.wildcard(Path.join(System.tmp_dir!(), "template-asset-#{shortcode}-*"))
 end

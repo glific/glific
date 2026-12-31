@@ -7,7 +7,8 @@ defmodule GlificWeb.Schema.WaSearchTest do
     Fixtures,
     Groups.WAGroups,
     Seeds.SeedsDev,
-    WAManagedPhones
+    WAManagedPhones,
+    WAMessages
   }
 
   setup do
@@ -209,5 +210,59 @@ defmodule GlificWeb.Schema.WaSearchTest do
     Enum.reduce(searches, 0, fn conv, count ->
       count + Enum.count(conv["messages"])
     end)
+  end
+
+  test "wa_search masks poll voter numbers for staff only",
+       %{staff: staff, manager: manager} = attrs do
+    [wa_managed_phone | _] =
+      WAManagedPhones.list_wa_managed_phones(%{organization_id: attrs.organization_id})
+
+    wa_group =
+      Fixtures.wa_group_fixture(%{
+        organization_id: attrs.organization_id,
+        wa_managed_phone_id: wa_managed_phone.id
+      })
+
+    {:ok, _poll} =
+      WAMessages.create_message(%{
+        organization_id: attrs.organization_id,
+        wa_managed_phone_id: wa_managed_phone.id,
+        contact_id: wa_managed_phone.contact_id,
+        wa_group_id: wa_group.id,
+        bsp_id: "c41b7e10-c710-11ee-a8e7-5fbaaf152c1d",
+        body: "Will you try this?",
+        flow: :outbound,
+        bsp_status: :sent,
+        type: :poll,
+        poll_content: %{
+          "text" => "Will you try this?",
+          "options" => [
+            %{"id" => 0, "name" => "Yes", "votes" => 1, "voters" => ["919876543210"]},
+            %{"id" => 1, "name" => "No", "votes" => 1, "voters" => ["918888877777@c.us"]}
+          ]
+        }
+      })
+
+    voters = fn user ->
+      {:ok, query_data} =
+        auth_query_gql_by(:wa_search, user,
+          variables: %{
+            "waGroupOpts" => %{"limit" => 1},
+            "waMessageOpts" => %{"limit" => 1},
+            "filter" => %{"id" => to_string(wa_group.id)}
+          }
+        )
+
+      [%{"messages" => [%{"pollContent" => poll_content}]}] =
+        get_in(query_data, [:data, "search"])
+
+      poll_content
+      |> Jason.decode!()
+      |> Map.fetch!("options")
+      |> Enum.flat_map(& &1["voters"])
+    end
+
+    assert ["9198765*****", "9188888*****@c.us"] == voters.(staff)
+    assert ["919876543210", "918888877777@c.us"] == voters.(manager)
   end
 end

@@ -22,6 +22,7 @@ defmodule Glific.Saas.Onboard do
     Saas.Queries,
     Seeds.SeedsMigration,
     ThirdParty.Kaapi,
+    Users,
     Users.User
   }
 
@@ -104,31 +105,6 @@ defmodule Glific.Saas.Onboard do
   end
 
   defp generate_shortcode(_org_name, shortcode), do: shortcode
-
-  @doc """
-  Send the queries to support mail
-  """
-  @spec reachout(map()) :: map()
-  def reachout(params) do
-    %{is_valid: true, messages: %{}}
-    |> Queries.validate_reachout_details(params)
-    |> notify_user_queries(params)
-  end
-
-  @doc """
-  Returns the ip of client
-
-  conn - Plug.Conn object
-  """
-  @spec get_client_ip(Plug.Conn.t()) :: String.t()
-  def get_client_ip(conn) do
-    Plug.Conn.get_req_header(conn, "x-forwarded-for")
-    |> List.first()
-    |> case do
-      nil -> conn.remote_ip |> :inet_parse.ntoa() |> to_string()
-      forwaded_ips -> String.split(forwaded_ips, ",") |> Enum.map(&String.trim/1) |> List.first()
-    end
-  end
 
   @spec add_map(map(), atom(), any()) :: map()
   defp add_map(map, _key, nil), do: map
@@ -245,48 +221,34 @@ defmodule Glific.Saas.Onboard do
   """
   @spec update_ngo_password(non_neg_integer()) :: {:error, String.t()} | {:ok, String.t()}
   def update_ngo_password(org_id) do
-    now = DateTime.utc_now()
-    {:ok, password} = Passgen.create!(length: 15, numbers: true, uppercase: true, lowercase: true)
-    password_hash = Password.pbkdf2_hash(password)
     Glific.Repo.put_process_state(org_id)
 
     User
-    |> where([user], user.organization_id == ^org_id)
-    |> where([user], user.name == "NGO Main Account")
-    |> update([user], set: [password_hash: ^password_hash, updated_at: ^now])
-    |> Repo.update_all([])
+    |> where([user], user.organization_id == ^org_id and user.name == "NGO Main Account")
+    |> Repo.all()
     |> case do
-      # expecting one data cell change
-      {1, _} ->
-        {:ok, "User was successfully updated"}
+      [user] ->
+        set_ngo_password(user)
 
-      err ->
-        {:error, "Error updating password due to #{Glific.SafeLog.safe_inspect(err)}"}
+      users ->
+        {:error, "Error updating password due to #{length(users)} NGO Main Account users"}
     end
   end
 
-  @spec notify_user_queries(map(), map()) :: map()
-  defp notify_user_queries(%{is_valid: false} = results, _params), do: results
+  @spec set_ngo_password(User.t()) :: {:error, String.t()} | {:ok, String.t()}
+  defp set_ngo_password(user) do
+    password = Users.generate_password(%{name: user.name, phone: user.phone})
+    password_hash = Password.pbkdf2_hash(password)
 
-  defp notify_user_queries(results, params) do
-    org = Saas.organization_id() |> Partners.get_organization!()
-
-    NewPartnerOnboardedMail.user_query_mail(params, org)
-    |> Mailer.send(%{
-      category: "onboard_ngo_query",
-      organization_id: org.id
-    })
+    User
+    |> where([u], u.id == ^user.id and u.organization_id == ^user.organization_id)
+    |> where([u], u.name == "NGO Main Account")
+    |> update([u], set: [password_hash: ^password_hash, updated_at: ^DateTime.utc_now()])
+    |> Repo.update_all([])
     |> case do
-      {:ok, _} ->
-        results
-
-      error ->
-        Glific.log_error(
-          "Error sending NGO reachout query email #{Glific.SafeLog.safe_inspect(error)} for org: #{Glific.SafeLog.safe_inspect(org.id)}"
-        )
+      {1, _} -> {:ok, "User was successfully updated"}
+      err -> {:error, "Error updating password due to #{Glific.SafeLog.safe_inspect(err)}"}
     end
-
-    results
   end
 
   defp setup_kaapi_for_organization(organization) do
@@ -306,7 +268,7 @@ defmodule Glific.Saas.Onboard do
     org_id = Saas.organization_id()
 
     task =
-      Task.async(fn ->
+      Glific.Task.Supervisor.async(fn ->
         Repo.put_process_state(org_id)
 
         Partners.get_credential(%{

@@ -23,6 +23,7 @@ query waSearch(
       body
       flow
       type
+      pollContent
       contact {
         id
         name

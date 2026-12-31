@@ -1,5 +1,6 @@
 defmodule Glific.ThirdParty.KaapiTest do
   use GlificWeb.ConnCase
+  import Mock
   import Tesla.Mock
   alias Glific.Fixtures
   alias Glific.Partners
@@ -11,48 +12,6 @@ defmodule Glific.ThirdParty.KaapiTest do
     callback_url: "https://api.glific.glific.com/kaapi/llm_call",
     request_metadata: %{request_id: "req-1", user_id: 9}
   }
-
-  describe "upload_evaluation_dataset/2" do
-    setup [:enable_kaapi_credential, :create_dataset_upload_params]
-
-    test "extracts name and dataset_id from a well-shaped v1 response", %{
-      organization_id: organization_id,
-      dataset_params: dataset_params
-    } do
-      mock(fn %Tesla.Env{method: :post, url: url} ->
-        assert url =~ "/api/v1/evaluations/datasets"
-
-        %Tesla.Env{
-          status: 200,
-          body: %{data: %{dataset_name: "valid_dataset", dataset_id: "88002"}}
-        }
-      end)
-
-      assert {:ok, %{name: "valid_dataset", dataset_id: "88002"}} =
-               Kaapi.upload_evaluation_dataset(dataset_params, organization_id)
-    end
-
-    test "returns a generic error and does not crash on an unexpected response shape", %{
-      organization_id: organization_id,
-      dataset_params: dataset_params
-    } do
-      mock(fn %Tesla.Env{method: :post} ->
-        %Tesla.Env{status: 200, body: %{data: %{unexpected: "shape"}}}
-      end)
-
-      assert {:error, "An unknown error occurred, please contact Glific support."} =
-               Kaapi.upload_evaluation_dataset(dataset_params, organization_id)
-    end
-
-    test "passes an upstream error through unchanged", %{
-      organization_id: organization_id,
-      dataset_params: dataset_params
-    } do
-      mock(fn %Tesla.Env{method: :post} -> {:error, :timeout} end)
-
-      assert {:error, :timeout} = Kaapi.upload_evaluation_dataset(dataset_params, organization_id)
-    end
-  end
 
   describe "upload_evaluation_dataset_v2/2" do
     setup [:enable_kaapi_credential, :create_dataset_upload_params]
@@ -115,6 +74,34 @@ defmodule Glific.ThirdParty.KaapiTest do
       mock(fn %Tesla.Env{method: :post} -> {:error, :timeout} end)
 
       assert {:error, :timeout} = Kaapi.create_evaluation_v2(@evaluation_params, organization_id)
+    end
+
+    test "does not report a user-input rejection to AppSignal", %{
+      organization_id: organization_id
+    } do
+      mock(fn %Tesla.Env{method: :post} ->
+        %Tesla.Env{status: 422, body: %{success: false, error: "dataset is pre-duplicated"}}
+      end)
+
+      with_mock Appsignal, [:passthrough], send_error: fn _, _, _ -> nil end do
+        assert {:error, %{status: 422}} =
+                 Kaapi.create_evaluation_v2(@evaluation_params, organization_id)
+
+        refute called(Appsignal.send_error(:_, :_, :_))
+      end
+    end
+
+    test "reports a server error to AppSignal", %{organization_id: organization_id} do
+      mock(fn %Tesla.Env{method: :post} ->
+        %Tesla.Env{status: 500, body: %{success: false, error: "internal error"}}
+      end)
+
+      with_mock Appsignal, [:passthrough], send_error: fn _, _, _ -> nil end do
+        assert {:error, %{status: 500}} =
+                 Kaapi.create_evaluation_v2(@evaluation_params, organization_id)
+
+        assert called(Appsignal.send_error(:_, :_, :_))
+      end
     end
   end
 
@@ -363,40 +350,44 @@ defmodule Glific.ThirdParty.KaapiTest do
       end)
     end
 
-    test "annotates recommended, all and to-be-deprecated models" do
-      mock_models(["gpt-4o", "gpt-4.1", "gpt-5-nano", "gpt-5.6-luna"])
+    test "annotates recommended, all and deprecated models" do
+      mock_models(["gpt-4o", "gpt-5.6-luna", "gpt-5-nano", "gpt-6-luna"])
 
       assert {:ok, models} = Kaapi.list_models_with_metadata(1)
 
       assert Enum.map(models, &{&1.model_name, &1.category, &1.badge}) == [
-               {"gpt-5.6-luna", "recommended", "Best value"},
-               {"gpt-5-nano", "recommended", "Fastest"},
-               {"gpt-4.1", "all", nil},
-               {"gpt-4o", "to_be_deprecated", "Deprecating"}
+               {"gpt-6-luna", "recommended", "Best value"},
+               {"gpt-5.6-luna", "all", nil},
+               {"gpt-4o", "deprecated", "Deprecated"},
+               {"gpt-5-nano", "deprecated", "Deprecated"}
              ]
     end
 
-    test "orders recommended by the curated order, then all alphabetically, then to-be-deprecated" do
+    test "orders recommended first, then all alphabetically, then deprecated" do
       mock_models([
         "gpt-4o-mini",
+        "gpt-6.1-sol",
         "o3",
         "gpt-4o",
+        "gpt-5.6-terra",
         "gpt-5.4",
-        "gpt-5.2-pro",
+        "gpt-5.6-sol",
         "gpt-5-mini",
-        "gpt-5.6-luna"
+        "gpt-6-luna"
       ])
 
       assert {:ok, models} = Kaapi.list_models_with_metadata(1)
 
       assert Enum.map(models, &{&1.model_name, &1.category, &1.badge}) == [
-               {"gpt-5.6-luna", "recommended", "Best value"},
-               {"gpt-5-mini", "recommended", "Budget"},
-               {"gpt-5.4", "recommended", "All-rounder"},
-               {"gpt-5.2-pro", "all", nil},
-               {"o3", "all", nil},
-               {"gpt-4o", "to_be_deprecated", "Deprecating"},
-               {"gpt-4o-mini", "to_be_deprecated", "Deprecating"}
+               {"gpt-6-luna", "recommended", "Best value"},
+               {"gpt-5.6-sol", "all", nil},
+               {"gpt-5.6-terra", "all", nil},
+               {"gpt-6.1-sol", "all", nil},
+               {"gpt-4o", "deprecated", "Deprecated"},
+               {"gpt-4o-mini", "deprecated", "Deprecated"},
+               {"gpt-5-mini", "deprecated", "Deprecated"},
+               {"gpt-5.4", "deprecated", "Deprecated"},
+               {"o3", "deprecated", "Deprecated"}
              ]
     end
 
@@ -407,8 +398,21 @@ defmodule Glific.ThirdParty.KaapiTest do
       assert Enum.map(models, & &1.model_name) == ["gpt-4.1"]
     end
 
-    test "keeps the default model unchanged until the recommended list is adopted" do
-      assert Kaapi.default_model() == "gpt-4o"
+    test "defaults to gpt-6-luna" do
+      assert Kaapi.default_model() == "gpt-6-luna"
+    end
+
+    test "replaces every deprecated model with one that is not deprecated" do
+      replacements = Kaapi.model_replacements()
+      mock_models(Map.keys(replacements) ++ Map.values(replacements))
+
+      assert {:ok, models} = Kaapi.list_models_with_metadata(1)
+      categories = Map.new(models, &{&1.model_name, &1.category})
+
+      for {deprecated, replacement} <- replacements do
+        assert categories[deprecated] == "deprecated"
+        assert categories[replacement] != "deprecated"
+      end
     end
 
     test "propagates the error when the model list cannot be fetched" do
@@ -697,6 +701,35 @@ defmodule Glific.ThirdParty.KaapiTest do
 
       assert {:ok, %{success: true, data: %{id: "asst_5", version: %{version: 1}}}} =
                Kaapi.create_assistant_config(params, 1)
+    end
+
+    test "adds inline guardrails to the config blob" do
+      mock(fn %Tesla.Env{method: :post, body: body} ->
+        decoded_body = Jason.decode!(body)
+
+        assert decoded_body["config_blob"]["input_guardrails"] == [
+                 %{"type" => "pii_remover"}
+               ]
+
+        assert decoded_body["config_blob"]["output_guardrails"] == []
+
+        %Tesla.Env{
+          status: 200,
+          body: %{success: true, data: %{id: "asst_1", version: %{version: 1}}, metadata: %{}}
+        }
+      end)
+
+      params = %{
+        name: "Guarded Assistant",
+        model: "gpt-4.1",
+        prompt: "You are a helpful assistant",
+        knowledge_base_ids: [],
+        settings: %{"temperature" => 1},
+        input_guardrails: [%{"type" => "pii_remover"}],
+        output_guardrails: []
+      }
+
+      assert {:ok, %{success: true}} = Kaapi.create_assistant_config(params, 1)
     end
   end
 

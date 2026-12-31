@@ -1,0 +1,98 @@
+info:
+  name: Login
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{api_url}}/v1/session"
+  body:
+    type: json
+    data: |-
+      {
+        "user": {
+          "phone": "{{phone}}",
+          "password": "{{password}}"
+        }
+      }
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const body = res.getBody();
+        if (body && body.data && body.data.access_token) {
+          bru.setEnvVar("auth_token", body.data.access_token);
+          bru.setEnvVar("renewal_token", body.data.renewal_token);
+        }
+
+docs: |
+  Logs a staff user in to the organization the request host belongs to and returns a new
+  access token and renewal token. Records the login time and IP address on the user. This
+  request saves the tokens into the `auth_token` and `renewal_token` environment variables.
+
+  Most users also need a one-time code. For them, call this twice:
+
+  1. Without `otp`. A correct password returns `mfa_required` instead of the session tokens, and
+     sends a code over WhatsApp and, if the user has one, to their email address.
+  2. With the same phone and password, and the code as `otp`. This returns the session tokens.
+
+  To send a code again, repeat the first call after 30 seconds. A new code is sent and the earlier
+  one stops working.
+
+  The code step is skipped when `LOGIN_MFA_ENABLED` is `false` on the server, or when the user's id
+  is in `LOGIN_MFA_EXEMPT_USER_IDS`.
+
+  ## Request body
+
+  | Field           | Type   | Required | Description                               |
+  | --------------- | ------ | -------- | ----------------------------------------- |
+  | `user.phone`    | String | Yes      | The user's phone number, with country code. |
+  | `user.password` | String | Yes      | The user's password.                      |
+  | `user.otp`      | String | No       | The code the user received. It works once, for 5 minutes. Empty is the same as leaving it out. |
+
+  ## Example response
+
+  `last_login_time` is the previous login, before this one. `is_trial` and
+  `trial_expiration_date` describe the organization.
+
+  ```json
+  {
+    "data": {
+      "access_token": "SFMyNTY.ZjQ2NmM3ZTEtM2E2Ni00YjQ1LWE1ZjMtOTc1NjNhNWE4OGQ1.dXzZ9w2Xr1",
+      "renewal_token": "SFMyNTY.YTU5NmM1MjQtNjM0Mi00ZjI4LTg5YjMtNjM2ODNlYzQ5MjVi.qL3kq0YpNw",
+      "token_expiry_time": "2026-11-16T10:00:00.000000Z",
+      "last_login_time": "2026-11-15T08:12:40Z",
+      "is_trial": false,
+      "trial_expiration_date": null
+    }
+  }
+  ```
+
+  When a code is needed, `sent_to` lists the channels it is being sent over (`whatsapp`, `email`). The code is
+  sent in the background, so a failed send is not reported here:
+
+  ```json
+  {
+    "data": {
+      "mfa_required": true,
+      "sent_to": ["whatsapp", "email"]
+    }
+  }
+  ```
+
+  ## Errors
+
+  - `400`: the `otp` is wrong or has expired. The user can try again.
+  - `401`: wrong phone or password, or no `user` object in the body:
+    `{ "error": { "status": 401, "message": "Invalid phone or password" } }`.
+  - `403`: the organization is suspended or paused, with a message saying so and pointing to
+    support@glific.org.
+  - `429`: too many requests, either from this IP address (more than 100 in a minute, shared
+    with every other endpoint called without a token) or login attempts for
+    this phone number in this organization (more than 60 in a minute). The body is plain text,
+    `Rate limit exceeded`, not JSON. Every attempt counts, including correct ones.
+  - `429`: sending a login code was tried less than 30 seconds ago. This is JSON:
+    `{ "error": { "status": 429, "message": "Please wait 30 seconds before asking for another code." } }`.
+  - `429`: more than 10 codes were tried for this user in 10 minutes. This is JSON too, with the
+    message `Too many attempts. Please try again in 10 minutes.`

@@ -7,8 +7,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
   alias Glific.{
     Caches,
+    GCS.MediaUrl,
     Partners,
-    Partners.Saas
+    Partners.Saas,
+    PublicHttp,
+    Vault
   }
 
   use Tesla
@@ -42,6 +45,9 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   # Returns the raw media bytes directly (one-step, no decryption).
   @filemanager_url "https://filemanager.gupshup.io/wa/"
   @library_templates_recv_timeout 30_000
+  @page_size 100
+  @max_pages 100
+  @max_retry_after_seconds 10
 
   @modes [
     "ENQUEUED",
@@ -116,27 +122,57 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   @doc """
    Get Gupshup media handle id based on giving org id and the URL. media_name is used as a label for the resource
   """
-  @spec get_media_handle_id(non_neg_integer, binary, String.t()) :: String.t() | term()
+  @spec get_media_handle_id(non_neg_integer, binary, String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
   def get_media_handle_id(org_id, url, media_name) do
-    with {:ok, path} <- get_resource_local_path(url, media_name) do
-      data =
-        Multipart.new()
-        |> Multipart.add_file(path, name: "file")
-        |> Multipart.add_field("file_type", MIME.from_path(url))
-
-      (app_url!(org_id) <> "/upload/media")
-      |> post_request(data,
-        org_id: org_id
-      )
-      |> case do
-        {:ok, %{"status" => "success", "handleId" => %{"message" => handle_id}} = _res} ->
-          handle_id
-
-        {:error, error} ->
-          raise(error)
+    with {:ok, path} <- get_resource_local_path(url, media_name, org_id) do
+      try do
+        upload_media(org_id, url, path)
+      after
+        File.rm(path)
       end
     end
   end
+
+  @spec upload_media(non_neg_integer, String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp upload_media(org_id, url, path) do
+    data =
+      Multipart.new()
+      |> Multipart.add_file(path, name: "file")
+      |> Multipart.add_field("file_type", MIME.from_path(url))
+
+    (app_url!(org_id) <> "/upload/media")
+    |> post_request(data, org_id: org_id)
+    |> case do
+      {:ok, %{"status" => "success", "handleId" => %{"message" => handle_id}} = _res} ->
+        {:ok, handle_id}
+
+      {:ok, response} ->
+        Logger.error(
+          "Unexpected template media upload response: #{SafeLog.safe_inspect(response)}"
+        )
+
+        {:error, "Could not upload the template media: #{media_upload_error(response)}"}
+
+      {:error, error} ->
+        {:error, "Could not upload the template media: #{media_upload_error(error)}"}
+    end
+  end
+
+  @spec media_upload_error(any()) :: String.t()
+  defp media_upload_error(%{"message" => message}) when is_binary(message), do: message
+
+  defp media_upload_error(%Tesla.Env{status: status, body: body}) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{"message" => message}} when is_binary(message) -> message
+      _ -> "status #{status}"
+    end
+  end
+
+  defp media_upload_error(%Tesla.Env{status: status}), do: "status #{status}"
+  defp media_upload_error(%{}), do: "unexpected response from Gupshup"
+  defp media_upload_error(error), do: SafeLog.safe_inspect(error)
 
   @doc """
     Transfer balance from ISV partner to app
@@ -268,32 +304,31 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @doc """
-  Downloads the resource from the given url and returns the local path
+  Downloads the resource from the given url to a unique temporary file and returns its path
   """
-  @spec get_resource_local_path(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def get_resource_local_path(resource_url, media_name) do
-    case Tesla.get(resource_url) do
-      {:ok, %Tesla.Env{body: body}} ->
-        file_name = get_filename_from_resource_url(resource_url, media_name)
-        :ok = File.write!(file_name, body)
-        {:ok, file_name}
+  @spec get_resource_local_path(String.t(), String.t(), non_neg_integer() | nil) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def get_resource_local_path(resource_url, media_name, org_id \\ nil) do
+    signed_url =
+      resource_url
+      |> Glific.encode_url_path()
+      |> MediaUrl.sign(org_id, expires_in: 300)
+
+    [url: signed_url, max_redirects: 5]
+    |> PublicHttp.request(max_body_size: 110_000_000, receive_timeout: 30_000)
+    |> Req.get()
+    |> case do
+      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
+        path = local_media_path(resource_url, media_name)
+        :ok = File.write!(path, body)
+        {:ok, path}
+
+      {:ok, %Req.Response{status: status}} ->
+        {:error, "Could not download the template media, status #{status}"}
 
       {:error, err} ->
-        Logger.error("Error downloading file due to #{Glific.SafeLog.safe_inspect(err)}")
-        {:error, "#{Glific.SafeLog.safe_inspect(err)}"}
+        {:error, "Could not download the template media: #{SafeLog.safe_inspect(err)}"}
     end
-  end
-
-  @doc """
-  Deletes the file, that has been downloaded locally by the `get_resource_local_path/2`
-  """
-  @spec delete_local_resource(nil | String.t(), String.t()) :: :ok | {:error, atom()}
-  def delete_local_resource(nil, _media_name), do: :ok
-
-  def delete_local_resource(resource_url, media_name) do
-    resource_url
-    |> get_filename_from_resource_url(media_name)
-    |> File.rm()
   end
 
   @doc """
@@ -350,18 +385,121 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
         :ok
     end
+
+    # Outside the try above, so a failed earlier step (e.g. an OTP template that already exists on a
+    # credential re-save) doesn't skip it.
+    set_whatsapp_forms_subscription(org_id)
+    :ok
   end
 
   @doc """
-  Fetch HSM templates using partner token (Gupshup partner API)
+  Subscribes the organization's app to WhatsApp Form replies, which Gupshup sends only on this V3 webhook.
   """
-  @spec get_templates(non_neg_integer()) :: {:ok, any()} | {:error, String.t()}
-  def get_templates(org_id) do
-    with {:ok, %{partner_app_token: token}} <- get_partner_app_token(org_id) do
-      url = app_url!(org_id) <> "/templates"
-      headers = [{"Authorization", token}]
-      get(url, headers: headers)
+  @spec set_whatsapp_forms_subscription(non_neg_integer()) :: :ok | {:error, String.t()}
+  def set_whatsapp_forms_subscription(org_id) do
+    case set_subscription(org_id, nil, ["FLOW_MESSAGE"], 3, "whatsapp_forms_webhook") do
+      {:ok, _response} ->
+        :ok
+
+      {:error, %Tesla.Env{status: 400, body: body}} when is_binary(body) ->
+        if String.contains?(body, "Duplicate component tag"),
+          do: :ok,
+          else: report_whatsapp_forms_subscription_failure(org_id, body)
+
+      {:error, error} ->
+        report_whatsapp_forms_subscription_failure(org_id, error)
     end
+  rescue
+    error -> report_whatsapp_forms_subscription_failure(org_id, error)
+  end
+
+  @spec report_whatsapp_forms_subscription_failure(non_neg_integer(), any()) ::
+          {:error, String.t()}
+  defp report_whatsapp_forms_subscription_failure(org_id, reason) do
+    Glific.log_error(
+      "Failed to set the WhatsApp Forms webhook subscription for org #{org_id}: " <>
+        Glific.SafeLog.safe_inspect(reason)
+    )
+  end
+
+  @doc """
+  Fetch every HSM template of the organization's app, page by page; fails if any page fails
+  """
+  @spec get_templates(non_neg_integer()) :: {:ok, list(map())} | {:error, String.t()}
+  def get_templates(org_id) do
+    with {:ok, authorization} <- app_authorization(org_id) do
+      url = app_url!(org_id) <> "/template/list"
+      fetch_template_pages(url, [{"Authorization", authorization}], 1, [])
+    end
+  end
+
+  @spec fetch_template_pages(String.t(), list(), pos_integer(), list()) ::
+          {:ok, list(map())} | {:error, String.t()}
+  defp fetch_template_pages(_url, _headers, page_no, _pages) when page_no > @max_pages,
+    do: {:error, "Template list has more than #{@max_pages} pages"}
+
+  defp fetch_template_pages(url, headers, page_no, pages) do
+    with {:ok, templates} <- fetch_template_page(url, headers, page_no, true) do
+      pages = [templates | pages]
+
+      if length(templates) < @page_size do
+        # Pages are ordered by last modified time, so a template edited mid-sync can repeat
+        all_templates =
+          pages
+          |> Enum.reverse()
+          |> List.flatten()
+          |> Enum.uniq_by(& &1["id"])
+
+        {:ok, all_templates}
+      else
+        fetch_template_pages(url, headers, page_no + 1, pages)
+      end
+    end
+  end
+
+  @spec fetch_template_page(String.t(), list(), pos_integer(), boolean()) ::
+          {:ok, list(map())} | {:error, String.t()}
+  defp fetch_template_page(url, headers, page_no, retry?) do
+    url
+    |> get(headers: headers, query: [pageNo: page_no, pageSize: @page_size])
+    |> case do
+      {:ok, %Tesla.Env{status: 200, body: body}} ->
+        decode_templates(body, page_no)
+
+      {:ok, %Tesla.Env{status: 429} = env} when retry? ->
+        env
+        |> retry_after_seconds()
+        |> :timer.seconds()
+        |> Process.sleep()
+
+        fetch_template_page(url, headers, page_no, false)
+
+      error ->
+        {:error,
+         "Fetching templates page #{page_no} failed: #{Glific.SafeLog.safe_inspect(error)}"}
+    end
+  end
+
+  @spec decode_templates(String.t(), pos_integer()) :: {:ok, list(map())} | {:error, String.t()}
+  defp decode_templates(body, page_no) do
+    case Jason.decode(body) do
+      {:ok, %{"templates" => templates}} when is_list(templates) -> {:ok, templates}
+      _ -> {:error, "Invalid templates response for page #{page_no}"}
+    end
+  end
+
+  @spec retry_after_seconds(Tesla.Env.t()) :: non_neg_integer()
+  defp retry_after_seconds(%Tesla.Env{headers: headers}) do
+    Enum.find_value(headers, 1, fn {name, value} ->
+      with "x-rate-limit-retry-after-seconds" <- String.downcase(name),
+           {seconds, _} <- Integer.parse(value) do
+        seconds
+        |> max(0)
+        |> min(@max_retry_after_seconds)
+      else
+        _ -> nil
+      end
+    end)
   end
 
   @doc """
@@ -376,8 +514,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   end
 
   @global_organization_id 0
+  @doc """
+  Returns the cached partner token, logging in to Gupshup when none is cached.
+  """
   @spec get_partner_token :: {:ok, map()} | {:error, any}
-  defp get_partner_token do
+  def get_partner_token do
     # disabling the cache refresh because by default whenever
     # we fetch the info from cache it refreshes the TTL
     {:ok, partner_token} =
@@ -425,27 +566,250 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     end
   end
 
-  @spec get_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: any}}
-  defp get_partner_app_token(org_id) do
+  @doc """
+  Returns the token for the organization's app-level APIs: the partner universal token, else its stored partner app token.
+  """
+  @spec get_app_token(non_neg_integer) ::
+          {:error, String.t()}
+          | {:ok, %{universal_token: String.t()}}
+          | {:ok, %{partner_app_token: String.t()}}
+  def get_app_token(org_id) do
+    case get_universal_token() do
+      {:ok, universal_token} -> {:ok, %{universal_token: universal_token}}
+      {:error, _reason} -> cached_partner_app_token(org_id)
+    end
+  end
+
+  @doc """
+  Returns the `Authorization` header value for the organization's app-level APIs.
+  """
+  @spec app_authorization(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
+  def app_authorization(org_id) do
+    case get_app_token(org_id) do
+      {:ok, %{universal_token: universal_token}} -> {:ok, "Bearer " <> universal_token}
+      {:ok, %{partner_app_token: partner_app_token}} -> {:ok, partner_app_token}
+      error -> error
+    end
+  end
+
+  @spec cached_partner_app_token(non_neg_integer) ::
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  defp cached_partner_app_token(org_id) do
     {:ok, partner_app_token} = Caches.get(org_id, "partner_app_token", refresh_cache: false)
 
     if partner_app_token,
       do: {:ok, %{partner_app_token: partner_app_token}},
-      else: fetch_partner_app_token(org_id)
+      else: stored_partner_app_token(org_id)
   end
 
-  @spec fetch_partner_app_token(non_neg_integer) ::
-          {:error, String.t()} | {:ok, %{partner_app_token: any}}
-  defp fetch_partner_app_token(org_id) do
-    url = app_url!(org_id) <> "/token"
+  # A day-long token limits exposure if it leaks, and one orphaned by a failed revoke frees its
+  # slot in Gupshup's cap of 3 within a day. Gupshup rejects an expiry under 24h by its own clock,
+  # so an hour of margin covers request latency and clock skew.
+  @universal_token_lifetime :timer.hours(25)
+  @universal_token_renew_before :timer.hours(7)
+  # Gupshup allows 3 universal token mints a minute, so a failed mint is retried after a pause
+  # instead of on every request.
+  @universal_token_retry_after :timer.minutes(15)
 
-    get_request(url, token_type: :partner_token)
+  @doc """
+  Returns the partner universal token from the cache, else the one stored in the SaaS credentials, else a newly minted one.
+  """
+  @spec get_universal_token :: {:ok, String.t()} | {:error, any()}
+  def get_universal_token do
+    # Caches.fetch runs one loader while concurrent cold-cache callers wait for it, so a burst of
+    # requests mints one token instead of exhausting Gupshup's rate limit and token cap.
+    case Caches.fetch(@global_organization_id, "universal_token", fn _key ->
+           with {:ok, value, ttl} <- load_universal_token(), do: {:commit, value, ttl: ttl}
+         end) do
+      {:commit, token, _options} when is_binary(token) -> {:ok, token}
+      {:ok, token} when is_binary(token) -> {:ok, token}
+      {:error, reason} -> {:error, reason}
+      _unavailable -> {:error, :universal_token_unavailable}
+    end
+  end
+
+  @spec load_universal_token :: {:ok, String.t() | :unavailable, pos_integer} | {:error, any()}
+  defp load_universal_token do
+    partner_id = Application.get_env(:glific, :gupshup_partner_id)
+    client_secret = Application.get_env(:glific, :gupshup_partner_client_secret)
+
+    if partner_id in [nil, ""] or client_secret in [nil, ""] do
+      {:error, :universal_token_not_configured}
+    else
+      # Restarts clear the cache; reusing the stored token keeps each environment at one
+      # active universal token instead of orphaning one per restart against Gupshup's cap of 3.
+      case stored_universal_token() do
+        {:ok, token, expires_at} ->
+          case expires_at - @universal_token_renew_before - System.system_time(:millisecond) do
+            ttl when ttl > 0 -> {:ok, token, ttl}
+            _ -> refresh_universal_token(partner_id, client_secret, {token, expires_at})
+          end
+
+        :none ->
+          refresh_universal_token(partner_id, client_secret, nil)
+      end
+    end
+  end
+
+  @spec stored_universal_token :: {:ok, String.t(), integer()} | :none
+  defp stored_universal_token do
+    with %{"universal_token" => encrypted_token, "universal_token_expires_at" => expires_at}
+         when is_binary(encrypted_token) and is_integer(expires_at) <- Saas.isv_credentials(),
+         true <- expires_at > System.system_time(:millisecond),
+         {:ok, token} <- decrypt_universal_token(encrypted_token) do
+      {:ok, token, expires_at}
+    else
+      _ -> :none
+    end
+  end
+
+  @spec refresh_universal_token(String.t(), String.t(), {String.t(), integer()} | nil) ::
+          {:ok, String.t() | :unavailable, pos_integer}
+  defp refresh_universal_token(partner_id, client_secret, current) do
+    case mint_universal_token(partner_id, client_secret) do
+      {:ok, token, ttl} ->
+        revoke_replaced_universal_token(partner_id, token, current)
+        {:ok, token, ttl}
+
+      {:error, reason} ->
+        Glific.log_error("Gupshup universal token mint failed: " <> SafeLog.safe_inspect(reason))
+        retry_universal_token_later(current)
+    end
+  end
+
+  # A token still inside its renewal window remains valid, so it keeps serving until a retry
+  # succeeds; with no usable token callers fall back to the stored app token meanwhile.
+  @spec retry_universal_token_later({String.t(), integer()} | nil) ::
+          {:ok, String.t() | :unavailable, pos_integer}
+  defp retry_universal_token_later(nil), do: {:ok, :unavailable, @universal_token_retry_after}
+
+  defp retry_universal_token_later({token, expires_at}) do
+    remaining = expires_at - System.system_time(:millisecond)
+    {:ok, token, max(min(@universal_token_retry_after, remaining), 1)}
+  end
+
+  # Staging and production share the partner admin's cap of 3 active universal tokens, so the
+  # replaced token is revoked instead of holding a slot until it expires.
+  @spec revoke_replaced_universal_token(String.t(), String.t(), {String.t(), integer()} | nil) ::
+          :ok | :error
+  defp revoke_replaced_universal_token(_partner_id, _token, nil), do: :ok
+
+  defp revoke_replaced_universal_token(partner_id, token, {replaced_token, _expires_at}) do
+    partner_auth_request("#{partner_id}/auth/revoke",
+      form: %{"token" => replaced_token},
+      auth: {:bearer, token}
+    )
     |> case do
-      {:ok, res} ->
-        app_token = get_in(res, ["token", "token"])
+      {:ok, %Req.Response{status: status}} when status in 200..299 or status == 410 ->
+        :ok
+
+      error ->
+        Glific.log_error(
+          "Could not revoke the replaced Gupshup universal token: " <>
+            SafeLog.safe_inspect(error)
+        )
+
+        :error
+    end
+  end
+
+  # isv_credentials is a plain map column, so the token is encrypted with the same vault that
+  # protects organization credential secrets.
+  @spec encrypt_universal_token(String.t()) :: {:ok, String.t()} | {:error, any()}
+  defp encrypt_universal_token(token) do
+    with {:ok, ciphertext} <- Vault.encrypt(token), do: {:ok, Base.encode64(ciphertext)}
+  end
+
+  @spec decrypt_universal_token(String.t()) :: {:ok, String.t()} | :error
+  defp decrypt_universal_token(encrypted_token) do
+    with {:ok, ciphertext} <- Base.decode64(encrypted_token),
+         {:ok, token} <- Vault.decrypt(ciphertext) do
+      {:ok, token}
+    else
+      _ -> :error
+    end
+  rescue
+    # Cloak raises instead of returning an error on ciphertext too short to carry its tag.
+    _ -> :error
+  end
+
+  @spec mint_universal_token(String.t(), String.t()) ::
+          {:ok, String.t(), pos_integer} | {:error, any()}
+  defp mint_universal_token(partner_id, client_secret) do
+    expires_at = System.system_time(:millisecond) + @universal_token_lifetime
+
+    request_params = %{
+      "email" => Saas.isv_credentials()["email"],
+      "clientSecret" => client_secret,
+      # Gupshup rejects a name already used by an active token, so every mint gets a fresh one.
+      "name" => "glific-#{System.system_time(:millisecond)}",
+      "expiry" => expires_at
+    }
+
+    with {:ok, %Req.Response{status: status, body: body}} when status in 200..299 <-
+           partner_auth_request("#{partner_id}/auth/token", form: request_params),
+         {:ok, token} <- decode_minted_token(body),
+         {:ok, encrypted_token} <- encrypt_universal_token(token),
+         {:ok, _saas} <-
+           Saas.update_isv_credentials(%{
+             "universal_token" => encrypted_token,
+             "universal_token_expires_at" => expires_at
+           }) do
+      {:ok, token, @universal_token_lifetime - @universal_token_renew_before}
+    else
+      {:ok, %Req.Response{} = response} -> {:error, response}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec partner_auth_request(String.t(), Keyword.t()) ::
+          {:ok, Req.Response.t()} | {:error, Exception.t()}
+  defp partner_auth_request(path, options) do
+    options = [url: "https://partner.gupshup.io/partner/" <> path] ++ options
+
+    case Application.get_env(:glific, :gupshup_partner_req_plug) do
+      nil -> Req.post(options)
+      plug -> Req.post([plug: plug] ++ options)
+    end
+  end
+
+  @spec decode_minted_token(any()) :: {:ok, String.t()} | {:error, String.t()}
+  defp decode_minted_token(%{"token" => token}) when is_binary(token) and token != "",
+    do: {:ok, token}
+
+  defp decode_minted_token(_body), do: {:error, "Token missing in Gupshup mint response"}
+
+  @spec stored_partner_app_token(non_neg_integer) ::
+          {:error, String.t()} | {:ok, %{partner_app_token: String.t()}}
+  defp stored_partner_app_token(org_id) do
+    case Partners.organization(org_id).services["bsp"] do
+      %{secrets: %{"app_token" => app_token}} when is_binary(app_token) and app_token != "" ->
         Caches.set(org_id, "partner_app_token", app_token, ttl: :timer.hours(22))
         {:ok, %{partner_app_token: app_token}}
+
+      _ ->
+        Glific.log_exception(%Error{
+          message: "Gupshup app token not found",
+          reason: "organization_id: #{org_id}"
+        })
+
+        {:error, "Gupshup app token not found"}
+    end
+  end
+
+  @doc """
+  Fetches the organization's partner app token from Gupshup using the partner token.
+  """
+  @spec request_partner_app_token(non_neg_integer) :: {:ok, String.t()} | {:error, String.t()}
+  def request_partner_app_token(org_id) do
+    (app_url!(org_id) <> "/token")
+    |> get_request(token_type: :partner_token)
+    |> case do
+      {:ok, %{"token" => %{"token" => app_token}}} when is_binary(app_token) ->
+        {:ok, app_token}
+
+      {:ok, _response} ->
+        {:error, "Partner app token missing in Gupshup response"}
 
       {:error, error} ->
         {:error, "Could not fetch the partner app token #{Glific.SafeLog.safe_inspect(error)}"}
@@ -459,7 +823,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
   def headers(:app_token, opts) do
     org_id = Keyword.get(opts, :org_id)
 
-    case get_partner_app_token(org_id) do
+    case get_app_token(org_id) do
+      # Gupshup rejects a universal token (401) when it is also sent in the `token` header.
+      {:ok, %{universal_token: universal_token}} ->
+        [{"Authorization", "Bearer " <> universal_token}]
+
       {:ok, %{partner_app_token: partner_app_token}} ->
         [{"token", partner_app_token}, {"Authorization", partner_app_token}]
 
@@ -491,8 +859,11 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
 
     post(url, data, headers: req_headers)
     |> case do
-      {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
-        {:ok, Jason.decode!(body)}
+      {:ok, %Tesla.Env{status: status, body: body} = resp} when status in 200..299 ->
+        case Jason.decode(body) do
+          {:ok, decoded} -> {:ok, decoded}
+          {:error, _} -> {:error, resp}
+        end
 
       {:ok, resp} ->
         {:error, resp}
@@ -648,23 +1019,28 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
     end
   end
 
-  @spec get_filename_from_resource_url(String.t(), String.t()) :: String.t()
-  defp get_filename_from_resource_url(resource_url, media_name) do
+  @spec local_media_path(String.t(), String.t()) :: String.t()
+  defp local_media_path(resource_url, media_name) do
     file_format =
       MIME.from_path(resource_url)
       |> String.split("/")
       |> List.last()
 
-    "template-asset-#{media_name}.#{file_format}"
+    Path.join(
+      System.tmp_dir!(),
+      "template-asset-#{media_name}-#{Ecto.UUID.generate()}.#{file_format}"
+    )
   end
 
   @spec fetch_app_details_by_app_name(String.t()) :: map() | String.t()
   defp fetch_app_details_by_app_name(app_name) do
-    with {:ok, %{"partnerAppsList" => list}} <-
-           get_request(@partner_url <> "/api/partnerApps", token_type: :partner_token),
-         [app | _] <- Enum.filter(list, fn app -> app["name"] == app_name end) do
-      app
-    else
+    case find_partner_app(app_name, 1) do
+      {:ok, nil} ->
+        "Invalid Gupshup App"
+
+      {:ok, app} ->
+        app
+
       {:error, error} ->
         Glific.log_exception(%Error{
           message: "Fetching app details for app #{app_name} failed",
@@ -672,11 +1048,37 @@ defmodule Glific.Providers.Gupshup.PartnerAPI do
         })
 
         "Fetching app details failed, please double check App name and API key are correct"
-
-      _ ->
-        "Invalid Gupshup App"
     end
   end
+
+  @spec find_partner_app(String.t(), pos_integer()) :: {:ok, map() | nil} | {:error, any()}
+  defp find_partner_app(app_name, page) do
+    query = URI.encode_query(page: page, pageSize: @page_size, searchTerm: app_name)
+
+    (@partner_url <> "/api/partnerApps?" <> query)
+    |> get_request(token_type: :partner_token)
+    |> case do
+      {:ok, %{"partnerAppsList" => apps} = response} ->
+        app = Enum.find(apps, &(&1["name"] == app_name))
+
+        # searchTerm matches substrings, so the exact name can sit on a later page
+        if is_nil(app) and more_pages?(response, page),
+          do: find_partner_app(app_name, page + 1),
+          else: {:ok, app}
+
+      {:ok, _response} ->
+        {:ok, nil}
+
+      error ->
+        error
+    end
+  end
+
+  @spec more_pages?(map(), pos_integer()) :: boolean()
+  defp more_pages?(%{"totalPages" => total_pages}, page) when is_integer(total_pages),
+    do: page < total_pages
+
+  defp more_pages?(_response, _page), do: false
 
   @spec fetch_app_details_by_app_id(String.t()) :: map() | String.t()
   defp fetch_app_details_by_app_id(app_id) do

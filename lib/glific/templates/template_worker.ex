@@ -4,7 +4,7 @@ defmodule Glific.Templates.TemplateWorker do
   """
 
   require Logger
-  alias Glific.{Notification, Notifications, Notifications.Notification, Templates}
+  alias Glific.{Notification, Notifications, Notifications.Notification, SafeLog, Templates}
 
   use Oban.Worker,
     queue: :default,
@@ -46,7 +46,7 @@ defmodule Glific.Templates.TemplateWorker do
   @doc """
   Standard perform method to use Oban worker
   """
-  @spec perform(Oban.Job.t()) :: :ok
+  @spec perform(Oban.Job.t()) :: :ok | {:cancel, String.t()}
   def perform(
         %Oban.Job{
           args: %{
@@ -59,10 +59,18 @@ defmodule Glific.Templates.TemplateWorker do
     Repo.put_process_state(organization_id)
     Logger.info("Applying template for org_id: #{organization_id} title: #{title}")
 
-    process_template(template)
-    |> Glific.Templates.create_session_template()
+    template
+    |> process_template()
+    |> Templates.create_session_template()
+    |> case do
+      {:ok, _session_template} ->
+        :ok
 
-    :ok
+      {:error, reason} ->
+        message = "Failed to apply template #{title}: #{apply_error_message(reason)}"
+        send_notification(organization_id, message, Notifications.types().critical)
+        {:cancel, message}
+    end
   end
 
   def perform(%Oban.Job{args: %{"organization_id" => org_id, "sync_hsm" => true}}) do
@@ -102,6 +110,17 @@ defmodule Glific.Templates.TemplateWorker do
       entity: %{Provider: "Gupshup"}
     })
   end
+
+  @spec apply_error_message(any()) :: String.t()
+  defp apply_error_message([_field, message]) when is_binary(message), do: message
+
+  defp apply_error_message(%Ecto.Changeset{} = changeset),
+    do:
+      changeset
+      |> Ecto.Changeset.traverse_errors(fn {msg, _opts} -> msg end)
+      |> SafeLog.safe_inspect()
+
+  defp apply_error_message(reason), do: SafeLog.safe_inspect(reason)
 
   defp process_template(template) do
     button_type = Glific.safe_string_to_atom(template["button_type"])

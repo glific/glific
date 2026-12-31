@@ -123,7 +123,7 @@ defmodule Glific.Scripts.TtsStressTest do
     {micros, results} =
       :timer.tc(fn ->
         1..concurrency
-        |> Task.async_stream(
+        |> Glific.Task.Supervisor.async_stream(
           fn i ->
             text = "Parallel call #{i}. #{@medium_text}"
             {i, timed_call(org_id, text)}
@@ -210,7 +210,7 @@ defmodule Glific.Scripts.TtsStressTest do
 
   defp count_tmp_audio_files(tmp) do
     File.ls!(tmp)
-    |> Enum.count(&(String.ends_with?(&1, ".pcm") or String.ends_with?(&1, ".mp3")))
+    |> Enum.count(&(String.ends_with?(&1, ".audio") or String.ends_with?(&1, ".mp3")))
   end
 
   defp avg([]), do: 0

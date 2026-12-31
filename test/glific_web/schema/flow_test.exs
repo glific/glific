@@ -79,7 +79,7 @@ defmodule GlificWeb.Schema.FlowTest do
     assert {:ok, query_data} = result
 
     flows = get_in(query_data, [:data, "flows"])
-    assert length(flows) > 0
+    assert [_ | _] = flows
 
     res =
       flows |> get_in([Access.all(), "name"]) |> Enum.find(fn name -> name == "Help Workflow" end)
@@ -253,7 +253,7 @@ defmodule GlificWeb.Schema.FlowTest do
       get_in(query_data, [:data, "exportFlow", "export_data"])
       |> Jason.decode!()
 
-    assert length(data["flows"]) > 0
+    assert [_ | _] = data["flows"]
 
     assert Enum.any?(data["flows"], fn flow -> flow["definition"]["name"] == name end)
   end
@@ -277,7 +277,7 @@ defmodule GlificWeb.Schema.FlowTest do
     Flows.list_flows(%{id: flow.id})
     |> Enum.each(fn flow -> Flows.delete_flow(flow) end)
 
-    assert length(data["flows"]) > 0
+    assert [_ | _] = data["flows"]
     import_flow = data |> Jason.encode!()
     result = auth_query_gql_by(:import_flow, user, variables: %{"flow" => import_flow})
     assert {:ok, query_data} = result
@@ -304,7 +304,7 @@ defmodule GlificWeb.Schema.FlowTest do
       get_in(query_data, [:data, "exportFlow", "export_data"])
       |> Jason.decode!()
 
-    assert length(data["flows"]) > 0
+    assert [_ | _] = data["flows"]
 
     # Deleting all existing flows as importing New Contact Flow creates sub flows as well
     Flows.list_flows(%{id: flow.id})
@@ -350,7 +350,7 @@ defmodule GlificWeb.Schema.FlowTest do
       get_in(query_data, [:data, "exportFlow", "export_data"])
       |> Jason.decode!()
 
-    assert length(data["flows"]) > 0
+    assert [_ | _] = data["flows"]
     import_flow = data |> Jason.encode!()
     result = auth_query_gql_by(:import_flow, user, variables: %{"flow" => import_flow})
     assert {:ok, query_data} = result
@@ -553,6 +553,39 @@ defmodule GlificWeb.Schema.FlowTest do
     assert Enum.all?(errors, fn error -> error["blocking"] == false end)
   end
 
+  test "Publish a flow with a dangling node returns the dangling node uuid as the key", %{
+    manager: user
+  } do
+    {:ok, flow} =
+      Repo.fetch_by(Flow, %{name: "Language Workflow", organization_id: user.organization_id})
+
+    {:ok, revision} = Repo.fetch_by(FlowRevision, %{flow_id: flow.id, revision_number: 0})
+
+    dangling_node = %{
+      "uuid" => "0808cc85-a9dd-424c-bd5e-040fbbcc6d42",
+      "actions" => [],
+      "exits" => [%{"uuid" => Ecto.UUID.generate(), "destination_uuid" => nil}]
+    }
+
+    definition = Map.update!(revision.definition, "nodes", &(&1 ++ [dangling_node]))
+
+    {:ok, _revision} =
+      revision |> FlowRevision.changeset(%{definition: definition}) |> Repo.update()
+
+    result = auth_query_gql_by(:publish, user, variables: %{"uuid" => flow.uuid})
+    assert {:ok, query_data} = result
+    assert query_data[:errors] == nil
+
+    error =
+      query_data
+      |> get_in([:data, "publishFlow", "errors"])
+      |> Enum.find(&(&1["message"] == "Your flow has dangling nodes"))
+
+    assert error["key"] == "0808cc85-a9dd-424c-bd5e-040fbbcc6d42"
+    assert error["category"] == "Warning"
+    assert error["blocking"] == false
+  end
+
   test "Start flow for a contact", %{manager: user} = attrs do
     {:ok, flow} =
       Repo.fetch_by(Flow, %{name: "Test Workflow", organization_id: user.organization_id})
@@ -658,6 +691,66 @@ defmodule GlificWeb.Schema.FlowTest do
     assert get_in(query_data, [:data, "terminateContactFlows", "success"]) == true
   end
 
+  test "terminating a contact's flows on one channel leaves the other channel's running",
+       %{manager: user} = attrs do
+    contact = Fixtures.contact_fixture()
+
+    [whatsapp, web] =
+      Enum.map([:whatsapp, :web], fn channel ->
+        {:ok, context} =
+          FlowContext.create_flow_context(%{
+            contact_id: contact.id,
+            flow_id: 1,
+            flow_uuid: Ecto.UUID.generate(),
+            uuid_map: %{},
+            channel: channel,
+            organization_id: attrs.organization_id
+          })
+
+        context
+      end)
+
+    result =
+      auth_query_gql_by(:terminate_contact_flows, user,
+        variables: %{"contactId" => contact.id, "channel" => "WEB"}
+      )
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "terminateContactFlows", "success"]) == true
+
+    assert Repo.get!(FlowContext, web.id).completed_at != nil
+    assert is_nil(Repo.get!(FlowContext, whatsapp.id).completed_at)
+  end
+
+  test "terminating a contact's flows without a channel leaves the web flows running",
+       %{manager: user} = attrs do
+    contact = Fixtures.contact_fixture()
+
+    [whatsapp, web] =
+      Enum.map([:whatsapp, :web], fn channel ->
+        {:ok, context} =
+          FlowContext.create_flow_context(%{
+            contact_id: contact.id,
+            flow_id: 1,
+            flow_uuid: Ecto.UUID.generate(),
+            uuid_map: %{},
+            channel: channel,
+            organization_id: attrs.organization_id
+          })
+
+        context
+      end)
+
+    result =
+      auth_query_gql_by(:terminate_contact_flows, user, variables: %{"contactId" => contact.id})
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "terminateContactFlows", "success"]) == true
+
+    assert Repo.get!(FlowContext, whatsapp.id).completed_at != nil
+    assert is_nil(Repo.get!(FlowContext, web.id).completed_at)
+  end
+
   test "Reset all the counts for a flows", %{manager: user} do
     {:ok, flow} =
       Repo.fetch_by(Flow, %{name: "Test Workflow", organization_id: user.organization_id})
@@ -678,7 +771,7 @@ defmodule GlificWeb.Schema.FlowTest do
     contact =
       Fixtures.contact_fixture(%{organization_id: user.organization_id})
 
-    GroupContacts.update_group_contacts(%{
+    GroupContacts.update_group_members(%{
       group_id: group.id,
       add_contact_ids: [contact.id],
       delete_contact_ids: [],
@@ -797,6 +890,16 @@ defmodule GlificWeb.Schema.FlowTest do
 
     assert message_broadcast.completed_at == nil
 
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, glific_admin,
+        variables: %{"messageBroadcastId" => message_broadcast.id}
+      )
+
+    assert %{"success" => 0, "failed" => 0, "pending" => 2} =
+             query_data
+             |> get_in([:data, "broadcastStats"])
+             |> Jason.decode!()
+
     # lets sleep for 3 seconds, to ensure that messages have been delivered
     Broadcast.execute_broadcasts(attrs.organization_id)
     Process.sleep(3_000)
@@ -813,10 +916,71 @@ defmodule GlificWeb.Schema.FlowTest do
     assert {:ok, query_data} = result
     broadcast_stats = get_in(query_data, [:data, "broadcastStats"])
     broadcast_map = Jason.decode!(broadcast_stats)
-    assert true == Map.has_key?(broadcast_map, "failed")
+    assert %{"success" => 2, "failed" => 0, "pending" => 0} = broadcast_map
     assert true == Map.has_key?(broadcast_map, "msg_categories")
-    assert true == Map.has_key?(broadcast_map, "pending")
-    assert true == Map.has_key?(broadcast_map, "success")
+  end
+
+  test "message broadcast stats rejects another organization's broadcast",
+       %{manager: manager} = attrs do
+    [flow | _tail] = Flows.list_flows(%{filter: attrs})
+    group = Fixtures.group_fixture()
+    {:ok, flow} = Flows.start_group_flow(flow, [group.id])
+
+    {:ok, message_broadcast} =
+      Repo.fetch_by(MessageBroadcast, %{group_id: group.id, flow_id: flow.id})
+
+    other_organization =
+      Fixtures.organization_fixture(%{shortcode: "other_organization_broadcast_stats"})
+
+    Repo.put_organization_id(other_organization.id)
+
+    other_manager =
+      Fixtures.user_fixture(%{roles: ["manager"], organization_id: other_organization.id})
+
+    Repo.put_organization_id(manager.organization_id)
+
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, other_manager,
+        variables: %{"messageBroadcastId" => message_broadcast.id}
+      )
+
+    assert %{"errors" => [%{"message" => [message]}]} =
+             query_data
+             |> get_in([:data, "broadcastStats"])
+             |> Jason.decode!()
+
+    assert message == "Message broadcast not found or permission denied."
+  end
+
+  test "message broadcast stats rejects a non-numeric id", %{manager: manager} do
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, manager,
+        variables: %{"messageBroadcastId" => "0 UNION SELECT 1, 'sent', now(), 'x', 'read', NULL"}
+      )
+
+    assert %{"errors" => [%{"message" => [message]}]} =
+             query_data
+             |> get_in([:data, "broadcastStats"])
+             |> Jason.decode!()
+
+    assert message == "Message broadcast not found or permission denied."
+  end
+
+  test "message broadcast stats rejects a staff user", %{staff: staff} = attrs do
+    [flow | _tail] = Flows.list_flows(%{filter: attrs})
+    group = Fixtures.group_fixture()
+    {:ok, flow} = Flows.start_group_flow(flow, [group.id])
+
+    {:ok, message_broadcast} =
+      Repo.fetch_by(MessageBroadcast, %{group_id: group.id, flow_id: flow.id})
+
+    {:ok, query_data} =
+      auth_query_gql_by(:broadcast_stats, staff,
+        variables: %{"messageBroadcastId" => message_broadcast.id}
+      )
+
+    assert [error] = get_in(query_data, [:errors])
+    assert error.message == "Unauthorized"
   end
 
   test "Start flow for a whatsapp group", %{manager: user} = _attrs do
@@ -1097,6 +1261,7 @@ defmodule GlificWeb.Schema.FlowTest do
 
     # A sheet with this url already exists in the org, so `get_or_create_sheet/2`
     # resolves it via `Repo.fetch_by/2` (the happy path) instead of hitting the network.
+    Glific.PublicHttpStub.respond(200)
     existing_sheet = Fixtures.sheet_fixture(%{organization_id: user.organization_id})
 
     import_data = %{

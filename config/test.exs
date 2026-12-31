@@ -30,6 +30,18 @@ config :logger,
 # setting the state of the environment for use within code base
 config :glific, :environment, :test
 
+config :glific, :csv_download,
+  req: [plug: {Req.Test, Glific.CSV.Encoding}],
+  ssrf: [resolver: &Glific.DnsResolverStub.getaddrs/3]
+
+config :glific, :public_http,
+  req: [plug: {Req.Test, Glific.PublicHttp}],
+  ssrf: [resolver: &Glific.DnsResolverStub.getaddrs/3]
+
+config :glific, :webhook_request,
+  req: [plug: {Req.Test, Glific.Flows.Webhook}],
+  ssrf: [resolver: &Glific.DnsResolverStub.getaddrs/3]
+
 # The index lives in Cachex, which outlives a test's sandbox rollback, so writes do not rebuild it
 # by default. A test that wants the production behaviour turns this on for its duration.
 config :glific, :refresh_organization_index, false
@@ -98,3 +110,7 @@ config :glific, gupshup_partner_client_secret: "test_client_secret"
 # No org in the test suite has GCS credentials configured, so route web channel uploads to local
 # disk instead — never enabled in dev/prod.
 config :glific, :web_channel_local_media, true
+
+# The documentation search must not reach an embedding provider from a test.
+config :glific,
+  docs_embedding_request_options: [req_http_options: [plug: Glific.Docs.StubEmbeddings]]

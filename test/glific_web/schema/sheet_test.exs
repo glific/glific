@@ -21,24 +21,23 @@ defmodule GlificWeb.Schema.SheetTest do
   load_gql(:sync_sheet, GlificWeb.Schema, "assets/gql/sheets/sync_sheet.gql")
 
   setup do
+    Req.Test.stub(Glific.PublicHttp, fn
+      %{request_path: "/spreadsheets/d/partial" <> _} = conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "Key,Day,Message English,Video link,Message Hindi\r\n1/10/2022,1,Hi welcome to Glific. ,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,Glific में आपका स्वागत है।\r\n\n\n<!DOCTYPE html><html lang=\"en\"><head><meta name=\"description\" content=\"Web word processing, presentations and spreadsheets\"><meta name=\"viewport\" content=\"width=device-width"
+        )
+
+      conn ->
+        Plug.Conn.send_resp(
+          conn,
+          200,
+          "Key,Day,Message English,Video link,Message Hindi\r\n1/10/2022,1,Hi welcome to Glific. ,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,Glific में आपका स्वागत है।\r\n2/10/2022,2,Do you want to explore various programs that we have?,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,क्या आप हमारे पास मौजूद विभिन्न कार्यक्रमों का पता लगाना चाहते हैं?\r\n3/10/2022,3,Click on this link to know more about Glific,,Glific के बारे में अधिक जानने के लिए इस लिंक पर क्लिक करें\r\n4/10/2022,4,Please share your usecase,,कृपया अपना उपयोगकेस साझा करें"
+        )
+    end)
+
     Tesla.Mock.mock(fn
-      %{method: :get, url: nil} ->
-        {:error, :invalid_url}
-
-      %{method: :get, url: "https://docs.google.com/spreadsheets/d/partial" <> _} ->
-        %Tesla.Env{
-          status: 200,
-          body:
-            "Key,Day,Message English,Video link,Message Hindi\r\n1/10/2022,1,Hi welcome to Glific. ,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,Glific में आपका स्वागत है।\r\n\n\n<!DOCTYPE html><html lang=\"en\"><head><meta name=\"description\" content=\"Web word processing, presentations and spreadsheets\"><meta name=\"viewport\" content=\"width=device-width"
-        }
-
-      %{method: :get} ->
-        %Tesla.Env{
-          status: 200,
-          body:
-            "Key,Day,Message English,Video link,Message Hindi\r\n1/10/2022,1,Hi welcome to Glific. ,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,Glific में आपका स्वागत है।\r\n2/10/2022,2,Do you want to explore various programs that we have?,http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4,क्या आप हमारे पास मौजूद विभिन्न कार्यक्रमों का पता लगाना चाहते हैं?\r\n3/10/2022,3,Click on this link to know more about Glific,,Glific के बारे में अधिक जानने के लिए इस लिंक पर क्लिक करें\r\n4/10/2022,4,Please share your usecase,,कृपया अपना उपयोगकेस साझा करें"
-        }
-
       %{method: :post, url: _url} ->
         %Tesla.Env{
           status: 200,
@@ -75,7 +74,7 @@ defmodule GlificWeb.Schema.SheetTest do
     result = auth_query_gql_by(:list, user, variables: %{"opts" => %{"order" => "ASC"}})
     assert {:ok, query_data} = result
     sheets = get_in(query_data, [:data, "sheets"])
-    assert length(sheets) > 0
+    assert [_ | _] = sheets
     [sheet | _] = sheets
     assert get_in(sheet, ["label"]) == "sample sheet"
   end
@@ -256,13 +255,10 @@ defmodule GlificWeb.Schema.SheetTest do
   end
 
   test "validate_sheet returns appropriate error for inaccessible URL", %{manager: user} do
-    Tesla.Mock.mock(fn
-      %{
-        method: :get,
-        url:
-          "https://docs.google.com/spreadsheets/d/restricted_id/export?format=csv&gid=0&range=A1:ZZ1"
-      } ->
-        {:ok, %Tesla.Env{status: 403, body: "Forbidden"}}
+    Req.Test.stub(Glific.PublicHttp, fn
+      %{request_path: "/spreadsheets/d/restricted_id/export", query_string: query} = conn ->
+        assert query == "format=csv&gid=0&range=A1:ZZ1"
+        Plug.Conn.send_resp(conn, 403, "Forbidden")
     end)
 
     inaccessible_result =

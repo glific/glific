@@ -5,7 +5,9 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
     Fixtures,
     Flows,
     Flows.FlowLabel,
+    GcsFixtures,
     Groups,
+    PublicHttpStub,
     Seeds.SeedsDev,
     Settings,
     Templates,
@@ -15,7 +17,7 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
 
   alias GlificWeb.Flows.FlowEditorController
 
-  @password "Secret1234!"
+  @password "Secret12345!"
   @valid_language_attrs %{
     label: "English",
     label_locale: "English",
@@ -112,7 +114,7 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
         get_auth_token(conn, token)
         |> get("/flow-editor/fields", %{})
 
-      assert length(json_response(conn, 200)["results"]) > 0
+      assert [_ | _] = json_response(conn, 200)["results"]
     end
 
     test "fields with scope group", %{conn: conn, access_token: token} do
@@ -589,6 +591,99 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
       assert Flows.get_flow_revision(flow.uuid, revision.id)[:definition] == results
     end
 
+    test "validate-media returns a signed preview URL for the organization's bucket media",
+         %{conn: conn, access_token: token, organization_id: organization_id} do
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "media@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      raw_url =
+        "https://storage.googleapis.com/#{bucket}/uploads/preview-#{System.unique_integer([:positive])}.png"
+
+      PublicHttpStub.respond(200, "png-bytes", [{"content-type", "image/png"}])
+
+      FunWithFlags.enable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      response =
+        get_auth_token(conn, token)
+        |> get("/flow-editor/validate-media", %{"url" => raw_url, "type" => "image"})
+        |> json_response(200)
+
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      assert response["is_valid"] == true
+      assert String.starts_with?(response["preview_url"], raw_url <> "?")
+      assert response["preview_url"] =~ "X-Goog-Expires=86400"
+    end
+
+    test "validate-media returns no preview URL to a user below staff", %{
+      organization_id: organization_id
+    } do
+      {private_key_pem, _public_key} = GcsFixtures.generate_rsa_keypair()
+      bucket = "org-#{organization_id}-media"
+
+      GcsFixtures.create_gcs_credential(
+        organization_id,
+        bucket,
+        "media@example.iam.gserviceaccount.com",
+        private_key_pem
+      )
+
+      raw_url =
+        "https://storage.googleapis.com/#{bucket}/uploads/preview-#{System.unique_integer([:positive])}.png"
+
+      PublicHttpStub.respond(200, "png-bytes", [{"content-type", "image/png"}])
+
+      FunWithFlags.enable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      response =
+        build_conn()
+        |> assign(:organization_id, organization_id)
+        |> assign(:current_user, %{roles: [:none]})
+        |> FlowEditorController.validate_media(%{
+          "url" => raw_url,
+          "type" => "image"
+        })
+        |> json_response(200)
+
+      FunWithFlags.disable(:gcs_signed_urls_enabled,
+        for_actor: %{organization_id: organization_id}
+      )
+
+      assert response["is_valid"] == true
+      refute Map.has_key?(response, "preview_url")
+    end
+
+    test "validate-media returns no preview URL for invalid media", %{
+      conn: conn,
+      access_token: token
+    } do
+      PublicHttpStub.respond(404)
+
+      response =
+        get_auth_token(conn, token)
+        |> get("/flow-editor/validate-media", %{
+          "url" => "https://example.com/missing.png",
+          "type" => "image"
+        })
+        |> json_response(200)
+
+      assert response["is_valid"] == false
+      refute Map.has_key?(response, "preview_url")
+    end
+
     test "Save a revision for a flow", %{conn: conn, access_token: token} do
       [flow | _tail] =
         Flows.list_flows(%{filter: %{organization_id: conn.assigns[:organization_id]}})
@@ -603,6 +698,79 @@ defmodule GlificWeb.Flows.FlowEditorControllerTest do
       revision_id = json_response(conn, 200)["revision"]
 
       assert Glific.Repo.get!(Flows.FlowRevision, revision_id) != nil
+    end
+  end
+
+  describe "role checks" do
+    setup %{conn: conn, organization_id: organization_id} do
+      tokens =
+        Map.new(["none", "staff", "manager"], fn role ->
+          user = Fixtures.user_fixture(%{roles: [role]})
+
+          params = %{
+            "user" => %{"phone" => user.phone, "name" => user.name, "password" => @password}
+          }
+
+          {:ok, access_token: token} = get_token(params, organization_id, conn)
+          {role, token}
+        end)
+
+      [flow | _] = Flows.list_flows(%{filter: %{organization_id: organization_id}})
+      [revision | _] = Glific.Repo.preload(flow, :revisions).revisions
+
+      %{tokens: tokens, flow: flow, revision: revision}
+    end
+
+    test "only a manager can save a flow revision", %{
+      conn: conn,
+      tokens: tokens,
+      revision: revision
+    } do
+      for role <- ["none", "staff"] do
+        response =
+          get_auth_token(conn, tokens[role])
+          |> post("/flow-editor/revisions", revision.definition)
+
+        assert json_response(response, 403) == %{
+                 "error" => %{"code" => 403, "message" => "Unauthorized"}
+               }
+      end
+
+      response =
+        get_auth_token(conn, tokens["manager"])
+        |> post("/flow-editor/revisions", revision.definition)
+
+      assert is_integer(json_response(response, 200)["revision"])
+    end
+
+    test "editor endpoints are refused below manager", %{conn: conn, tokens: tokens, flow: flow} do
+      requests = [
+        {:get, "/flow-editor/flows/#{flow.uuid}", %{}},
+        {:get, "/flow-editor/revisions/#{flow.uuid}", %{}},
+        {:get, "/flow-editor/groups", %{}},
+        {:post, "/flow-editor/groups", %{"name" => "role check group"}},
+        {:post, "/flow-editor/labels", %{"name" => "role check label"}},
+        {:post, "/flow-editor/fields", %{"label" => "role check field"}},
+        {:get, "/flow-editor/templates", %{}},
+        {:get, "/flow-editor/users", %{}}
+      ]
+
+      for role <- ["none", "staff"], {method, path, params} <- requests do
+        response = get_auth_token(conn, tokens[role]) |> dispatch(@endpoint, method, path, params)
+        assert response.status == 403, "#{role} #{method} #{path} returned #{response.status}"
+      end
+
+      for {:get, path, params} <- requests do
+        response = get_auth_token(conn, tokens["manager"]) |> get(path, params)
+        assert response.status == 200, "manager GET #{path} returned #{response.status}"
+      end
+    end
+
+    test "staff keep the endpoints chat screens use", %{conn: conn, tokens: tokens} do
+      for path <- ["/flow-editor/fields", "/flow-editor/completion"] do
+        assert get_auth_token(conn, tokens["staff"]) |> get(path) |> json_response(200)
+        assert get_auth_token(conn, tokens["none"]) |> get(path) |> json_response(403)
+      end
     end
   end
 end

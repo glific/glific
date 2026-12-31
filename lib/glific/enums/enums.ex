@@ -106,9 +106,6 @@ defmodule Glific.Enums do
   iex> Glific.Enums.InteractiveMessageType.__enum_map__()
   Glific.Enums.interactive_message_type_const()
 
-  iex> Glific.Enums.ImportContactsType.__enum_map__()
-  Glific.Enums.import_contacts_type_const()
-
   iex> Glific.Enums.certificate_template_type_const()
   [:slides]
 
@@ -226,6 +223,9 @@ defmodule Glific.Enums do
 
   defmacro ai_evaluation_status_const,
     do: Macro.expand(@ai_evaluation_status_const, __CALLER__)
+
+  defmacro llm_call_status_const,
+    do: Macro.expand(@llm_call_status_const, __CALLER__)
 
   defmacro glific_ai_message_status_const,
     do: Macro.expand(@glific_ai_message_status_const, __CALLER__)

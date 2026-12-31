@@ -13,8 +13,8 @@ defmodule Glific.MixProject do
   def project do
     [
       app: :glific,
-      version: "8.13.4",
-      elixir: "~> 1.18.3",
+      version: "9.4.3",
+      elixir: "~> 1.19.7",
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
         plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
@@ -40,13 +40,6 @@ defmodule Glific.MixProject do
         main: "readme",
         extras: ["README.md", "CHANGELOG.md"]
       ],
-      preferred_cli_env: [
-        coveralls: :test,
-        "coveralls.html": :test,
-        "coveralls.json": :test,
-        test_full: :test,
-        "test.watch": :test
-      ],
       # Lets add meta information on project
       name: "Glific",
       description: "An open source two way communication platform for the social sector",
@@ -59,6 +52,18 @@ defmodule Glific.MixProject do
           "GitHub" => @github_url
         },
         exclude_patterns: ["priv/plts", "build_scripts/*", "assets/*"]
+      ]
+    ]
+  end
+
+  def cli do
+    [
+      preferred_envs: [
+        coveralls: :test,
+        "coveralls.html": :test,
+        "coveralls.json": :test,
+        test_full: :test,
+        "test.watch": :test
       ]
     ]
   end
@@ -94,6 +99,8 @@ defmodule Glific.MixProject do
       {:telemetry, "~> 1.0"},
       {:telemetry_metrics, "~> 0.6"},
       {:telemetry_poller, "~> 1.0"},
+      # Oban Pro 1.6 generates invalid SQL on Ecto 3.13+; lift this pin with the Oban Pro 1.8 upgrade.
+      {:ecto, "~> 3.12.5"},
       {:ecto_sql, "~> 3.9"},
       {:ecto_psql_extras, "~> 0.8"},
       {:esbuild, "~> 0.6", runtime: Mix.env() == :dev},
@@ -116,7 +123,8 @@ defmodule Glific.MixProject do
       {:absinthe_plug, "~> 1.5"},
       {:absinthe_phoenix, "~> 2.0"},
       {:dataloader, "~> 2.0"},
-      {:hackney, "~> 1.17"},
+      {:hackney, "~> 1.20.1"},
+      {:certifi, "~> 2.15", override: true},
       {:tesla, "~> 1.5"},
       {:oban, "~> 2.19"},
       {:oban_web, "~> 2.11", only: @oban_envs},
@@ -137,7 +145,7 @@ defmodule Glific.MixProject do
       {:fun_with_flags_ui, "~> 1.0"},
       {:passwordless_auth, "~> 0.3.0"},
       {:appsignal_phoenix, "~> 2.3"},
-      {:appsignal, "~> 2.17.6", override: true},
+      {:appsignal, "~> 2.18"},
       {:cloak_ecto, "~> 1.2"},
       {:google_api_big_query, "~> 0.47"},
       {:google_api_dialogflow, "~> 0.62"},
@@ -166,7 +174,6 @@ defmodule Glific.MixProject do
       {:glific_forked_waffle_gcs, "~> 0.1.1"},
       {:pow, git: "https://github.com/glific/pow.git"},
       {:contex, "~> 0.5.0"},
-      {:password_validator, "~> 0.5"},
       {:resvg, "~> 0.3.0"},
       {:google_api_translate, "~> 0.15"},
       {:passgen, "~> 0.1.1"},
@@ -174,6 +181,7 @@ defmodule Glific.MixProject do
       {:mix_test_watch, "~> 1.2", only: @test_envs},
       {:ex_audit, "~> 0.10"},
       {:req, "~> 0.7"},
+      {:req_ssrf, "~> 0.2.0"},
       {:req_llm, "~> 1.21"}
     ]
   end

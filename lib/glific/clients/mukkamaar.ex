@@ -6,7 +6,7 @@ defmodule Glific.Clients.MukkaMaar do
   alias GoogleApi.BigQuery.V2.Api.Jobs
 
   alias Glific.{
-    Contacts.Contact,
+    Contacts,
     Flows.FlowContext,
     Repo
   }
@@ -30,9 +30,9 @@ defmodule Glific.Clients.MukkaMaar do
   """
   @spec webhook(String.t(), map()) :: map()
   def webhook("update_contact_categories", fields) do
-    phone = String.trim(fields["phone"])
+    phone = String.trim(fields["phone"] || "")
 
-    with {:ok, contact} <- Repo.fetch_by(Contact, %{phone: phone}) do
+    with {:ok, contact} <- Contacts.fetch_by_identity(:whatsapp, phone) do
       list =
         FlowContext
         |> where([fc], fc.contact_id == ^contact.id and is_nil(fc.completed_at))
@@ -80,17 +80,7 @@ defmodule Glific.Clients.MukkaMaar do
                  body: %{query: sql, useLegacySql: false, timeoutMs: 120_000}
                ),
              true <- total_rows != "0" do
-          data =
-            response.rows
-            |> Enum.map(fn row ->
-              row.f
-              |> Enum.with_index()
-              |> Enum.reduce(%{}, fn {cell, i}, acc ->
-                acc |> Map.put_new("#{Enum.at(response.schema.fields, i).name}", cell.v)
-              end)
-            end)
-
-          %{is_valid: true, data: data}
+          %{is_valid: true, data: rows_to_maps(response)}
         else
           _ ->
             %{is_valid: false, message: "No data found for phone: #{phone}"}
@@ -168,5 +158,16 @@ defmodule Glific.Clients.MukkaMaar do
       true ->
         "none"
     end
+  end
+
+  @spec rows_to_maps(map()) :: [map()]
+  defp rows_to_maps(response) do
+    Enum.map(response.rows, fn row ->
+      row.f
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn {cell, i}, acc ->
+        Map.put_new(acc, "#{Enum.at(response.schema.fields, i).name}", cell.v)
+      end)
+    end)
   end
 end

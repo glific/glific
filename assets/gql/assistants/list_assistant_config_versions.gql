@@ -11,8 +11,12 @@ query AssistantConfigVersions {
     provider
     model
     settings
+    inputGuardrails
+    outputGuardrails
     status
     failureReason
+    deprecatedAt
+    deprecationReason
     insertedAt
     updatedAt
   }

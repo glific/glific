@@ -8,6 +8,7 @@ defmodule Glific.Providers.Maytapi.WAWorker do
     priority: 0
 
   alias Glific.{
+    GCS.MediaUrl,
     Groups.WAGroup,
     Groups.WAGroups,
     Messages.Message,
@@ -63,7 +64,7 @@ defmodule Glific.Providers.Maytapi.WAWorker do
            @default_bsp_limit
          ) do
       {:ok, _} ->
-        process_maytapi(organization.id, payload, message)
+        process_maytapi(organization.id, MediaUrl.sign_all(payload, organization.id), message)
 
       _ ->
         Worker.default_send_rate_handler()

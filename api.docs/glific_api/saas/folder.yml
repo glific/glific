@@ -1,0 +1,18 @@
+info:
+  name: SaaS
+  type: folder
+  seq: 51
+
+docs:
+  content: |-
+    Public REST endpoints for trying Glific. None of them need a login. They are rate limited
+    like the other `/v1` endpoints.
+
+    - **Request a trial account** and **Allocate a trial account** give a visitor one of the
+      pre-created trial organizations for 14 days, after an email OTP.
+
+    Trial sign-up is switched off for now: both routes are removed until it is turned back on, so
+    requests to them fail.
+
+    Mails are sent from the SaaS admin organization configured on the server.
+  type: text/markdown

@@ -35,8 +35,14 @@ defmodule GlificWeb.Router do
     plug(:put_secure_browser_headers)
   end
 
+  # The sign-in form and the basic-auth pages sit outside :api, so they take the same per-address
+  # budget here.
+  pipeline :unauthenticated_rate_limit do
+    plug(GlificWeb.RateLimitPlug)
+  end
+
   scope path: "/feature-flags" do
-    pipe_through([:mounted_apps, :auth])
+    pipe_through([:mounted_apps, :unauthenticated_rate_limit, :auth])
     forward("/", FunWithFlags.UI.Router, namespace: "feature-flags")
   end
 
@@ -47,9 +53,21 @@ defmodule GlificWeb.Router do
     # plug :debug_response
   end
 
+  pipeline :login_rate_limit do
+    plug(GlificWeb.RateLimitPlug, :login)
+  end
+
   pipeline :api_protected do
     plug(Pow.Plug.RequireAuthenticated, error_handler: GlificWeb.APIAuthErrorHandler)
     plug(GlificWeb.ContextPlug)
+  end
+
+  pipeline :require_staff do
+    plug(GlificWeb.Plugs.RequireRole, :staff)
+  end
+
+  pipeline :require_manager do
+    plug(GlificWeb.Plugs.RequireRole, :manager)
   end
 
   pipeline :web_channel_api do
@@ -79,14 +97,19 @@ defmodule GlificWeb.Router do
     resources("/registration", RegistrationController, singleton: true, only: [:create])
     post("/registration/send-otp", RegistrationController, :send_otp)
     post("/registration/reset-password", RegistrationController, :reset_password)
-    resources("/session", SessionController, singleton: true, only: [:create, :delete])
+    resources("/session", SessionController, singleton: true, only: [:delete])
     post("/session/renew", SessionController, :renew)
     post("/session/name", SessionController, :name)
     post("/session/tracker", SessionController, :tracker)
-    post("/onboard/setup", OnboardController, :setup)
-    post("/onboard/reachout", OnboardController, :reachout)
-    post("/trial/allocate-account", TrialAccountController, :trial)
-    post("/trial/create-trial-user", TrialUsersController, :create_trial_user)
+    # Trial sign-up is switched off for now; uncomment these routes to bring it back.
+    # post("/trial/allocate-account", TrialAccountController, :trial)
+    # post("/trial/create-trial-user", TrialUsersController, :create_trial_user)
+  end
+
+  scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do
+    pipe_through([:api, :login_rate_limit])
+
+    post("/session", SessionController, :create)
   end
 
   scope "/api/v1", GlificWeb.API.V1, as: :api_v1 do
@@ -121,7 +144,7 @@ defmodule GlificWeb.Router do
   import Phoenix.LiveDashboard.Router
 
   scope "/" do
-    pipe_through([:browser, :auth])
+    pipe_through([:browser, :unauthenticated_rate_limit, :auth])
     live_dashboard("/dashboard", metrics: GlificWeb.Telemetry, ecto_repos: [Glific.Repo])
   end
 
@@ -138,7 +161,10 @@ defmodule GlificWeb.Router do
   scope "/" do
     pipe_through([:api, :api_protected])
 
-    forward("/api", Absinthe.Plug, schema: GlificWeb.Schema)
+    forward("/api", Absinthe.Plug,
+      schema: GlificWeb.Schema,
+      pipeline: {GlificWeb.Schema.Phase.OperationName, :plug_pipeline}
+    )
   end
 
   pipeline :bsp_webhook do
@@ -174,17 +200,23 @@ defmodule GlificWeb.Router do
     post("/evaluation_run", KaapiController, :evaluation_run_callback)
   end
 
-  # Dify chatbot callback routes.
-  scope "/dify", GlificWeb do
-    post("/chatbot-diagnose", ChatbotController, :diagnose)
-  end
-
   # """
   # All the flow editor routes which is used while designing the flow.
   # """
 
+  # Chat and template screens reuse these to list variables and check attachments.
   scope "/flow-editor", GlificWeb.Flows do
-    pipe_through([:api, :api_protected])
+    pipe_through([:api, :api_protected, :require_staff])
+
+    get("/fields", FlowEditorController, :fields)
+
+    get("/completion", FlowEditorController, :completion)
+
+    get("/validate-media", FlowEditorController, :validate_media)
+  end
+
+  scope "/flow-editor", GlificWeb.Flows do
+    pipe_through([:api, :api_protected, :require_manager])
 
     get("/groups", FlowEditorController, :groups)
     post("/groups", FlowEditorController, :groups_post)
@@ -226,13 +258,7 @@ defmodule GlificWeb.Router do
 
     get("/globals", FlowEditorController, :globals)
 
-    get("/fields", FlowEditorController, :fields)
-
     post("/fields", FlowEditorController, :fields_post)
-
-    get("/completion", FlowEditorController, :completion)
-
-    get("/validate-media", FlowEditorController, :validate_media)
 
     get("/attachments-enabled", FlowEditorController, :attachments_enabled)
 
@@ -273,7 +299,13 @@ defmodule GlificWeb.Router do
   ## Authentication routes
 
   scope "/", GlificWeb do
-    pipe_through([:phx_browser, :redirect_if_user_is_authenticated])
+    pipe_through([
+      :phx_browser,
+      :redirect_if_user_is_authenticated,
+      :unauthenticated_rate_limit,
+      :login_rate_limit
+    ])
+
     get("/users/log_in", UserSessionController, :new)
     post("/users/log_in", UserSessionController, :create)
   end

@@ -16,8 +16,8 @@ jobs:
 
     strategy:
       matrix:
-        elixir: [1.18.3]
-        otp: [27.3.3]
+        elixir: [1.19.7]
+        otp: [28.5.0.9]
 
     steps:
       - name: Checkout the code
@@ -30,7 +30,7 @@ jobs:
           otp-version: ${{ matrix.otp }}
 
       - name: Retrieve Mix Dependencies Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         id: mix-cache
         with:
           path: deps
@@ -41,13 +41,13 @@ jobs:
         run: |
           mix local.rebar --force
           mix local.hex --force
-          mix hex.repo add oban https://getoban.pro/repo \
+          mix hex.repo add oban https://oban.pro/repo \
             --fetch-public-key ${{ secrets.OBAN_PUBLIC_KEY }} \
             --auth-key ${{ secrets.OBAN_PRO_KEY }}
           mix deps.get
 
       - name: Retrieve Build Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: _build
           key: ${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-v2.4-build-${{ hashFiles(format('{0}{1}', github.workspace, '/mix.lock')) }}
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Download _build directory
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifact
           path: _build

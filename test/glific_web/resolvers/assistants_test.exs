@@ -11,6 +11,7 @@ defmodule GlificWeb.Resolvers.AssistantsTest do
   alias Glific.Assistants
   alias Glific.Assistants.Assistant
   alias Glific.Assistants.AssistantConfigVersion
+  alias Glific.Fixtures
   alias Glific.Partners
   alias Glific.Repo
   alias Glific.ThirdParty.Kaapi.AssistantCloneWorker
@@ -180,6 +181,27 @@ defmodule GlificWeb.Resolvers.AssistantsTest do
       versions = query_data.data["assistantConfigVersions"]
       assert length(versions) == 1
       assert hd(versions)["status"] == "ready"
+    end
+
+    test "exposes the deprecation stamp", %{manager: user, organization_id: organization_id} do
+      assistant = Fixtures.assistant_fixture(%{organization_id: organization_id})
+
+      Fixtures.assistant_config_version_fixture(%{
+        assistant_id: assistant.id,
+        organization_id: organization_id,
+        deprecated_at: DateTime.utc_now(),
+        deprecation_reason: "gpt-4o shutdown"
+      })
+
+      {:ok, query_data} = auth_query_gql_by(:list_assistant_config_versions, user)
+
+      assert [%{"deprecationReason" => "gpt-4o shutdown", "deprecatedAt" => deprecated_at}] =
+               Enum.filter(
+                 query_data.data["assistantConfigVersions"],
+                 &(&1["assistantId"] == to_string(assistant.id))
+               )
+
+      assert is_binary(deprecated_at)
     end
   end
 
@@ -526,6 +548,41 @@ defmodule GlificWeb.Resolvers.AssistantsTest do
 
       # versions without a linked knowledge base have no vector_store
       assert Enum.all?(versions, fn v -> is_nil(v["vector_store"]) end)
+    end
+
+    test "exposes the deprecation stamp of each version", %{
+      manager: user,
+      organization_id: organization_id
+    } do
+      assistant = Fixtures.assistant_fixture(%{organization_id: organization_id})
+
+      deprecated =
+        Fixtures.assistant_config_version_fixture(%{
+          assistant_id: assistant.id,
+          organization_id: organization_id,
+          deprecated_at: DateTime.utc_now(),
+          deprecation_reason: "gpt-4o shutdown"
+        })
+
+      current =
+        Fixtures.assistant_config_version_fixture(%{
+          assistant_id: assistant.id,
+          organization_id: organization_id,
+          model: "gpt-6-luna"
+        })
+
+      {:ok, query_data} =
+        auth_query_gql_by(:assistant_versions, user, variables: %{"assistant_id" => assistant.id})
+
+      versions = Map.new(query_data.data["assistantVersions"], &{&1["id"], &1})
+
+      assert %{"deprecation_reason" => "gpt-4o shutdown", "deprecated_at" => deprecated_at} =
+               versions[to_string(deprecated.id)]
+
+      assert is_binary(deprecated_at)
+
+      assert %{"deprecation_reason" => nil, "deprecated_at" => nil} =
+               versions[to_string(current.id)]
     end
 
     test "concurrent inserts for the same assistant get unique, sequential version numbers", %{

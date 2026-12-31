@@ -87,7 +87,14 @@ config :glific, Glific.RepoReplica,
 
 config :glific, :hackney_pool, max_connections: env!("HACKNEY_POOL_SIZE", :integer, 50)
 
-check_origin = [env!("REQUEST_ORIGIN", :string!), env!("REQUEST_ORIGIN_WILDCARD", :string!)]
+default_origins = [env!("REQUEST_ORIGIN", :string!), env!("REQUEST_ORIGIN_WILDCARD", :string!)]
+
+check_origin =
+  if Application.get_env(:glific, :environment) == :dev do
+    default_origins ++ ["http://localhost:4000"]
+  else
+    default_origins
+  end
 
 # Glific endpoint configs
 config :glific, GlificWeb.Endpoint,
@@ -122,11 +129,20 @@ config :glific,
   # Per signed-in user, across the whole API. Replaces MAX_RATE_LIMIT_REQUEST.
   rate_limit_api_authenticated_per_sec:
     rate_limit.("RATE_LIMIT_API_AUTHENTICATED_PER_SEC", 1_000, 80),
-  # Per address, across every unauthenticated endpoint. 300 rather than the old 50, because that
-  # 50 was per address *and path*, and offices sit behind one egress.
-  rate_limit_api_unauthenticated: rate_limit.("RATE_LIMIT_API_UNAUTHENTICATED", 60_000, 300),
+  # Per address, across every unauthenticated endpoint, /users/log_in, /dashboard and
+  # /feature-flags included. One budget for the address rather than per path, because offices sit
+  # behind one egress.
+  rate_limit_api_unauthenticated: rate_limit.("RATE_LIMIT_API_UNAUTHENTICATED", 60_000, 100),
   # Staff registration OTP, per phone.
   rate_limit_api_otp: rate_limit.("RATE_LIMIT_API_OTP", 30_000, 1),
+  # Sign-in attempts per organization and phone, so spreading guesses across addresses buys
+  # nothing.
+  rate_limit_api_login_phone: rate_limit.("RATE_LIMIT_API_LOGIN_PHONE", 60_000, 60),
+  # Login codes sent, per organization and phone.
+  rate_limit_api_login_code_send: rate_limit.("RATE_LIMIT_API_LOGIN_CODE_SEND", 30_000, 1),
+  # Login codes tried, per organization and phone. A new code resets the per-code attempt count, so
+  # this is what bounds guessing across codes.
+  rate_limit_api_login_code_verify: rate_limit.("RATE_LIMIT_API_LOGIN_CODE_VERIFY", 600_000, 10),
   # The web channel is embedded on public sites, where a school, office or carrier NAT fronts many
   # unrelated beneficiaries on one address, so its per-address budgets are far looser.
   rate_limit_web_channel_api: rate_limit.("RATE_LIMIT_WEB_CHANNEL_API", 60_000, 1200),
@@ -151,6 +167,18 @@ config :glific,
   rate_limit_web_channel_upload_total:
     rate_limit.("RATE_LIMIT_WEB_CHANNEL_UPLOAD_TOTAL", 60_000, 120)
 
+# On unless switched off explicitly. `:boolean!` rejects an empty value, which `:boolean` would read
+# as false.
+config :glific, :login_mfa_enabled, env!("LOGIN_MFA_ENABLED", :boolean!, true)
+
+login_mfa_exempt_user_ids =
+  "LOGIN_MFA_EXEMPT_USER_IDS"
+  |> env!(:string, "")
+  |> String.split([",", " "], trim: true)
+  |> Enum.map(&String.to_integer/1)
+
+config :glific, :login_mfa_exempt_user_ids, login_mfa_exempt_user_ids
+
 config :glific, :bigquery_dedup_timeout_ms, env!("BIGQUERY_DEDUP_TIMEOUT_MS", :integer, 120_000)
 
 config :glific,
@@ -167,20 +195,31 @@ config :appsignal, :config,
   push_api_key: env!("APPSIGNAL_PUSH_API_KEY", :string!),
   ecto_repos: [],
   ignore_namespaces: ["gupshup_webhooks", "gupshup_enterprise_webhooks", "flow_editor_controller"],
+  # High-volume frontend calls with little diagnostic value.
+  ignore_actions: [
+    "countNotifications",
+    "organizationState",
+    "bspbalance",
+    "markContactMessagesAsRead"
+  ],
   instrument_oban: false,
   log_level: env!("APPSIGNAL_LOG_LEVEL", :string!, "info")
 
+# Each key needs its own tag: Cloak picks the decrypting key by the tag stored in the ciphertext.
 config :glific, Glific.Vault,
   ciphers: [
     default:
-      {Cloak.Ciphers.AES.GCM, tag: "AES.GCM.V3", key: Base.decode64!(env!("CIPHER_KEY", :string))},
+      {Cloak.Ciphers.AES.GCM,
+       tag: env!("CIPHER_KEY_TAG", :string!, "AES.GCM.V3"),
+       key: Base.decode64!(env!("CIPHER_KEY", :string))},
     old_key:
       {Cloak.Ciphers.AES.GCM,
-       tag: "AES.GCM.V2", key: Base.decode64!(env!("OLD_CIPHER_KEY", :string))}
+       tag: env!("OLD_CIPHER_KEY_TAG", :string!, "AES.GCM.V2"),
+       key: Base.decode64!(env!("OLD_CIPHER_KEY", :string))}
   ]
 
 config :stripity_stripe,
-  api_key: env!("STRIPE_API_KEY", :string!),
+  api_key: env!("STRIPE_API_KEY", :string!, "This is not a key"),
   signing_secret: env!("STRIPE_SIGNING_SECRET", :string!)
 
 config :glific, Glific.Communications.Mailer,
@@ -199,7 +238,7 @@ config :glific,
 config :glific,
   open_ai: env!("OPEN_AI_KEY", :string!, "This is not a secret")
 
-config :glific, Glific.OpenAI.ChatGPT, gpt_model: env!("OPEN_AI_MODEL", :string, "gpt-5.1")
+config :glific, Glific.OpenAI, gpt_model: env!("OPEN_AI_MODEL", :string, "gpt-6-luna")
 
 config :glific,
   gemini_api_key: env!("GEMINI_API_KEY", :string!, "This is not a secret")
@@ -237,11 +276,16 @@ config :glific,
   avni_password: env!("AVNI_PASSWORD", :string!, "This is not a secret")
 
 config :glific,
-  gupshup_partner_client_secret: env!("GUPSHUP_PARTNER_CLIENT_SECRET", :string!, "")
+  gupshup_partner_client_secret: env!("GUPSHUP_PARTNER_CLIENT_SECRET", :string!, ""),
+  gupshup_partner_id: env!("GUPSHUP_PARTNER_ID", :string, "")
 
 config :glific, Glific.Erase,
   msg_delete_batch_size: env!("MSG_DELETE_BATCH_SIZE", :integer, 100_000),
-  max_msg_rows_to_delete: env!("MAX_MSG_ROWS_TO_DELETE", :integer, 2_000_000)
+  max_msg_rows_to_delete: env!("MAX_MSG_ROWS_TO_DELETE", :integer, 2_000_000),
+  version_retention_days: env!("VERSION_RETENTION_DAYS", :integer, 90),
+  version_delete_batch_size: env!("VERSION_DELETE_BATCH_SIZE", :integer, 50_000),
+  max_version_rows_to_delete: env!("MAX_VERSION_ROWS_TO_DELETE", :integer, 5_000_000),
+  versions_kept_per_entity: env!("VERSIONS_KEPT_PER_ENTITY", :integer, 10)
 
 # Percent of total job metrics to be sent to appsignal
 config :glific,
@@ -261,17 +305,16 @@ config :glific, Glific.ThirdParty.Kaapi.ApiClient,
 
 config :glific, Glific.ThirdParty.Kaapi,
   stt_model: env!("KAAPI_STT_MODEL", :string, "gemini-3.1-pro-preview"),
-  tts_model: env!("KAAPI_TTS_MODEL", :string, "gemini-3.1-flash-tts-preview")
+  tts_model: env!("KAAPI_TTS_MODEL", :string, "gemini-3.8-flash-lite-tts")
 
 config :glific, Glific.ThirdParty.Gemini.ApiClient,
   gemini_api_key: env!("GEMINI_API_KEY", :string, "This is not a secret"),
-  stt_model: env!("GEMINI_STT_MODEL", :string, "gemini-2.5-pro"),
-  tts_model: env!("GEMINI_TTS_MODEL", :string, "gemini-2.5-pro-preview-tts")
+  stt_model: env!("GEMINI_STT_MODEL", :string, "gemini-3.8-flash"),
+  tts_model: env!("GEMINI_TTS_MODEL", :string, "gemini-3.8-flash-lite-tts")
 
 config :glific,
   base_domain: env!("GLIFIC_BASE_DOMAIN", :string, "glific.com"),
-  api_host_override: env!("GLIFIC_API_HOST_OVERRIDE", :string, nil),
-  discord_webhook_url: env!("DISCORD_WEBHOOK_URL", :string, nil)
+  api_host_override: env!("GLIFIC_API_HOST_OVERRIDE", :string, nil)
 
 # The BSP webhooks are unauthenticated, so callers are filtered on the source IPs the
 # provider publishes; anything else gets a 403.
@@ -376,6 +419,11 @@ search_repo_module =
 config :glific, Glific.Searches, repo_module: search_repo_module
 
 unless config_env() == :test do
+  config :glific, Glific.AI.Langfuse,
+    host: env!("LANGFUSE_BASE_URL", :string, nil),
+    public_key: env!("LANGFUSE_PUBLIC_KEY", :string, nil),
+    secret_key: env!("LANGFUSE_SECRET_KEY", :string, nil)
+
   config :glific, Glific.ThirdParty.Superset.ApiClient,
     base_url: env!("SUPERSET_URL", :string, "https://not-configured.invalid/api/v1"),
     dashboard_id: env!("SUPERSET_DASHBOARD_ID", :string, "this_is_not_a_dashboard_id"),
