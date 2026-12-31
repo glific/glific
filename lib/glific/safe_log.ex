@@ -60,7 +60,7 @@ defmodule Glific.SafeLog do
 
   @sensitive_headers ["authorization", "proxy-authorization", "cookie", "set-cookie"]
 
-  @spec strip_env(Tesla.Env.t()) :: Tesla.Env.t()
+  @spec strip_env(Tesla.Env.t()) :: struct()
   defp strip_env(env) do
     %{
       env
