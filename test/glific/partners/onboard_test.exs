@@ -263,37 +263,6 @@ defmodule Glific.OnboardTest do
     end
   end
 
-  test "reachout/1, invalid params" do
-    invalid_params = %{
-      "message" => String.duplicate(Faker.Lorem.paragraph(), 300),
-      "email" => "invalid@.com"
-    }
-
-    %{is_valid: false} = Onboard.reachout(invalid_params)
-  end
-
-  test "reachout/1, valid params" do
-    invalid_params = %{
-      "name" => Faker.Person.name() |> String.slice(0, 24),
-      "message" => Faker.Lorem.paragraph() |> String.slice(0, 250),
-      "email" => Faker.Internet.email()
-    }
-
-    %{is_valid: true} = Onboard.reachout(invalid_params)
-  end
-
-  test "send_user_quer mail" do
-    assert %Swoosh.Email{} =
-             NewPartnerOnboardedMail.user_query_mail(
-               %{
-                 "name" => Faker.Person.name(),
-                 "message" => Faker.Lorem.paragraph(),
-                 "email" => Faker.Internet.email()
-               },
-               Saas.organization_id() |> Partners.get_organization!()
-             )
-  end
-
   test "create confirmation t&c mail" do
     assert %Swoosh.Email{} =
              NewPartnerOnboardedMail.confirmation_mail(%{

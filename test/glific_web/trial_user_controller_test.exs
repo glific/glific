@@ -13,12 +13,42 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
   @mock_otp_code "123456"
 
   describe "create_trial_user/2" do
-    test "creates a new trial user and sends OTP with valid data", %{conn: conn} do
+    setup do
+      Tesla.Mock.mock(fn %{method: :post, url: "https://www.google.com/recaptcha/api/siteverify"} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{"success" => true, "score" => 0.9, "action" => "trial"})
+        }
+      end)
+
+      :ok
+    end
+
+    test "refuses to send an OTP without a captcha token", %{conn: conn} do
       params = %{
         "username" => "new_user",
         "email" => "newuser@example.com",
         "phone" => "+919719266288",
         "organization_name" => "New Org"
+      }
+
+      result = TrialUsersController.create_trial_user(conn, params)
+
+      assert json_response(result, 400) == %{
+               "success" => false,
+               "error" => "Captcha token is missing"
+             }
+
+      refute Repo.get_by(TrialUsers, %{email: "newuser@example.com"}, skip_organization_id: true)
+    end
+
+    test "creates a new trial user and sends OTP with valid data", %{conn: conn} do
+      params = %{
+        "username" => "new_user",
+        "email" => "newuser@example.com",
+        "phone" => "+919719266288",
+        "organization_name" => "New Org",
+        "token" => "a_token"
       }
 
       result = TrialUsersController.create_trial_user(conn, params)
@@ -46,7 +76,8 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
         "username" => trial_user.username,
         "email" => trial_user.email,
         "phone" => trial_user.phone,
-        "organization_name" => trial_user.organization_name
+        "organization_name" => trial_user.organization_name,
+        "token" => "a_token"
       }
 
       result = TrialUsersController.create_trial_user(conn, params)
@@ -79,7 +110,8 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
         "username" => "new_user",
         "email" => "different@example.com",
         "phone" => "919719266288",
-        "organization_name" => "New Org"
+        "organization_name" => "New Org",
+        "token" => "a_token"
       }
 
       result = TrialUsersController.create_trial_user(conn, params)
@@ -94,7 +126,8 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
         "username" => "test_user",
         "email" => "test",
         "phone" => "+919719266288",
-        "organization_name" => "Test Org"
+        "organization_name" => "Test Org",
+        "token" => "a_token"
       }
 
       result = TrialUsersController.create_trial_user(conn, params)
@@ -110,7 +143,8 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
         "username" => "test_user",
         "email" => "test@example.com",
         "phone" => "+919719266288",
-        "organization_name" => "Test Org"
+        "organization_name" => "Test Org",
+        "token" => "a_token"
       }
 
       with_mocks([
@@ -138,7 +172,8 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
         "username" => "new_user",
         "email" => "newuser@example.com",
         "phone" => "5555555555",
-        "organization_name" => "New Org"
+        "organization_name" => "New Org",
+        "token" => "a_token"
       }
 
       result = TrialUsersController.create_trial_user(conn, params)

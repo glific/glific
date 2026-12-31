@@ -27,6 +27,8 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
+config :phoenix, :filter_parameters, ["password", "otp"]
+
 # Configure to use UTC timestamp in tables
 config :glific, Glific.Repo, migration_timestamps: [type: :utc_datetime]
 
