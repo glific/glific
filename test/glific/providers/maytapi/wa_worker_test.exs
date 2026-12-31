@@ -3,6 +3,7 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
 
   alias Glific.{
     Fixtures,
+    Groups.ContactWAGroups,
     Groups.WAGroup,
     Groups.WAGroups,
     Groups.WAGroupsCollection,
@@ -12,7 +13,8 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
     Repo,
     Seeds.SeedsDev,
     WAGroup.WAManagedPhone,
-    WAGroup.WAMessage
+    WAGroup.WAMessage,
+    WAManagedPhones
   }
 
   setup do
@@ -109,6 +111,64 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
       assert_kept(shared, new_phone.id)
       refute Repo.get(WAGroup, stale_only.group.id)
       assert WAGroups.next_active_member(shared.group.id).id == new_phone.id
+
+      contact = Fixtures.contact_fixture(%{organization_id: attrs.organization_id})
+
+      assert {:ok, _membership} =
+               ContactWAGroups.create_contact_wa_group(%{
+                 organization_id: attrs.organization_id,
+                 wa_group_id: shared.group.id,
+                 contact_id: contact.id
+               })
+
+      Tesla.Mock.mock(fn %{url: url, method: :post} ->
+        assert String.ends_with?(url, "/902/group/remove")
+        %Tesla.Env{status: 200, body: ~s({"success":true})}
+      end)
+
+      assert %{number_deleted: 1} =
+               ContactWAGroups.update_contact_wa_groups(%{
+                 organization_id: attrs.organization_id,
+                 wa_group_id: shared.group.id,
+                 add_wa_contact_ids: [],
+                 delete_wa_contact_ids: [contact.id]
+               })
+    end
+
+    test "handover keeps an existing primary on a remaining phone", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+
+      phones =
+        Enum.map([{902, "918888888888"}, {903, "919999999999"}], fn {phone_id, number} ->
+          phone =
+            Fixtures.wa_managed_phone_fixture(%{
+              organization_id: attrs.organization_id,
+              phone: number,
+              phone_id: phone_id,
+              product_id: @product_id
+            })
+
+          Fixtures.wa_group_phone_fixture(%{
+            organization_id: attrs.organization_id,
+            wa_group_id: data.group.id,
+            wa_managed_phone_id: phone.id,
+            is_active: true,
+            is_primary: false
+          })
+
+          phone
+        end)
+
+      [first_phone, primary_phone] = phones
+      assert {:ok, _promotion} = WAGroups.set_primary_phone(data.group.id, primary_phone.id)
+
+      assert :ok =
+               WAManagedPhones.delete_stale_wa_managed_phones(attrs.organization_id, @product_id)
+
+      refute Repo.get(WAManagedPhone, attrs.phone.id)
+      assert_kept(data, first_phone.id)
+      assert WAGroups.primary_phone(data.group.id).id == primary_phone.id
     end
 
     test "deletes nothing when Maytapi rejects the credential", attrs do
@@ -197,6 +257,46 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
 
       assert :ok = WAWorker.perform(attrs.job)
       assert_kept(data, attrs.phone.id)
+    end
+
+    test "an older group response cannot erase a new product's membership", attrs do
+      set_product(attrs.phone, @product_id)
+      data = group_with_data(attrs, @shared_group)
+
+      new_phone =
+        Fixtures.wa_managed_phone_fixture(%{
+          organization_id: attrs.organization_id,
+          phone: "918888888888",
+          phone_id: 902,
+          product_id: "new-product"
+        })
+
+      {:ok, credential} =
+        Partners.get_credential(%{organization_id: attrs.organization_id, shortcode: "maytapi"})
+
+      mock_maytapi([{242, attrs.phone.phone}], %{242 => [@shared_group]}, fn ->
+        assert {:ok, _credential} =
+                 Partners.update_credential(credential, %{
+                   secrets: Map.put(credential.secrets, "product_id", "new-product")
+                 })
+
+        assert :ok =
+                 WAGroups.sync_wa_group_phones(
+                   [%{bsp_id: @shared_group, participants: ["#{new_phone.phone}@c.us"]}],
+                   new_phone
+                 )
+      end)
+
+      assert :ok = WAWorker.perform(attrs.job)
+
+      assert :ok =
+               WAManagedPhones.delete_stale_wa_managed_phones(
+                 attrs.organization_id,
+                 "new-product"
+               )
+
+      refute Repo.get(WAManagedPhone, attrs.phone.id)
+      assert_kept(data, new_phone.id)
     end
 
     test "keeps a stale phone whose shared group can't be handed over", attrs do

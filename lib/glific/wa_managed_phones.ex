@@ -11,6 +11,7 @@ defmodule Glific.WAManagedPhones do
     Contacts,
     Groups.WAGroup,
     Groups.WAGroupPhone,
+    Groups.WAGroups,
     Notifications,
     Partners.Credential,
     Partners.Provider,
@@ -188,19 +189,32 @@ defmodule Glific.WAManagedPhones do
           :ok | :superseded | {:error, any()}
   def delete_stale_wa_managed_phones(org_id, product_id) do
     with {:ok, result} <-
-           Repo.transaction(
-             fn ->
-               if is_binary(product_id) and product_id != "" and
-                    locked_maytapi_product(org_id) == product_id do
-                 org_id |> stale_phone_ids(product_id) |> delete_phones(org_id)
-               else
-                 :superseded
-               end
-             end,
+           with_current_maytapi_product(
+             org_id,
+             product_id,
+             fn -> org_id |> stale_phone_ids(product_id) |> delete_phones(org_id) end,
              timeout: 600_000
            ) do
       result
     end
+  end
+
+  @doc false
+  @spec with_current_maytapi_product(non_neg_integer(), String.t() | nil, (-> result), keyword()) ::
+          {:ok, result | :superseded} | {:error, term()}
+        when result: term()
+  def with_current_maytapi_product(org_id, product_id, fun, opts \\ []) do
+    Repo.transaction(
+      fn ->
+        if is_binary(product_id) and product_id != "" and
+             locked_maytapi_product(org_id) == product_id do
+          fun.()
+        else
+          :superseded
+        end
+      end,
+      opts
+    )
   end
 
   @spec locked_maytapi_product(non_neg_integer()) :: String.t() | nil
@@ -266,15 +280,15 @@ defmodule Glific.WAManagedPhones do
     |> order_by([g, gp], asc: gp.inserted_at, asc: gp.id)
     |> select([g, gp], {g, gp.wa_managed_phone_id})
     |> Repo.all()
-    |> Enum.reject(fn {group, phone_id} -> hand_over_group(group, phone_id) end)
+    |> Enum.reject(fn {group, phone_id} -> hand_over_group(group, phone_id, stale_ids) end)
     |> Enum.map(fn {group, _phone_id} -> group.wa_managed_phone_id end)
     |> Enum.uniq()
   end
 
   # Older data can hold the same WhatsApp group once per phone. The remaining
   # phone can't own both rows, so in that case leave the group where it is.
-  @spec hand_over_group(WAGroup.t(), non_neg_integer()) :: boolean()
-  defp hand_over_group(group, phone_id) do
+  @spec hand_over_group(WAGroup.t(), non_neg_integer(), [non_neg_integer()]) :: boolean()
+  defp hand_over_group(group, phone_id, stale_ids) do
     duplicate? =
       WAGroup
       |> where([g], g.bsp_id == ^group.bsp_id and g.wa_managed_phone_id == ^phone_id)
@@ -288,8 +302,23 @@ defmodule Glific.WAManagedPhones do
       false
     else
       group |> Ecto.Changeset.change(wa_managed_phone_id: phone_id) |> Repo.update!()
+      ensure_remaining_primary(group.id, phone_id, stale_ids)
       true
     end
+  end
+
+  @spec ensure_remaining_primary(non_neg_integer(), non_neg_integer(), [non_neg_integer()]) :: :ok
+  defp ensure_remaining_primary(group_id, phone_id, stale_ids) do
+    primary = WAGroups.primary_phone(group_id)
+
+    if is_nil(primary) or primary.id in stale_ids do
+      case WAGroups.set_primary_phone(group_id, phone_id) do
+        {:ok, _} -> :ok
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end
+
+    :ok
   end
 
   @doc """
@@ -323,7 +352,9 @@ defmodule Glific.WAManagedPhones do
           {:ok, [term()]} | :superseded
   defp reconcile_listed_phones(phones, org_id, product_id) do
     Enum.reduce_while(phones, {:ok, []}, fn phone, {:ok, unreconciled_ids} ->
-      case Repo.transaction(fn -> reconcile_listed_phone(phone, org_id, product_id) end) do
+      case with_current_maytapi_product(org_id, product_id, fn ->
+             reconcile_listed_phone(phone, org_id, product_id)
+           end) do
         {:ok, :ok} -> {:cont, {:ok, unreconciled_ids}}
         {:ok, :superseded} -> {:halt, :superseded}
         _failed -> {:cont, {:ok, [phone["id"] | unreconciled_ids]}}
@@ -332,16 +363,11 @@ defmodule Glific.WAManagedPhones do
   end
 
   @spec reconcile_listed_phone(map(), non_neg_integer(), String.t()) ::
-          :ok | :unmatched | :superseded
+          :ok | :unmatched
   defp reconcile_listed_phone(phone, org_id, product_id) do
-    # Share the credential lock with cleanup so an older response cannot retag a phone.
-    if is_binary(product_id) and product_id != "" and locked_maytapi_product(org_id) == product_id do
-      case upsert_wa_managed_phone(phone, org_id, product_id) do
-        {:error, reason} -> Repo.rollback(reason)
-        result -> result
-      end
-    else
-      :superseded
+    case upsert_wa_managed_phone(phone, org_id, product_id) do
+      {:error, reason} -> Repo.rollback(reason)
+      result -> result
     end
   end
 
