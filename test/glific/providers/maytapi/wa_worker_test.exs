@@ -16,7 +16,8 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
     Seeds.SeedsDev,
     WAGroup.WAManagedPhone,
     WAGroup.WAMessage,
-    WAManagedPhones
+    WAManagedPhones,
+    WAMessages
   }
 
   setup do
@@ -381,6 +382,63 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
       assert_inbound_stored(attrs.organization_id, new_phone)
     end
 
+    test "keeps history on a newer duplicate owned by a stale phone", attrs do
+      set_product(attrs.phone, "old-product")
+
+      current_phone =
+        Fixtures.wa_managed_phone_fixture(%{
+          organization_id: attrs.organization_id,
+          phone: "918888888888",
+          phone_id: 902,
+          product_id: @product_id
+        })
+
+      older =
+        Fixtures.wa_group_with_primary_fixture(%{
+          organization_id: attrs.organization_id,
+          wa_managed_phone_id: current_phone.id,
+          bsp_id: @shared_group
+        })
+
+      newer = group_with_data(attrs, @shared_group)
+      assert WAGroups.fetch_oldest_wa_group(@shared_group).id == older.id
+      mock_maytapi([{902, current_phone.phone}], %{902 => [@shared_group]})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      assert Repo.get(WAManagedPhone, attrs.phone.id)
+      assert_kept(newer, attrs.phone.id)
+    end
+
+    test "keeps a newer duplicate when the older row is handed over during cleanup", attrs do
+      set_product(attrs.phone, "old-product")
+
+      older =
+        Fixtures.wa_group_with_primary_fixture(%{
+          organization_id: attrs.organization_id,
+          wa_managed_phone_id: attrs.phone.id,
+          bsp_id: @shared_group
+        })
+
+      second_stale =
+        Fixtures.wa_managed_phone_fixture(%{
+          organization_id: attrs.organization_id,
+          phone: "917777777777",
+          phone_id: 903,
+          product_id: "old-product"
+        })
+
+      newer = group_with_data(%{attrs | phone: second_stale}, @shared_group)
+      assert WAGroups.fetch_oldest_wa_group(@shared_group).id == older.id
+      mock_maytapi([{902, "918888888888"}], %{902 => [@shared_group]})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      current_phone = Repo.get_by!(WAManagedPhone, phone_id: 902)
+      assert Repo.get!(WAGroup, older.id).wa_managed_phone_id == current_phone.id
+      refute Repo.get(WAManagedPhone, attrs.phone.id)
+      assert Repo.get(WAManagedPhone, second_stale.id)
+      assert_kept(newer, second_stale.id)
+    end
+
     test "repairs primary routing when an incomplete sync retains the old owner", attrs do
       set_product(attrs.phone, "old-product")
       data = group_with_data(attrs, @shared_group)
@@ -428,6 +486,10 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
   end
 
   defp assert_inbound_stored(organization_id, phone) do
+    assert %WAGroup{id: group_id} = WAGroups.fetch_oldest_wa_group(@shared_group)
+    assert %WAManagedPhone{id: primary_id} = WAGroups.primary_phone(group_id)
+    assert primary_id == phone.id
+
     bsp_id = Ecto.UUID.generate()
 
     assert :ok =
@@ -470,8 +532,18 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
         organization_id: organization_id
       })
 
-    message =
-      Fixtures.wa_message_fixture(%{organization_id: organization_id, wa_group_id: group.id})
+    {:ok, message} =
+      WAMessages.create_message(%{
+        organization_id: organization_id,
+        wa_group_id: group.id,
+        wa_managed_phone_id: phone.id,
+        contact_id: phone.contact_id,
+        body: "Stored group history",
+        flow: :inbound,
+        type: :text,
+        bsp_id: Ecto.UUID.generate(),
+        bsp_status: :delivered
+      })
 
     %{group: group, link: link, message: message}
   end

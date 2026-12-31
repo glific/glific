@@ -249,7 +249,8 @@ defmodule Glific.WAManagedPhones do
   defp delete_phones([], _org_id), do: :ok
 
   defp delete_phones(stale_ids, org_id) do
-    phone_ids = stale_ids -- hand_over_shared_groups(stale_ids, org_id)
+    retained_shared_ids = hand_over_shared_groups(stale_ids, org_id)
+    phone_ids = exclude_duplicate_group_owners(stale_ids -- retained_shared_ids, org_id)
 
     # A phone's messages can also be in groups that belong to a remaining phone.
     WAMessage
@@ -266,6 +267,32 @@ defmodule Glific.WAManagedPhones do
     |> Repo.delete_all(organization_id: org_id, timeout: 600_000)
 
     :ok
+  end
+
+  # Sync writes memberships to only the oldest row for each group. Check the
+  # group rows after handover so history on any newer duplicate survives too.
+  @spec exclude_duplicate_group_owners([non_neg_integer()], non_neg_integer()) ::
+          [non_neg_integer()]
+  defp exclude_duplicate_group_owners([], _org_id), do: []
+
+  defp exclude_duplicate_group_owners(phone_ids, org_id) do
+    retained_ids =
+      WAGroup
+      |> join(:inner, [g], duplicate in WAGroup,
+        on: duplicate.organization_id == g.organization_id and duplicate.bsp_id == g.bsp_id
+      )
+      |> where([g, _duplicate], g.organization_id == ^org_id)
+      |> where([g, _duplicate], g.wa_managed_phone_id in ^phone_ids)
+      |> where([_g, duplicate], duplicate.wa_managed_phone_id not in ^phone_ids)
+      |> select([g, _duplicate], g.wa_managed_phone_id)
+      |> distinct(true)
+      |> Repo.all()
+
+    case retained_ids do
+      [] -> phone_ids
+      # A newly retained phone can protect another duplicate in turn.
+      _ -> exclude_duplicate_group_owners(phone_ids -- retained_ids, org_id)
+    end
   end
 
   # Moves each group a remaining phone is an active member of to that phone.
