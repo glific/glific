@@ -35,7 +35,17 @@ end
 csql_proxy? = env!("GIGALIXIR__CLOUD_SQL_PROXY_SIDECAR", :boolean, false)
 
 proxy_url = fn url, port ->
-  url |> URI.parse() |> Map.merge(%{host: "127.0.0.1", port: port}) |> URI.to_string()
+  uri = URI.parse(url)
+
+  # The sidecar terminates TLS, so drop any ssl hint from the URL query; ssl: false is set below.
+  query =
+    case uri.query && uri.query |> URI.decode_query() |> Map.drop(["ssl", "sslmode"]) do
+      nil -> nil
+      map when map_size(map) == 0 -> nil
+      map -> URI.encode_query(map)
+    end
+
+  uri |> Map.merge(%{host: "127.0.0.1", port: port, query: query}) |> URI.to_string()
 end
 
 primary_env_url = env!("DATABASE_URL", :string!)
@@ -45,6 +55,12 @@ replica_env_url = env!("READ_REPLICA_DATABASE_URL", :string!, primary_env_url)
   if csql_proxy?,
     do: {proxy_url.(primary_env_url, 5432), false},
     else: {primary_env_url, db_ssl_opts.("PRIMARY")}
+
+if csql_proxy? do
+  IO.puts(
+    "[runtime.exs] Cloud SQL Auth Proxy enabled: DB via 127.0.0.1 (primary 5432, replica 5433), ssl: false"
+  )
+end
 
 config :glific, Glific.Repo,
   url: primary_url,
