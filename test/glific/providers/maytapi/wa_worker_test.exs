@@ -134,6 +134,24 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
       assert_kept(data, attrs.phone.id)
     end
 
+    test "keeps groups when the Maytapi product changes during sync", attrs do
+      set_product(attrs.phone, @product_id)
+      data = group_with_data(attrs, @shared_group)
+
+      {:ok, credential} =
+        Partners.get_credential(%{organization_id: attrs.organization_id, shortcode: "maytapi"})
+
+      mock_maytapi([{242, attrs.phone.phone}], %{242 => [@shared_group]}, fn ->
+        assert {:ok, _credential} =
+                 Partners.update_credential(credential, %{
+                   secrets: Map.put(credential.secrets, "product_id", "new-product")
+                 })
+      end)
+
+      assert :ok = WAWorker.perform(attrs.job)
+      assert_kept(data, attrs.phone.id)
+    end
+
     test "keeps a stale phone whose shared group can't be handed over", attrs do
       set_product(attrs.phone, "old-product")
       data = group_with_data(attrs, @shared_group)
@@ -200,7 +218,7 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
 
   # `phones` is a list of {phone_id, number}. getGroups fails for a phone_id
   # that isn't in `groups`.
-  defp mock_maytapi(phones, groups) do
+  defp mock_maytapi(phones, groups, on_groups \\ fn -> :ok end) do
     list_phones =
       Enum.map(phones, fn {id, number} ->
         %{
@@ -220,6 +238,7 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
           %Tesla.Env{status: 200, body: Jason.encode!(list_phones)}
 
         [phone_id, "getGroups"] ->
+          on_groups.()
           get_groups_response(groups[String.to_integer(phone_id)], numbers)
 
         [_product_id, "setWebhook"] ->

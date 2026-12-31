@@ -77,42 +77,45 @@ defmodule Glific.Groups.WAGroups do
   """
   @spec sync_wa_groups(non_neg_integer()) :: :ok | {:error, String.t()}
   def sync_wa_groups(org_id) do
-    with {:ok, _failed_phones} <- sync_active_phones(org_id), do: :ok
+    with {:ok, _product_id, _failed_phones} <- sync_active_phones(org_id), do: :ok
   end
 
   @doc """
-  Same as `sync_wa_groups/1`, but also returns the numbers of the active phones
-  whose groups could not be fetched.
+  Same as `sync_wa_groups/1`, but also returns the synced Maytapi product ID
+  and the numbers of active phones whose groups could not be fetched.
   """
-  @spec sync_active_phones(non_neg_integer()) :: {:ok, [String.t()]} | {:error, String.t()}
+  @spec sync_active_phones(non_neg_integer()) ::
+          {:ok, String.t(), [String.t()]} | {:error, String.t()}
   def sync_active_phones(org_id) do
     # Refresh the phones from Maytapi first (insert new + update existing
     # status), then only pull groups from phones that are active — a
     # disconnected/expired phone can't serve the getGroups call (Maytapi returns
     # "scan a phone into the instance first" and the sync would otherwise fail).
     # Phones left from another Maytapi product can't serve it either.
-    with :ok <- WAManagedPhones.fetch_wa_managed_phones(org_id),
-         {:ok, secrets} <- ApiClient.fetch_credentials(org_id) do
+    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
+         :ok <- WAManagedPhones.fetch_wa_managed_phones(org_id, secrets) do
+      product_id = secrets["product_id"]
+
       failed_phones =
         %{organization_id: org_id}
         |> WAManagedPhones.list_wa_managed_phones()
         |> Enum.filter(fn wa_managed_phone ->
           wa_managed_phone.status == "active" and
-            WAManagedPhones.product_phone?(wa_managed_phone, secrets["product_id"])
+            WAManagedPhones.product_phone?(wa_managed_phone, product_id)
         end)
         |> Enum.reject(fn wa_managed_phone ->
-          do_sync_wa_groups(org_id, wa_managed_phone) == :ok
+          do_sync_wa_groups(org_id, wa_managed_phone, secrets) == :ok
         end)
         |> Enum.map(& &1.phone)
 
-      {:ok, failed_phones}
+      {:ok, product_id, failed_phones}
     end
   end
 
-  @spec do_sync_wa_groups(non_neg_integer(), map()) :: :ok | {:error, any()}
-  defp do_sync_wa_groups(org_id, wa_managed_phone) do
+  @spec do_sync_wa_groups(non_neg_integer(), map(), map()) :: :ok | {:error, any()}
+  defp do_sync_wa_groups(org_id, wa_managed_phone, secrets) do
     with {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 <-
-           ApiClient.list_wa_groups(org_id, wa_managed_phone.phone_id),
+           ApiClient.list_wa_groups(secrets, wa_managed_phone.phone_id),
          {:ok, decoded} <- Jason.decode(body) do
       group_details = get_group_details(decoded, wa_managed_phone)
       create_whatsapp_groups(group_details, org_id)
@@ -493,8 +496,8 @@ defmodule Glific.Groups.WAGroups do
 
   @doc """
   The managed phone that performs Maytapi group-management actions (rename,
-  add/remove members) for `wa_group_id`: one of our managed numbers whose
-  contact is an admin of this group. The caller (frontend) never chooses it —
+  add/remove members) for `wa_group_id`: a managed number on the current
+  Maytapi product whose contact is an admin of this group. The caller never chooses it —
   Maytapi only honours actions from a group admin, so we resolve it server-side.
 
   Admin membership is kept fresh by the group sync, so when none of our numbers
@@ -504,13 +507,20 @@ defmodule Glific.Groups.WAGroups do
   """
   @spec acting_phone(non_neg_integer()) :: WAManagedPhone.t() | nil
   def acting_phone(wa_group_id) do
-    admin_ids = admin_contact_ids(wa_group_id)
+    with %WAGroup{organization_id: org_id} <- Repo.get(WAGroup, wa_group_id),
+         {:ok, %{"product_id" => product_id}} when is_binary(product_id) and product_id != "" <-
+           ApiClient.fetch_credentials(org_id) do
+      admin_ids = admin_contact_ids(wa_group_id)
 
-    WAManagedPhone
-    |> where([wmp], wmp.contact_id in ^admin_ids)
-    |> order_by([wmp], asc: wmp.id)
-    |> limit(1)
-    |> Repo.one()
+      WAManagedPhone
+      |> where([wmp], wmp.organization_id == ^org_id and wmp.contact_id in ^admin_ids)
+      |> where([wmp], is_nil(wmp.product_id) or wmp.product_id == ^product_id)
+      |> order_by([wmp], asc: wmp.id)
+      |> limit(1)
+      |> Repo.one()
+    else
+      _ -> nil
+    end
   end
 
   # Glific contact ids that are admins of this group.

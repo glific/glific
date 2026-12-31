@@ -46,6 +46,48 @@ defmodule Glific.Groups.WAGroupsTest do
     end)
   end
 
+  test "acting_phone/1 skips retained admins from a previous product", attrs do
+    org_id = attrs.organization_id
+    stale_contact = Fixtures.contact_fixture(%{organization_id: org_id, phone: "918888888880"})
+    current_contact = Fixtures.contact_fixture(%{organization_id: org_id, phone: "918888888881"})
+
+    stale_phone =
+      Fixtures.wa_managed_phone_fixture(%{
+        organization_id: org_id,
+        contact_id: stale_contact.id,
+        phone: stale_contact.phone,
+        phone_id: 900,
+        product_id: "old-product"
+      })
+
+    current_phone =
+      Fixtures.wa_managed_phone_fixture(%{
+        organization_id: org_id,
+        contact_id: current_contact.id,
+        phone: current_contact.phone,
+        phone_id: 901,
+        product_id: "3fa22108-f464-41e5-81d9-d8a298854430"
+      })
+
+    group =
+      Fixtures.wa_group_fixture(%{
+        organization_id: org_id,
+        wa_managed_phone_id: stale_phone.id
+      })
+
+    for phone <- [stale_phone, current_phone] do
+      assert {:ok, _membership} =
+               ContactWAGroups.create_contact_wa_group(%{
+                 organization_id: org_id,
+                 wa_group_id: group.id,
+                 contact_id: phone.contact_id,
+                 is_admin: true
+               })
+    end
+
+    assert WAGroups.acting_phone(group.id).id == current_phone.id
+  end
+
   test "sync_wa_groups/1 syncs groups using Maytapi API", attrs do
     mock_maytapi(
       ~s({"count":79,"data":[{"admins":["917834811115@c.us"],"config":{"disappear":false,"edit":"all","send":"all"},"id":"120363213149844251@g.us","name":"Expenses","participants":["917834811116@c.us","917834811115@c.us","917834811114@c.us"]},{"admins":["917834811114@c.us","917834811115@c.us"],"config":{"disappear":false,"edit":"all","send":"all"},"id":"120363203450035277@g.us","name":"Movie Plan","participants":["917834811116@c.us","917834811115@c.us","917834811114@c.us"]},{"admins":["917834811114@c.us"],"config":{"disappear":false,"edit":"all","send":"all"},"id":"120363218884368888@g.us","name":"Developer Group","participants":["917834811114@c.us"]}],"limit":500,"success":true,"total":79})

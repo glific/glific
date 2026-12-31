@@ -12,6 +12,8 @@ defmodule Glific.WAManagedPhones do
     Groups.WAGroup,
     Groups.WAGroupPhone,
     Notifications,
+    Partners.Credential,
+    Partners.Provider,
     Providers.Maytapi.ApiClient,
     Repo,
     SafeLog,
@@ -177,20 +179,47 @@ defmodule Glific.WAManagedPhones do
   @doc """
   Deletes the phones left over from a previous Maytapi product.
 
-  Call this only after a complete sync with the current credential, which moves
-  every phone the new product also has over to it. Deleting a phone cascades to
-  its groups, their collections and their messages, so groups that a remaining
-  phone is also in are handed over to that phone first.
+  Call this only after a complete sync. Cleanup is skipped if the credential
+  switched products since the sync. Deleting a phone cascades to its groups,
+  collections and messages, so groups that a remaining phone is also in are
+  handed over to that phone first.
   """
-  @spec delete_stale_wa_managed_phones(non_neg_integer()) :: :ok | {:error, any()}
-  def delete_stale_wa_managed_phones(org_id) do
-    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
-         {:ok, _deleted} <-
+  @spec delete_stale_wa_managed_phones(non_neg_integer(), String.t()) ::
+          :ok | :superseded | {:error, any()}
+  def delete_stale_wa_managed_phones(org_id, product_id) do
+    with {:ok, result} <-
            Repo.transaction(
-             fn -> org_id |> stale_phone_ids(secrets["product_id"]) |> delete_phones(org_id) end,
+             fn ->
+               if is_binary(product_id) and product_id != "" and
+                    locked_maytapi_product(org_id) == product_id do
+                 org_id |> stale_phone_ids(product_id) |> delete_phones(org_id)
+               else
+                 :superseded
+               end
+             end,
              timeout: 600_000
            ) do
-      :ok
+      result
+    end
+  end
+
+  @spec locked_maytapi_product(non_neg_integer()) :: String.t() | nil
+  defp locked_maytapi_product(org_id) do
+    provider = from(p in Provider, where: p.shortcode == "maytapi", select: p.id)
+
+    credential =
+      Credential
+      |> where([c], c.organization_id == ^org_id and c.is_active == true)
+      |> where([c], c.provider_id in subquery(provider))
+      |> lock("FOR UPDATE")
+      |> Repo.one()
+
+    case credential do
+      %Credential{keys: keys, secrets: secrets} ->
+        Map.merge(secrets || %{}, keys || %{})["product_id"]
+
+      nil ->
+        nil
     end
   end
 
@@ -268,15 +297,20 @@ defmodule Glific.WAManagedPhones do
   """
   @spec fetch_wa_managed_phones(non_neg_integer()) :: :ok | {:error, String.t()}
   def fetch_wa_managed_phones(org_id) do
-    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
-         {:ok, wa_managed_phones} <- ApiClient.list_wa_managed_phones(org_id) do
+    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id) do
+      fetch_wa_managed_phones(org_id, secrets)
+    end
+  end
+
+  @doc false
+  @spec fetch_wa_managed_phones(non_neg_integer(), map()) :: :ok | {:error, String.t()}
+  def fetch_wa_managed_phones(org_id, secrets) do
+    with {:ok, wa_managed_phones} <- ApiClient.list_wa_managed_phones(secrets) do
       Enum.each(wa_managed_phones, fn wa_managed_phone ->
         upsert_wa_managed_phone(wa_managed_phone, org_id, secrets["product_id"])
       end)
 
       ensure_active_phone(wa_managed_phones)
-    else
-      {:error, error} -> {:error, error}
     end
   end
 
