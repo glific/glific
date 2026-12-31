@@ -94,7 +94,8 @@ defmodule Glific.Groups.WAGroups do
     # Refresh Maytapi phones before requesting groups from active phones.
     with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
          {:ok, unreconciled_phone_ids} <- WAManagedPhones.fetch_wa_managed_phones(org_id, secrets),
-         {:ok, failed_group_phone_ids} <- sync_product_groups(org_id, secrets) do
+         {:ok, failed_group_phone_ids} <- sync_product_groups(org_id, secrets),
+         :ok <- repair_product_primaries(org_id, secrets["product_id"]) do
       {:ok, secrets["product_id"], Enum.uniq(unreconciled_phone_ids ++ failed_group_phone_ids)}
     end
   end
@@ -140,6 +141,13 @@ defmodule Glific.Groups.WAGroups do
   @spec persist_group_sync(non_neg_integer(), String.t(), WAManagedPhone.t(), [map()]) ::
           {:ok, :ok | :superseded} | {:error, term()}
   defp persist_group_sync(org_id, product_id, phone, groups) do
+    # Contact creation can retry a unique-phone conflict. Finish it before the
+    # transaction so a lost insert race cannot roll back unrelated memberships.
+    groups =
+      Enum.map(groups, fn group ->
+        Map.put(group, :resolved_contacts, resolve_group_contacts(group, org_id))
+      end)
+
     WAManagedPhones.with_current_maytapi_product(
       org_id,
       product_id,
@@ -197,8 +205,9 @@ defmodule Glific.Groups.WAGroups do
 
   @spec sync_contacts(map(), non_neg_integer(), non_neg_integer()) :: :ok
   defp sync_contacts(group, wa_group_id, org_id) do
-    admin_phones = Enum.map(group.admins || [], &phone_number/1)
-    maytapi_participants = maybe_create_contacts(group.participants, admin_phones, org_id)
+    maytapi_participants =
+      Map.get_lazy(group, :resolved_contacts, fn -> resolve_group_contacts(group, org_id) end)
+
     existing_contact_wa_groups = existing_contact_wa_groups(wa_group_id)
 
     insert_new_contact_wa_groups(
@@ -217,6 +226,12 @@ defmodule Glific.Groups.WAGroups do
     )
 
     :ok
+  end
+
+  @spec resolve_group_contacts(map(), non_neg_integer()) :: %{non_neg_integer() => boolean()}
+  defp resolve_group_contacts(group, org_id) do
+    admin_phones = Enum.map(group.admins || [], &phone_number/1)
+    maybe_create_contacts(group.participants, admin_phones, org_id)
   end
 
   # Who Maytapi says is in the group right now: %{contact_id => is_admin}.
@@ -363,6 +378,69 @@ defmodule Glific.Groups.WAGroups do
       end)
 
     deactivate_missing_memberships(wa_managed_phone, present_group_ids)
+    :ok
+  end
+
+  # Repair webhook routing independently of cleanup. A partial sync or a
+  # legacy duplicate can leave the old owner in place to protect its history.
+  @spec repair_product_primaries(non_neg_integer(), String.t()) ::
+          :ok | :superseded | {:error, term()}
+  defp repair_product_primaries(org_id, product_id) do
+    with {:ok, result} <-
+           WAManagedPhones.with_current_maytapi_product(
+             org_id,
+             product_id,
+             fn ->
+               stale_ids =
+                 %{organization_id: org_id}
+                 |> WAManagedPhones.list_wa_managed_phones()
+                 |> Enum.reject(&WAManagedPhones.product_phone?(&1, product_id))
+                 |> Enum.map(& &1.id)
+
+               repair_product_primaries_for_groups(org_id, stale_ids)
+             end,
+             timeout: 600_000
+           ) do
+      result
+    end
+  end
+
+  @spec repair_product_primaries_for_groups(non_neg_integer(), [non_neg_integer()]) :: :ok
+  defp repair_product_primaries_for_groups(_org_id, []), do: :ok
+
+  defp repair_product_primaries_for_groups(org_id, stale_ids) do
+    stale_primary_groups =
+      from(gp in WAGroupPhone,
+        where: gp.organization_id == ^org_id and gp.is_primary == true,
+        where: gp.wa_managed_phone_id in ^stale_ids,
+        select: gp.wa_group_id
+      )
+
+    WAGroup
+    |> where([g], g.organization_id == ^org_id)
+    |> where([g], g.wa_managed_phone_id in ^stale_ids or g.id in subquery(stale_primary_groups))
+    |> order_by([g], g.id)
+    |> Repo.all()
+    |> Enum.each(fn group ->
+      lock_group(group.id)
+      repair_stale_primary(group, stale_ids)
+    end)
+  end
+
+  @spec repair_stale_primary(WAGroup.t(), [non_neg_integer()]) :: :ok
+  defp repair_stale_primary(group, stale_ids) do
+    primary_or_owner_id =
+      case primary_phone(group.id) do
+        nil -> group.wa_managed_phone_id
+        primary -> primary.id
+      end
+
+    with true <- primary_or_owner_id in stale_ids,
+         %WAManagedPhone{id: phone_id} <- next_active_member(group.id, stale_ids),
+         {:error, reason} <- set_primary_phone(group.id, phone_id) do
+      Repo.rollback(reason)
+    end
+
     :ok
   end
 

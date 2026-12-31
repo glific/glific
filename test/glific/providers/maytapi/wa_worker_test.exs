@@ -2,7 +2,9 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
   use Glific.DataCase, async: false
 
   alias Glific.{
+    Communications.GroupMessage,
     Fixtures,
+    Groups.ContactWAGroup,
     Groups.ContactWAGroups,
     Groups.WAGroup,
     Groups.WAGroups,
@@ -299,6 +301,53 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
       assert_kept(data, new_phone.id)
     end
 
+    test "continues group sync after a participant contact is created during lookup", attrs do
+      participant = "919191919191"
+      id = make_ref()
+      event = Keyword.fetch!(Repo.config(), :telemetry_prefix) ++ [:query]
+      owner = self()
+
+      # Insert the competing contact after the sender lookup returned no rows.
+      assert :ok =
+               :telemetry.attach(
+                 id,
+                 event,
+                 fn _, _, metadata, _ ->
+                   if self() == owner and Process.get(id) != true and
+                        participant in (metadata.cast_params || metadata.params || []) and
+                        String.starts_with?(metadata.query, "SELECT") and
+                        String.contains?(metadata.query, "contact_identities") do
+                     Process.put(id, true)
+
+                     contact =
+                       Fixtures.contact_fixture(%{
+                         organization_id: attrs.organization_id,
+                         phone: participant
+                       })
+
+                     send(owner, {:created_competing_contact, contact.id})
+                   end
+                 end,
+                 nil
+               )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      mock_maytapi(
+        [{242, attrs.phone.phone}, {902, "918888888888"}],
+        %{242 => [@shared_group], 902 => ["second-group@g.us"]},
+        fn -> :ok end,
+        fn -> :ok end,
+        ["#{participant}@c.us", "#{attrs.phone.phone}@c.us", "918888888888@c.us"]
+      )
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      assert_received {:created_competing_contact, contact_id}
+      assert %{id: group_id} = WAGroups.fetch_oldest_wa_group(@shared_group)
+      assert Repo.get_by!(ContactWAGroup, wa_group_id: group_id, contact_id: contact_id)
+      assert WAGroups.fetch_oldest_wa_group("second-group@g.us")
+    end
+
     test "keeps a stale phone whose shared group can't be handed over", attrs do
       set_product(attrs.phone, "old-product")
       data = group_with_data(attrs, @shared_group)
@@ -318,12 +367,82 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
         bsp_id: @shared_group
       })
 
-      mock_maytapi([{902, "918888888888"}], %{902 => [@shared_group]})
+      mock_maytapi(
+        [{902, new_phone.phone}],
+        %{902 => [@shared_group]},
+        fn -> :ok end,
+        fn -> :ok end,
+        ["#{attrs.phone.phone}@c.us", "#{new_phone.phone}@c.us"]
+      )
 
       assert {:ok, _notification} = WAWorker.perform(attrs.job)
-
       assert_kept(data, attrs.phone.id)
+
+      assert_inbound_stored(attrs.organization_id, new_phone)
     end
+
+    test "repairs primary routing when an incomplete sync retains the old owner", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+      receiver = "918888888888"
+
+      mock_maytapi(
+        [{902, receiver}, {903, "917777777777"}],
+        %{902 => [@shared_group]},
+        fn -> :ok end,
+        fn -> :ok end,
+        ["#{attrs.phone.phone}@c.us", "#{receiver}@c.us"]
+      )
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      assert_kept(data, attrs.phone.id)
+      assert_inbound_stored(attrs.organization_id, Repo.get_by!(WAManagedPhone, phone: receiver))
+    end
+
+    test "repairs a known active member when all group fetches fail", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+
+      receiver =
+        Fixtures.wa_managed_phone_fixture(%{
+          organization_id: attrs.organization_id,
+          phone: "918888888888",
+          phone_id: 902,
+          product_id: @product_id
+        })
+
+      Fixtures.wa_group_phone_fixture(%{
+        organization_id: attrs.organization_id,
+        wa_group_id: data.group.id,
+        wa_managed_phone_id: receiver.id,
+        is_active: true,
+        is_primary: false
+      })
+
+      mock_maytapi([{902, receiver.phone}], %{})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      assert_kept(data, attrs.phone.id)
+      assert_inbound_stored(attrs.organization_id, receiver)
+    end
+  end
+
+  defp assert_inbound_stored(organization_id, phone) do
+    bsp_id = Ecto.UUID.generate()
+
+    assert :ok =
+             GroupMessage.receive_message(%{
+               organization_id: organization_id,
+               receiver: phone.phone,
+               sender: %{phone: "919191919191", name: "Participant"},
+               wa_group_bsp_id: @shared_group,
+               group_name: nil,
+               is_dm: false,
+               bsp_id: bsp_id,
+               body: "New product inbound"
+             })
+
+    assert Repo.get_by!(WAMessage, bsp_id: bsp_id).wa_managed_phone_id == phone.id
   end
 
   defp credential_job(organization_id),
@@ -365,7 +484,13 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
 
   # `phones` is a list of {phone_id, number}. getGroups fails for a phone_id
   # that isn't in `groups`.
-  defp mock_maytapi(phones, groups, on_groups \\ fn -> :ok end, on_phones \\ fn -> :ok end) do
+  defp mock_maytapi(
+         phones,
+         groups,
+         on_groups \\ fn -> :ok end,
+         on_phones \\ fn -> :ok end,
+         participants \\ nil
+       ) do
     list_phones =
       Enum.map(phones, fn {id, number} ->
         %{
@@ -387,7 +512,7 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
 
         [phone_id, "getGroups"] ->
           on_groups.()
-          get_groups_response(groups[String.to_integer(phone_id)], numbers)
+          get_groups_response(groups[String.to_integer(phone_id)], participants || numbers)
 
         [_product_id, "setWebhook"] ->
           %Tesla.Env{status: 200, body: ~s({"success": true})}
