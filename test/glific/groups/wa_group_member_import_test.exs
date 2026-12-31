@@ -59,12 +59,25 @@ defmodule Glific.Groups.WAGroupMemberImportTest do
     |> Repo.all()
   end
 
+  defp group_add_success_response(body) do
+    participants =
+      body
+      |> Jason.decode!()
+      |> Map.get("number", [])
+      |> Enum.map(&"#{&1}@c.us")
+
+    %Tesla.Env{
+      status: 200,
+      body: Jason.encode!(%{"success" => true, "data" => %{"participants" => participants}})
+    }
+  end
+
   test "imports members (phone + name) — creates contacts and links them", %{
     organization_id: org_id,
     wa_group: wa_group
   } do
-    Tesla.Mock.mock(fn %{method: :post} ->
-      {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true})}}
+    Tesla.Mock.mock(fn %{method: :post, body: body} ->
+      {:ok, group_add_success_response(body)}
     end)
 
     csv = "phone,name\n919900112233,Alice\n919900112244,Bob\n"
@@ -118,6 +131,52 @@ defmodule Glific.Groups.WAGroupMemberImportTest do
     assert user_job.errors["errors"]["919900112233"] == "This number isn't on WhatsApp."
   end
 
+  test "records partial data.cannotAdd failures in UserJob errors without linking rejected numbers",
+       %{
+         organization_id: organization_id,
+         wa_group: wa_group
+       } do
+    cannot_add_message =
+      "These people could not be added to your group. The numbers may be invalid or they may not allow being added to groups."
+
+    Tesla.Mock.mock(fn %{method: :post, body: body} ->
+      response =
+        if String.contains?(body, "919900112244") do
+          %{
+            "success" => true,
+            "data" => %{
+              "cannotAdd" => %{
+                "cannotAdded" => ["919900112244@c.us"],
+                "message" => cannot_add_message
+              },
+              "participants" => ["919900112233@c.us"]
+            }
+          }
+        else
+          %{"success" => true, "data" => %{"participants" => ["919900112233@c.us"]}}
+        end
+
+      {:ok, %Tesla.Env{status: 200, body: Jason.encode!(response)}}
+    end)
+
+    csv = "phone\n919900112233\n919900112244\n"
+
+    assert {:ok, _} = WAGroupMemberImport.import_members(organization_id, wa_group.id, data: csv)
+    assert %{success: 1} = Oban.drain_queue(queue: :wa_group, with_scheduled: true)
+
+    assert {:ok, added_contact} =
+             Repo.fetch_by(Contact, %{phone: "919900112233", organization_id: organization_id})
+
+    assert {:ok, rejected_contact} =
+             Repo.fetch_by(Contact, %{phone: "919900112244", organization_id: organization_id})
+
+    assert added_contact.id in member_ids(wa_group.id)
+    refute rejected_contact.id in member_ids(wa_group.id)
+
+    user_job = Repo.get_by(UserJob, type: "wa_group_member_import")
+    assert user_job.errors["errors"] == %{"919900112244" => cannot_add_message}
+  end
+
   test "rejects a member csv that is not valid utf-8, without creating a user job", %{
     organization_id: organization_id,
     wa_group: wa_group
@@ -138,8 +197,8 @@ defmodule Glific.Groups.WAGroupMemberImportTest do
       Plug.Conn.send_resp(conn, 200, "phone,name\n919900112255,Carol\n")
     end)
 
-    Tesla.Mock.mock(fn %{method: :post} ->
-      %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true})}
+    Tesla.Mock.mock(fn %{method: :post, body: body} ->
+      group_add_success_response(body)
     end)
 
     assert {:ok, _} =

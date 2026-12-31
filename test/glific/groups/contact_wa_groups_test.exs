@@ -11,6 +11,7 @@ defmodule Glific.Groups.ContactWAGroupsTest do
   }
 
   @generic_error "WhatsApp couldn't complete this action right now. Please try again in a moment."
+  @cannot_add_message "These people could not be added to your group. The numbers may be invalid or they may not allow being added to groups."
 
   setup do
     organization = SeedsDev.seed_organizations()
@@ -38,8 +39,21 @@ defmodule Glific.Groups.ContactWAGroupsTest do
   end
 
   defp mock_success do
-    Tesla.Mock.mock(fn %{method: :post} ->
-      {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true})}}
+    Tesla.Mock.mock(fn %{method: :post, url: url, body: body} ->
+      response =
+        if String.contains?(url, "group/add") do
+          participants =
+            body
+            |> Jason.decode!()
+            |> Map.get("number", [])
+            |> Enum.map(&"#{&1}@c.us")
+
+          %{"success" => true, "data" => %{"participants" => participants}}
+        else
+          %{"success" => true}
+        end
+
+      {:ok, %Tesla.Env{status: 200, body: Jason.encode!(response)}}
     end)
   end
 
@@ -106,7 +120,7 @@ defmodule Glific.Groups.ContactWAGroupsTest do
         response =
           if rejected?,
             do: %{"success" => false, "message" => "NOT_ON_WHATSAPP"},
-            else: %{"success" => true}
+            else: %{"success" => true, "data" => %{"participants" => ["919900112233@c.us"]}}
 
         {:ok, %Tesla.Env{status: 200, body: Jason.encode!(response)}}
       end)
@@ -123,6 +137,126 @@ defmodule Glific.Groups.ContactWAGroupsTest do
 
       assert Repo.get_by(ContactWAGroup, %{wa_group_id: wa_group.id, contact_id: good.id})
       assert {:error, _} = Glific.Repo.fetch_by(Glific.Contacts.Contact, %{phone: "919900110000"})
+    end
+
+    test "adds member when Maytapi responds with data: true", %{
+      wa_group: wa_group,
+      wa_managed_phone: phone,
+      organization_id: organization_id
+    } do
+      Tesla.Mock.mock(fn %{method: :post} ->
+        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true, "data" => true})}}
+      end)
+
+      add_phone = "919900112233"
+
+      assert {:ok, %{added: 1, failed: %{}}} =
+               ContactWAGroups.add_members(wa_group, phone.id, [add_phone])
+
+      assert {:ok, contact} =
+               Glific.Repo.fetch_by(Glific.Contacts.Contact, %{
+                 phone: add_phone,
+                 organization_id: organization_id
+               })
+
+      assert Repo.get_by(ContactWAGroup, %{wa_group_id: wa_group.id, contact_id: contact.id})
+    end
+
+    test "records failure from data.cannotAdd without creating a contacts_wa_groups row", %{
+      wa_group: wa_group,
+      wa_managed_phone: phone
+    } do
+      Tesla.Mock.mock(fn %{method: :post} ->
+        {:ok,
+         %Tesla.Env{
+           status: 200,
+           body:
+             Jason.encode!(%{
+               "success" => true,
+               "data" => %{
+                 "cannotAdd" => %{
+                   "cannotAdded" => ["919900112233@c.us"],
+                   "message" => @cannot_add_message
+                 },
+                 "participants" => ["918888888888@c.us"]
+               }
+             })
+         }}
+      end)
+
+      assert {:ok, %{added: 0, failed: %{"919900112233" => @cannot_add_message}}} =
+               ContactWAGroups.add_members(wa_group, phone.id, ["919900112233"])
+
+      refute Repo.get_by(ContactWAGroup, %{wa_group_id: wa_group.id})
+      assert {:error, _} = Glific.Repo.fetch_by(Glific.Contacts.Contact, %{phone: "919900112233"})
+    end
+
+    test "adds good numbers and records only data.cannotAdd numbers in a mixed batch", %{
+      wa_group: wa_group,
+      wa_managed_phone: phone,
+      organization_id: organization_id
+    } do
+      Tesla.Mock.mock(fn %{method: :post, body: body} ->
+        rejected? = String.contains?(body, "919900110000")
+
+        response =
+          if rejected? do
+            %{
+              "success" => true,
+              "data" => %{
+                "cannotAdd" => %{
+                  "cannotAdded" => ["919900110000@c.us"],
+                  "message" => @cannot_add_message
+                },
+                "participants" => ["919900112233@c.us"]
+              }
+            }
+          else
+            %{"success" => true, "data" => %{"participants" => ["919900112233@c.us"]}}
+          end
+
+        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(response)}}
+      end)
+
+      assert {:ok, %{added: 1, failed: %{"919900110000" => @cannot_add_message}}} =
+               ContactWAGroups.add_members(wa_group, phone.id, ["919900112233", "919900110000"])
+
+      assert {:ok, good} =
+               Glific.Repo.fetch_by(Glific.Contacts.Contact, %{
+                 phone: "919900112233",
+                 organization_id: organization_id
+               })
+
+      assert Repo.get_by(ContactWAGroup, %{wa_group_id: wa_group.id, contact_id: good.id})
+      assert {:error, _} = Glific.Repo.fetch_by(Glific.Contacts.Contact, %{phone: "919900110000"})
+    end
+
+    test "records failure without linking when number is missing from participants or data is missing",
+         %{
+           wa_group: wa_group,
+           wa_managed_phone: phone
+         } do
+      Tesla.Mock.mock(fn %{method: :post} ->
+        {:ok,
+         %Tesla.Env{
+           status: 200,
+           body: Jason.encode!(%{"success" => true, "data" => %{"participants" => []}})
+         }}
+      end)
+
+      assert {:ok, %{added: 0, failed: %{"919900112233" => @generic_error}}} =
+               ContactWAGroups.add_members(wa_group, phone.id, ["919900112233"])
+
+      refute Repo.get_by(ContactWAGroup, %{wa_group_id: wa_group.id})
+
+      Tesla.Mock.mock(fn %{method: :post} ->
+        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(%{"success" => true})}}
+      end)
+
+      assert {:ok, %{added: 0, failed: %{"919900112244" => @generic_error}}} =
+               ContactWAGroups.add_members(wa_group, phone.id, ["919900112244"])
+
+      refute Repo.get_by(ContactWAGroup, %{wa_group_id: wa_group.id})
     end
   end
 
