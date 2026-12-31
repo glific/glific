@@ -5,8 +5,8 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
     Fixtures,
     Groups.WAGroup,
     Groups.WAGroups,
-    Groups.WaGroupsCollections,
     Groups.WAGroupsCollection,
+    Groups.WaGroupsCollections,
     Partners,
     Providers.Maytapi.WAWorker,
     Repo,
@@ -124,6 +124,53 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
       assert_kept(data, attrs.phone.id)
     end
 
+    test "keeps stale phone data when a listed phone has no matching number", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+      mock_maytapi([{901, nil}, {902, "918888888888"}], %{902 => []})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      assert_kept(data, attrs.phone.id)
+      assert Repo.get_by!(WAManagedPhone, phone_id: 902).product_id == @product_id
+    end
+
+    test "keeps stale phone data when a moved number cannot be reconciled", attrs do
+      set_product(attrs.phone, "old-product")
+      data = group_with_data(attrs, @shared_group)
+
+      mock_maytapi([{"invalid-id", attrs.phone.phone}, {902, "918888888888"}], %{902 => []})
+
+      assert {:ok, _notification} = WAWorker.perform(attrs.job)
+      assert_kept(data, attrs.phone.id)
+      assert Repo.get_by!(WAManagedPhone, phone_id: 902).product_id == @product_id
+    end
+
+    test "does not write phones from a list fetched before the product switched", attrs do
+      set_product(attrs.phone, @product_id)
+      data = group_with_data(attrs, @shared_group)
+
+      {:ok, credential} =
+        Partners.get_credential(%{organization_id: attrs.organization_id, shortcode: "maytapi"})
+
+      on_phones = fn ->
+        assert {:ok, _credential} =
+                 Partners.update_credential(credential, %{
+                   secrets: Map.put(credential.secrets, "product_id", "new-product")
+                 })
+
+        attrs.phone
+        |> Ecto.Changeset.change(phone_id: 901, product_id: "new-product")
+        |> Repo.update!()
+      end
+
+      mock_maytapi([{242, attrs.phone.phone}], %{242 => []}, fn -> :ok end, on_phones)
+
+      assert :ok = WAWorker.perform(attrs.job)
+      assert_kept(data, attrs.phone.id)
+      phone = Repo.get!(WAManagedPhone, attrs.phone.id)
+      assert {phone.phone_id, phone.product_id} == {901, "new-product"}
+    end
+
     test "keeps stale phones when some groups could not be fetched", attrs do
       set_product(attrs.phone, "old-product")
       data = group_with_data(attrs, @shared_group)
@@ -218,23 +265,24 @@ defmodule Glific.Providers.Maytapi.WAWorkerTest do
 
   # `phones` is a list of {phone_id, number}. getGroups fails for a phone_id
   # that isn't in `groups`.
-  defp mock_maytapi(phones, groups, on_groups \\ fn -> :ok end) do
+  defp mock_maytapi(phones, groups, on_groups \\ fn -> :ok end, on_phones \\ fn -> :ok end) do
     list_phones =
       Enum.map(phones, fn {id, number} ->
         %{
           "id" => id,
           "number" => number,
-          "status" => "active",
+          "status" => if(is_nil(number), do: "idle", else: "active"),
           "type" => "whatsapp",
           "name" => ""
         }
       end)
 
-    numbers = Enum.map(phones, fn {_id, number} -> "#{number}@c.us" end)
+    numbers = for {_id, number} <- phones, is_binary(number), do: "#{number}@c.us"
 
     Tesla.Mock.mock(fn env ->
       case env.url |> String.split("/") |> Enum.take(-2) do
         [_product_id, "listPhones"] ->
+          on_phones.()
           %Tesla.Env{status: 200, body: Jason.encode!(list_phones)}
 
         [phone_id, "getGroups"] ->

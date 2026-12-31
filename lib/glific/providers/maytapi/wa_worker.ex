@@ -174,22 +174,22 @@ defmodule Glific.Providers.Maytapi.WAWorker do
   # credential again keeps collections, messages and flow contexts.
   @spec update_credentials(non_neg_integer()) :: :ok | :superseded | {:error, any()}
   defp update_credentials(org_id) do
-    with {:ok, product_id, failed_phones} <- WAGroups.sync_active_phones(org_id),
-         :ok <- delete_stale_phones(org_id, product_id, failed_phones) do
+    with {:ok, product_id, failed_phone_ids} <- WAGroups.sync_active_phones(org_id),
+         :ok <- delete_stale_phones(org_id, product_id, failed_phone_ids) do
       WAGroups.set_webhook_endpoint(Partners.organization(org_id))
     end
   end
 
   # After a partial sync we can't tell which groups are still in use, and a
   # wrong delete can't be undone, so leave the old phones in place.
-  @spec delete_stale_phones(non_neg_integer(), String.t(), [String.t()]) ::
+  @spec delete_stale_phones(non_neg_integer(), String.t(), [term()]) ::
           :ok | :superseded | {:error, any()}
   defp delete_stale_phones(org_id, product_id, []),
     do: WAManagedPhones.delete_stale_wa_managed_phones(org_id, product_id)
 
-  defp delete_stale_phones(org_id, _product_id, failed_phones) do
+  defp delete_stale_phones(org_id, _product_id, failed_phone_ids) do
     Logger.warning(
-      "Keeping old Maytapi phones for org #{org_id}: could not fetch groups for #{length(failed_phones)} phone(s)"
+      "Keeping old Maytapi phones for org #{org_id}: sync incomplete for #{length(failed_phone_ids)} phone(s)"
     )
 
     :ok

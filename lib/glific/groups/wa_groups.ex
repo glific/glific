@@ -77,15 +77,19 @@ defmodule Glific.Groups.WAGroups do
   """
   @spec sync_wa_groups(non_neg_integer()) :: :ok | {:error, String.t()}
   def sync_wa_groups(org_id) do
-    with {:ok, _product_id, _failed_phones} <- sync_active_phones(org_id), do: :ok
+    case sync_active_phones(org_id) do
+      {:ok, _product_id, _failed_phone_ids} -> :ok
+      :superseded -> :ok
+      {:error, _reason} = error -> error
+    end
   end
 
   @doc """
   Same as `sync_wa_groups/1`, but also returns the synced Maytapi product ID
-  and the numbers of active phones whose groups could not be fetched.
+  and the IDs of phones whose records or groups could not be synced.
   """
   @spec sync_active_phones(non_neg_integer()) ::
-          {:ok, String.t(), [String.t()]} | {:error, String.t()}
+          {:ok, String.t(), [term()]} | :superseded | {:error, String.t()}
   def sync_active_phones(org_id) do
     # Refresh the phones from Maytapi first (insert new + update existing
     # status), then only pull groups from phones that are active — a
@@ -93,10 +97,10 @@ defmodule Glific.Groups.WAGroups do
     # "scan a phone into the instance first" and the sync would otherwise fail).
     # Phones left from another Maytapi product can't serve it either.
     with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
-         :ok <- WAManagedPhones.fetch_wa_managed_phones(org_id, secrets) do
+         {:ok, unreconciled_phone_ids} <- WAManagedPhones.fetch_wa_managed_phones(org_id, secrets) do
       product_id = secrets["product_id"]
 
-      failed_phones =
+      failed_group_phone_ids =
         %{organization_id: org_id}
         |> WAManagedPhones.list_wa_managed_phones()
         |> Enum.filter(fn wa_managed_phone ->
@@ -106,9 +110,9 @@ defmodule Glific.Groups.WAGroups do
         |> Enum.reject(fn wa_managed_phone ->
           do_sync_wa_groups(org_id, wa_managed_phone, secrets) == :ok
         end)
-        |> Enum.map(& &1.phone)
+        |> Enum.map(& &1.phone_id)
 
-      {:ok, product_id, failed_phones}
+      {:ok, product_id, Enum.uniq(unreconciled_phone_ids ++ failed_group_phone_ids)}
     end
   end
 

@@ -297,36 +297,68 @@ defmodule Glific.WAManagedPhones do
   """
   @spec fetch_wa_managed_phones(non_neg_integer()) :: :ok | {:error, String.t()}
   def fetch_wa_managed_phones(org_id) do
-    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id) do
-      fetch_wa_managed_phones(org_id, secrets)
+    with {:ok, secrets} <- ApiClient.fetch_credentials(org_id),
+         {:ok, _unreconciled_phone_ids} <- fetch_wa_managed_phones(org_id, secrets) do
+      :ok
+    else
+      :superseded -> :ok
+      {:error, _reason} = error -> error
     end
   end
 
   @doc false
-  @spec fetch_wa_managed_phones(non_neg_integer(), map()) :: :ok | {:error, String.t()}
+  @spec fetch_wa_managed_phones(non_neg_integer(), map()) ::
+          {:ok, [term()]} | :superseded | {:error, String.t()}
   def fetch_wa_managed_phones(org_id, secrets) do
-    with {:ok, wa_managed_phones} <- ApiClient.list_wa_managed_phones(secrets) do
-      Enum.each(wa_managed_phones, fn wa_managed_phone ->
-        upsert_wa_managed_phone(wa_managed_phone, org_id, secrets["product_id"])
-      end)
+    product_id = secrets["product_id"]
 
-      ensure_active_phone(wa_managed_phones)
+    with {:ok, phones} <- ApiClient.list_wa_managed_phones(secrets),
+         {:ok, unreconciled_phone_ids} <- reconcile_listed_phones(phones, org_id, product_id),
+         :ok <- ensure_active_phone(phones) do
+      {:ok, unreconciled_phone_ids}
     end
   end
 
-  @spec upsert_wa_managed_phone(map(), non_neg_integer(), String.t()) :: {:ok, String.t()}
+  @spec reconcile_listed_phones([map()], non_neg_integer(), String.t()) ::
+          {:ok, [term()]} | :superseded
+  defp reconcile_listed_phones(phones, org_id, product_id) do
+    Enum.reduce_while(phones, {:ok, []}, fn phone, {:ok, unreconciled_ids} ->
+      case Repo.transaction(fn -> reconcile_listed_phone(phone, org_id, product_id) end) do
+        {:ok, :ok} -> {:cont, {:ok, unreconciled_ids}}
+        {:ok, :superseded} -> {:halt, :superseded}
+        _failed -> {:cont, {:ok, [phone["id"] | unreconciled_ids]}}
+      end
+    end)
+  end
+
+  @spec reconcile_listed_phone(map(), non_neg_integer(), String.t()) ::
+          :ok | :unmatched | :superseded
+  defp reconcile_listed_phone(phone, org_id, product_id) do
+    # Share the credential lock with cleanup so an older response cannot retag a phone.
+    if is_binary(product_id) and product_id != "" and locked_maytapi_product(org_id) == product_id do
+      case upsert_wa_managed_phone(phone, org_id, product_id) do
+        {:error, reason} -> Repo.rollback(reason)
+        result -> result
+      end
+    else
+      :superseded
+    end
+  end
+
+  @spec upsert_wa_managed_phone(map(), non_neg_integer(), String.t()) ::
+          :ok | :unmatched | {:error, term()}
   defp upsert_wa_managed_phone(attrs, org_id, product_id) do
     case attrs["number"] do
       phone when is_binary(phone) and phone != "" ->
         upsert_connected_phone(attrs, phone, org_id, product_id)
 
       _ ->
-        refresh_logged_out_phone(attrs, product_id)
+        refresh_logged_out_phone(attrs, org_id, product_id)
     end
   end
 
   @spec upsert_connected_phone(map(), String.t(), non_neg_integer(), String.t()) ::
-          {:ok, String.t()}
+          :ok | {:error, term()}
   defp upsert_connected_phone(attrs, phone, org_id, product_id) do
     status = attrs["status"]
 
@@ -359,33 +391,33 @@ defmodule Glific.WAManagedPhones do
 
   # Logged-out phone: known phone_id, no number (Maytapi returns "idle"). Can't
   # create a contact without a number, so just refresh the existing row's status.
-  @spec refresh_logged_out_phone(map(), String.t()) :: {:ok, String.t()}
-  defp refresh_logged_out_phone(%{"id" => phone_id, "status" => status}, product_id)
-       when not is_nil(phone_id) do
-    case get_wa_managed_phone(phone_id) do
-      %WAManagedPhone{} = existing ->
-        existing
-        |> reconcile_status(status, %{product_id: product_id})
-        |> log_upsert_error(existing.phone, existing.organization_id)
-
-      nil ->
-        {:ok, "success"}
+  @spec refresh_logged_out_phone(map(), non_neg_integer(), String.t()) ::
+          :ok | :unmatched | {:error, term()}
+  defp refresh_logged_out_phone(%{"id" => phone_id, "status" => status}, org_id, product_id) do
+    with {:ok, id} when not is_nil(id) <- Ecto.Type.cast(:integer, phone_id),
+         %WAManagedPhone{} = existing <-
+           Repo.get_by(WAManagedPhone, phone_id: id, organization_id: org_id) do
+      existing
+      |> reconcile_status(status, %{product_id: product_id})
+      |> log_upsert_error(existing.phone, org_id)
+    else
+      _unmatched -> :unmatched
     end
   end
 
-  defp refresh_logged_out_phone(_attrs, _product_id), do: {:ok, "skipped"}
+  defp refresh_logged_out_phone(_attrs, _org_id, _product_id), do: :unmatched
 
   @spec log_upsert_error({:ok, any()} | {:error, any()}, String.t(), non_neg_integer()) ::
-          {:ok, String.t()}
-  defp log_upsert_error({:error, error}, phone, org_id) do
+          :ok | {:error, term()}
+  defp log_upsert_error({:error, reason} = error, phone, org_id) do
     Glific.log_error(
-      "Failed to sync Maytapi phone #{phone} for org #{org_id}: #{SafeLog.safe_inspect(error)}"
+      "Failed to sync Maytapi phone #{phone} for org #{org_id}: #{SafeLog.safe_inspect(reason)}"
     )
 
-    {:ok, "success"}
+    error
   end
 
-  defp log_upsert_error(_result, _phone, _org_id), do: {:ok, "success"}
+  defp log_upsert_error({:ok, _phone}, _number, _org_id), do: :ok
 
   @spec ensure_active_phone(list()) :: :ok | {:error, String.t()}
   defp ensure_active_phone(wa_managed_phones) do
