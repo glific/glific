@@ -19,6 +19,8 @@ http:
       }
 
 docs: |
+  **Switched off for now:** this route is removed until trial sign-up is turned back on.
+
   Checks `password`, then checks and uses up the code from **Request a trial account**, and gives
   the visitor the next free trial organization for 14 days. In one transaction it sets the
   organization's trial expiry, creates a contact and an admin user for the visitor with

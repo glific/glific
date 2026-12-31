@@ -14,7 +14,8 @@ defmodule Glific.Communications.Mailer do
   """
 
   @doc """
-   Sends an email to the given recipient.
+   Sends an email to the given recipient. Pass `omit_body: true` for a mail carrying a credential,
+   to keep its body out of the mail log.
   """
   @spec send(Swoosh.Email.t(), map()) :: {:ok, term} | {:error, term}
   def send(mail, %{category: _category, organization_id: _organization_id} = attrs) do
@@ -27,10 +28,29 @@ defmodule Glific.Communications.Mailer do
   @spec handle_event(list(), any(), any(), any()) :: any()
   def handle_event([:swoosh, _action, event], _measurement, meta, _config)
       when event in [:exception] do
-    Logger.error("Error while sending the mail: #{Glific.SafeLog.safe_inspect(meta)}")
+    Logger.error("Error while sending the mail: #{loggable_meta(meta)}")
   end
 
   def handle_event(_, _, _, _), do: nil
+
+  # A body can carry a credential, and a stacktrace entry can hold the mail as a call argument.
+  @spec loggable_meta(map()) :: String.t()
+  defp loggable_meta(meta) do
+    meta
+    |> Map.replace_lazy(:email, &without_body/1)
+    |> Map.replace_lazy(:emails, fn mails -> Enum.map(mails, &without_body/1) end)
+    |> Map.replace_lazy(:stacktrace, fn entries -> Enum.map(entries, &without_arguments/1) end)
+    |> Glific.SafeLog.safe_inspect()
+  end
+
+  @spec without_body(Swoosh.Email.t()) :: Swoosh.Email.t()
+  defp without_body(mail), do: %{mail | text_body: nil, html_body: nil}
+
+  @spec without_arguments(tuple()) :: tuple()
+  defp without_arguments({module, function, arguments, location}) when is_list(arguments),
+    do: {module, function, length(arguments), location}
+
+  defp without_arguments(entry), do: entry
 
   @doc """
   Default sender for all the emails
@@ -126,17 +146,27 @@ defmodule Glific.Communications.Mailer do
     end
   end
 
+  @spec loggable_content(Swoosh.Email.t(), map()) :: String.t()
+  defp loggable_content(mail, attrs) do
+    fields = if attrs[:omit_body], do: [:text_body, :html_body], else: []
+
+    mail
+    |> Map.from_struct()
+    |> Map.drop(fields)
+    |> Glific.SafeLog.safe_inspect()
+  end
+
   defp capture_log(
          {:ok, results},
          mail,
-         %{category: category, organization_id: organization_id} = _attrs
+         %{category: category, organization_id: organization_id} = attrs
        ) do
     {:ok, _} =
       %{
         category: category,
         organization_id: organization_id,
         status: "sent",
-        content: %{data: "#{Glific.SafeLog.safe_inspect(Map.from_struct(mail))}"}
+        content: %{data: loggable_content(mail, attrs)}
       }
       |> MailLog.create_mail_log()
 
@@ -146,14 +176,14 @@ defmodule Glific.Communications.Mailer do
   defp capture_log(
          {:error, error},
          mail,
-         %{category: category, organization_id: organization_id} = _attrs
+         %{category: category, organization_id: organization_id} = attrs
        ) do
     {:ok, _} =
       %{
         category: category,
         organization_id: organization_id,
         status: "error",
-        content: %{data: "#{Glific.SafeLog.safe_inspect(Map.from_struct(mail))}"},
+        content: %{data: loggable_content(mail, attrs)},
         error: "error while sending the mail. #{Glific.SafeLog.safe_inspect(error)}"
       }
       |> MailLog.create_mail_log()

@@ -13,10 +13,13 @@ http:
         "username": "Asha Rao",
         "email": "asha@sample-ngo.example.org",
         "phone": "910000000001",
-        "organization_name": "Sample NGO"
+        "organization_name": "Sample NGO",
+        "token": "recaptcha-token-from-the-browser"
       }
 
 docs: |
+  **Switched off for now:** this route is removed until trial sign-up is turned back on.
+
   Records a visitor who wants a trial account and mails them a one-time code. The visitor then
   sends the code to **Allocate a trial account**.
 
@@ -30,6 +33,7 @@ docs: |
   | `email`             | String | Yes      | Where the code is sent.                              |
   | `phone`             | String | Yes      | With country code, without `+`.                      |
   | `organization_name` | String | Yes      | The visitor's organization.                          |
+  | `token`             | String | Yes      | Google reCAPTCHA v3 token for `trial` or `resend`.   |
 
   ## Example response
 
@@ -45,6 +49,8 @@ docs: |
 
   - `200` with `success: false`: the email or phone already used a code:
     `{ "success": false, "error": "Email or phone already registered" }`.
+  - `400`: no token, `{ "success": false, "error": "Captcha token is missing" }`, or the token
+    failed verification: `"Failed to verify Google Captcha: ..."`.
   - `400`: the phone is invalid, such as
     `{ "success": false, "error": "Phone number is not valid. Please enter the phone number with country code, without the + symbol." }`,
     or the record could not be saved: `"Failed to create trial account"`.

@@ -112,4 +112,80 @@ defmodule GlificTest do
       assert "" == Glific.mask_phone_number(nil)
     end
   end
+
+  describe "verify_google_captcha/2" do
+    defp mock_captcha(response) do
+      Tesla.Mock.mock(fn %{method: :post, url: "https://www.google.com/recaptcha/api/siteverify"} ->
+        response
+      end)
+    end
+
+    defp captcha_body(body), do: %Tesla.Env{status: 200, body: Jason.encode!(body)}
+
+    test "accepts a passing token minted for an allowed action" do
+      mock_captcha(captcha_body(%{"success" => true, "score" => 0.9, "action" => "register"}))
+
+      assert {:ok, "success"} == Glific.verify_google_captcha("a_token", ["register"])
+    end
+
+    test "refuses a missing or empty token without calling Google" do
+      assert {:error, "Captcha token is missing"} ==
+               Glific.verify_google_captcha(nil, ["register"])
+
+      assert {:error, "Captcha token is missing"} ==
+               Glific.verify_google_captcha("", ["register"])
+    end
+
+    test "refuses a passing token that has no score" do
+      mock_captcha(captcha_body(%{"success" => true, "action" => "register"}))
+
+      assert {:error, "Failed to verify Google Captcha: Token verification failed"} ==
+               Glific.verify_google_captcha("a_token", ["register"])
+    end
+
+    test "refuses a token minted for another action" do
+      mock_captcha(captcha_body(%{"success" => true, "score" => 0.9, "action" => "reachout"}))
+
+      assert {:error, "Failed to verify Google Captcha: unexpected action \"reachout\""} ==
+               Glific.verify_google_captcha("a_token", ["register"])
+    end
+
+    test "reports Google's error code for a failed token" do
+      mock_captcha(captcha_body(%{"success" => false, "error-codes" => ["timeout-or-duplicate"]}))
+
+      assert {:error, "Failed to verify Google Captcha: timeout-or-duplicate"} ==
+               Glific.verify_google_captcha("a_token", ["register"])
+    end
+
+    test "verifies Google's certificate even though the app-wide adapter does not" do
+      test_pid = self()
+
+      Tesla.Mock.mock(fn %{url: "https://www.google.com/recaptcha/api/siteverify"} = env ->
+        send(test_pid, {:ssl_options, env.opts[:adapter][:ssl_options]})
+        captcha_body(%{"success" => true, "score" => 0.9, "action" => "register"})
+      end)
+
+      Glific.verify_google_captcha("a_token", ["register"])
+
+      assert_received {:ssl_options, ssl_options}
+      assert ssl_options[:verify] == :verify_peer
+      assert ssl_options[:server_name_indication] == ~c"www.google.com"
+    end
+
+    test "refuses without crashing when Google answers JSON that is not an object" do
+      for body <- ["null", "[]"] do
+        mock_captcha(%Tesla.Env{status: 200, body: body})
+
+        assert {:error, "Failed to verify Google Captcha: invalid response"} ==
+                 Glific.verify_google_captcha("a_token", ["register"])
+      end
+    end
+
+    test "refuses without crashing when Google does not answer 200" do
+      mock_captcha(%Tesla.Env{status: 500, body: "unavailable"})
+
+      assert {:error, "Failed to verify Google Captcha: invalid response"} ==
+               Glific.verify_google_captcha("a_token", ["register"])
+    end
+  end
 end
