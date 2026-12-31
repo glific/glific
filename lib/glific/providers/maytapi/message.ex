@@ -11,6 +11,7 @@ defmodule Glific.Providers.Maytapi.Message do
     Groups.WAGroup,
     Groups.WAGroupsCollection,
     Groups.WaGroupsCollections,
+    Providers.Maytapi.ApiClient,
     Providers.Maytapi.Sender,
     Repo,
     SafeLog,
@@ -125,7 +126,7 @@ defmodule Glific.Providers.Maytapi.Message do
          organization_id: org_id
        }) do
     Glific.log_error(
-      "Maytapi send failed (collection): wa_group=#{SafeLog.safe_inspect(wa_group_id)} group=#{SafeLog.safe_inspect(group_id)} org=#{org_id} result=#{SafeLog.safe_inspect(result)}"
+      "Maytapi send failed (collection): wa_group=#{SafeLog.safe_inspect(wa_group_id)} group=#{SafeLog.safe_inspect(group_id)} org=#{org_id} result=#{ApiClient.describe_result(result)}"
     )
 
     Appsignal.increment_counter("glific.maytapi.send_failed", 1, %{source: "collection"})

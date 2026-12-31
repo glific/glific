@@ -183,4 +183,29 @@ defmodule Glific.Providers.Maytapi.ApiClientTest do
       assert {:error, @generic_error} == ApiClient.list_wa_managed_phones(org_id)
     end
   end
+
+  describe "describe_result/1" do
+    test "keeps status and body but leaves out url, path params and request headers" do
+      env = %Tesla.Env{
+        status: 403,
+        url: "https://api.maytapi.com/api/product-secret/1/getGroups",
+        body: ~s({"success": false, "message": "forbidden"}),
+        opts: [
+          path_params: [product_id: "product-secret", phone_id: 1],
+          req_headers: [{"x-maytapi-key", "token-secret"}]
+        ]
+      }
+
+      result = ApiClient.describe_result({:ok, env})
+
+      assert result =~ "status=403"
+      assert result =~ "forbidden"
+      refute result =~ "product-secret"
+      refute result =~ "token-secret"
+    end
+
+    test "describes transport errors" do
+      assert ApiClient.describe_result({:error, :timeout}) == "error=:timeout"
+    end
+  end
 end

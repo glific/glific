@@ -498,19 +498,22 @@ defmodule Glific.Providers.Maytapi.ApiClient do
        when status in 200..299,
        do: result
 
-  defp log_on_failure({:ok, env} = result, path, path_params) do
+  defp log_on_failure(result, path, path_params) do
     Glific.log_error(
-      "Maytapi request failed (#{path} #{SafeLog.safe_inspect(path_params)}): #{SafeLog.safe_inspect(env)}"
+      "Maytapi request failed (#{path} phone_id=#{SafeLog.safe_inspect(path_params[:phone_id])}): #{describe_result(result)}"
     )
 
     result
   end
 
-  defp log_on_failure({:error, reason} = result, path, path_params) do
-    Glific.log_error(
-      "Maytapi request failed (#{path} #{SafeLog.safe_inspect(path_params)}): #{SafeLog.safe_inspect(reason)}"
-    )
+  @doc """
+  Summarises a Maytapi call result for logs: status and body only, never the URL, product id or request headers.
+  """
+  @spec describe_result(any()) :: String.t()
+  def describe_result({:ok, %Tesla.Env{status: status, body: body}}),
+    do: "status=#{status} body=#{SafeLog.safe_inspect(body)}"
 
-    result
-  end
+  def describe_result({:error, %Tesla.Env{} = env}), do: describe_result({:ok, env})
+  def describe_result({:error, reason}), do: "error=#{SafeLog.safe_inspect(reason)}"
+  def describe_result(other), do: SafeLog.safe_inspect(other)
 end

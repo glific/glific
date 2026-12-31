@@ -79,5 +79,42 @@ defmodule Glific.SafeLogTest do
         refute result =~ "secret-token"
       end
     end
+
+    test "drops request headers and body kept by KeepRequest" do
+      env = %Tesla.Env{
+        status: 403,
+        body: ~s({"success": false}),
+        opts: [
+          req_headers: [{"x-maytapi-key", "kept-secret"}],
+          req_body: ~s({"secret": "kept-body"}),
+          adapter: [recv_timeout: 30_000]
+        ]
+      }
+
+      result = SafeLog.safe_inspect({:ok, env})
+
+      assert result =~ "403"
+      assert result =~ "recv_timeout"
+      refute result =~ "kept-secret"
+      refute result =~ "kept-body"
+    end
+
+    test "redacts values of credential headers" do
+      env = %Tesla.Env{
+        status: 500,
+        headers: [
+          {"content-type", "application/json"},
+          {"x-maytapi-key", "header-secret"},
+          {"Authorization", "Bearer header-token"}
+        ]
+      }
+
+      result = SafeLog.safe_inspect(env)
+
+      assert result =~ "application/json"
+      assert result =~ "[REDACTED]"
+      refute result =~ "header-secret"
+      refute result =~ "header-token"
+    end
   end
 end
