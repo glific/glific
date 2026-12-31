@@ -23,6 +23,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
   }
 
   @password "Secret12345!"
+  @captcha_url "https://www.google.com/recaptcha/api/siteverify"
 
   setup do
     default_provider = SeedsDev.seed_providers()
@@ -279,7 +280,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       phone = "912345375758"
 
       invalid_params = %{
-        "user" => %{"phone" => phone, "registration" => "false"}
+        "user" => %{"phone" => phone, "registration" => "false", "token" => "some_token"}
       }
 
       conn =
@@ -305,7 +306,7 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       Fixtures.user_fixture(%{phone: receiver.phone})
 
       invalid_params = %{
-        "user" => %{"phone" => receiver.phone, "registration" => "false"}
+        "user" => %{"phone" => receiver.phone, "registration" => "false", "token" => "some_token"}
       }
 
       conn =
@@ -337,6 +338,8 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
           %Tesla.Env{status: 400, body: "template not approved"}
       end
 
+      provider = with_captcha(provider)
+
       Tesla.Mock.mock(provider)
       Tesla.Mock.mock_global(provider)
 
@@ -349,7 +352,9 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
             {"918456732456", "true", 400},
             {existing_phone, "false", 200}
           ] do
-        params = %{"user" => %{"phone" => phone, "registration" => registration}}
+        params = %{
+          "user" => %{"phone" => phone, "registration" => registration, "token" => "some_token"}
+        }
 
         log =
           capture_log(fn ->
@@ -380,7 +385,10 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
         with_mock Contacts, [:passthrough],
           contact_opted_in: fn _channel, _phone, _attrs, _opts -> {:error, changeset} end do
           capture_log(fn ->
-            params = %{"user" => %{"phone" => phone, "registration" => "true"}}
+            params = %{
+              "user" => %{"phone" => phone, "registration" => "true", "token" => "a_token"}
+            }
+
             conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
             assert json_response(conn, 400)
           end)
@@ -397,22 +405,26 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       # Each provider call blocks until released; the long timeout is only for cleanup. A
       # response that returns while a call is held proves the request did not wait on it.
-      Tesla.Mock.mock_global(fn _request ->
-        send(test_pid, {:provider_called, self()})
+      Tesla.Mock.mock_global(
+        with_captcha(fn _request ->
+          send(test_pid, {:provider_called, self()})
 
-        receive do
-          :release -> :ok
-        after
-          30_000 -> :ok
-        end
+          receive do
+            :release -> :ok
+          after
+            30_000 -> :ok
+          end
 
-        %Tesla.Env{
-          status: 200,
-          body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => 1.7}})
-        }
-      end)
+          %Tesla.Env{
+            status: 200,
+            body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => 1.7}})
+          }
+        end)
+      )
 
-      params = %{"user" => %{"phone" => contact.phone, "registration" => "false"}}
+      params = %{
+        "user" => %{"phone" => contact.phone, "registration" => "false", "token" => "some_token"}
+      }
 
       responder =
         Task.async(fn ->
@@ -437,7 +449,9 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
       |> Repo.get_by!(shortcode: "verify_otp", organization_id: 1)
       |> Repo.delete!()
 
-      params = %{"user" => %{"phone" => contact.phone, "registration" => "false"}}
+      params = %{
+        "user" => %{"phone" => contact.phone, "registration" => "false", "token" => "some_token"}
+      }
 
       with_mock Appsignal, [:passthrough],
         send_error: fn _kind, _reason, _stacktrace -> :ok end do
@@ -710,6 +724,68 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
                "If you have an account, you will receive an OTP to confirm"
     end
 
+    test "a registration otp without a captcha token is refused", %{conn: conn} do
+      phone = "918456732456"
+      params = %{"user" => %{"phone" => phone, "registration" => "true"}}
+
+      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+      assert json_response(conn, 400)["error"]["message"] == "Captcha token is missing"
+      assert {:error, _} = Repo.fetch_by(Contact, %{phone: phone})
+    end
+
+    test "a password reset otp without a captcha token is refused", %{conn: conn} do
+      params = %{"user" => %{"phone" => "918456732456", "registration" => "false"}}
+
+      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+      assert json_response(conn, 400)["error"]["message"] == "Captcha token is missing"
+    end
+
+    test "an unknown registration value is refused", %{conn: conn} do
+      params = %{
+        "user" => %{"phone" => "918456732456", "registration" => "maybe", "token" => "a_token"}
+      }
+
+      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+      assert json_response(conn, 400)["error"]["message"] == "Invalid registration value"
+    end
+
+    test "a captcha token minted for another action is refused", %{conn: conn} do
+      Tesla.Mock.mock(fn %{method: :post, url: @captcha_url} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{"success" => true, "score" => 0.9, "action" => "reachout"})
+        }
+      end)
+
+      params = %{
+        "user" => %{"phone" => "918456732456", "registration" => "false", "token" => "a_token"}
+      }
+
+      conn = post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+
+      assert json_response(conn, 400)["error"]["message"] ==
+               "Failed to verify Google Captcha: unexpected action \"reachout\""
+    end
+
+    test "a signed-in user gets a password otp without a captcha token", %{
+      conn: conn,
+      manager: manager
+    } do
+      params = %{"user" => %{"phone" => manager.phone, "registration" => "false"}}
+      conn = api_auth_conn(conn, manager)
+
+      conn =
+        await_tasks(fn ->
+          post(conn, Routes.api_v1_registration_path(conn, :send_otp), params)
+        end)
+
+      assert json_response(conn, 200)["data"]["message"] ==
+               "If you have an account, you will receive an OTP to confirm"
+    end
+
     test "send otp when Gupshup is not active", %{conn: conn} do
       org = Fixtures.organization_fixture(%{shortcode: "neworg"})
 
@@ -895,19 +971,24 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
     defp request_otp(conn, organization_id, phone) do
       test_pid = self()
 
-      Tesla.Mock.mock_global(fn
-        %{method: :post, body: body} ->
-          send(test_pid, {:provider_request, URI.decode_query(body)})
-          %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
+      provider =
+        with_captcha(fn
+          %{method: :post, body: body} ->
+            send(test_pid, {:provider_request, URI.decode_query(body)})
+            %Tesla.Env{status: 200, body: Jason.encode!(%{"status" => "submitted"})}
 
-        %{method: :get} ->
-          %Tesla.Env{
-            status: 200,
-            body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => -1.7}})
-          }
-      end)
+          %{method: :get} ->
+            %Tesla.Env{
+              status: 200,
+              body: Jason.encode!(%{"walletResponse" => %{"currentBalance" => -1.7}})
+            }
+        end)
 
-      params = %{"user" => %{"phone" => phone, "registration" => "false"}}
+      # The captcha is checked in the request process, which the setup's local mock answers.
+      Tesla.Mock.mock(provider)
+      Tesla.Mock.mock_global(provider)
+
+      params = %{"user" => %{"phone" => phone, "registration" => "false", "token" => "a_token"}}
 
       conn = assign(conn, :organization_id, organization_id)
       path = Routes.api_v1_registration_path(conn, :send_otp, params)
@@ -1137,6 +1218,20 @@ defmodule GlificWeb.API.V1.RegistrationControllerTest do
 
       assert conn.status == 429
       assert conn.resp_body == "Rate limit exceeded"
+    end
+  end
+
+  # Passes the captcha check and hands every other request to `provider`.
+  defp with_captcha(provider) do
+    fn
+      %{method: :post, url: @captcha_url} ->
+        %Tesla.Env{
+          status: 200,
+          body: Jason.encode!(%{"success" => true, "score" => 0.9, "action" => "reset_password"})
+        }
+
+      request ->
+        provider.(request)
     end
   end
 end

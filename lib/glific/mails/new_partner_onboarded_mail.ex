@@ -36,31 +36,6 @@ defmodule Glific.Mails.NewPartnerOnboardedMail do
   end
 
   @doc false
-  @spec user_query_mail(map(), Organization.t()) :: Swoosh.Email.t()
-  def user_query_mail(query, saas_org) do
-    team = "operations"
-
-    subject = """
-    Glific Support: User query regarding onboarding.
-    """
-
-    body = """
-    #{query["message"]}
-
-
-    Name: #{query["name"]},
-    Organization Name: #{query["org_name"]},
-    Email: #{query["email"]}
-    """
-
-    opts = [
-      team: team
-    ]
-
-    Mailer.common_send(saas_org, subject, body, opts)
-  end
-
-  @doc false
   @spec confirmation_mail(map()) :: Swoosh.Email.t()
   def confirmation_mail(params) do
     subject = "Thank you for joining Glific!"

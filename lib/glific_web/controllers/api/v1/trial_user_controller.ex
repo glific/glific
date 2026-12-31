@@ -21,6 +21,8 @@ defmodule GlificWeb.API.V1.TrialUsersController do
 
   import Ecto.Query
 
+  @captcha_actions ["trial", "resend"]
+
   @doc """
   Create trial user and send OTP via email
   """
@@ -32,9 +34,10 @@ defmodule GlificWeb.API.V1.TrialUsersController do
           "email" => email,
           "phone" => phone,
           "organization_name" => organization_name
-        }
+        } = params
       ) do
-    with {:ok, parsed_phone} <- Contacts.parse_phone_number(phone),
+    with {:ok, _} <- Glific.verify_google_captcha(params["token"], @captcha_actions),
+         {:ok, parsed_phone} <- Contacts.parse_phone_number(phone),
          {:ok, trial_user} <-
            create_or_handle_existing_trial_user(
              username,
