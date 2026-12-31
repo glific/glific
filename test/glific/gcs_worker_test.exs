@@ -256,8 +256,8 @@ defmodule Glific.GcsWorkerTest do
 
       assert :ok = GcsWorker.perform_periodic(attrs.organization_id, %{phase: "unsynced"})
 
-      # since it will be less than the "incremental" media_id
-      assert %{success: 0, failure: 4, snoozed: 0, discard: 0, cancelled: 0} ==
+      # The overlapping sweep must reuse jobs that are waiting for retry.
+      assert %{success: 0, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
                Oban.drain_queue(queue: :gcs)
 
       assert :ok = GcsWorker.perform_periodic(attrs.organization_id, %{phase: "unsynced"})
@@ -267,6 +267,8 @@ defmodule Glific.GcsWorkerTest do
       # backwards. This is intended as once the nightly job starts then its incremental
       assert %{success: 0, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
                Oban.drain_queue(queue: :gcs)
+
+      assert %{discard: 5} = Oban.drain_queue(queue: :gcs, with_scheduled: true)
 
       unsynced_gcs_job = Jobs.get_gcs_job(attrs.organization_id, "unsynced")
 

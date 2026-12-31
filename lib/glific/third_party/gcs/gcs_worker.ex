@@ -15,7 +15,11 @@ defmodule Glific.GCS.GcsWorker do
     queue: :gcs,
     max_attempts: 2,
     priority: 2,
-    unique: [keys: [:media_id], period: :infinity, states: [:available, :scheduled, :executing]]
+    unique: [
+      keys: [:media_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
+    ]
 
   alias Waffle.Storage.Google.CloudStorage
 
