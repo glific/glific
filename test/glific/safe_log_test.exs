@@ -116,5 +116,23 @@ defmodule Glific.SafeLogTest do
       refute result =~ "header-secret"
       refute result =~ "header-token"
     end
+
+    test "leaves header entries without a string name unchanged" do
+      env = %Tesla.Env{status: 200, headers: [{:custom, "value"}, {"x-api-key", "header-secret"}]}
+
+      result = SafeLog.safe_inspect(env)
+
+      assert result =~ ~s({:custom, "value"})
+      refute result =~ "header-secret"
+    end
+
+    test "handles a Tesla.Env whose headers are not a list" do
+      env = %Tesla.Env{status: 200, headers: nil, opts: [req_headers: [{"x-api-key", "s"}]]}
+
+      result = SafeLog.safe_inspect(env)
+
+      assert result =~ "headers: nil"
+      refute result =~ "req_headers"
+    end
   end
 end

@@ -204,6 +204,25 @@ defmodule Glific.Providers.Maytapi.ApiClientTest do
       refute result =~ "token-secret"
     end
 
+    test "describes an error tuple that carries a Tesla.Env by status and body" do
+      env = %Tesla.Env{
+        status: 500,
+        url: "https://api.maytapi.com/api/product-secret/1/sendMessage",
+        body: "Internal error"
+      }
+
+      assert ApiClient.describe_result({:error, env}) == ~s(status=500 body="Internal error")
+    end
+
+    test "falls back to a safe inspect for any other value" do
+      env = %Tesla.Env{status: 200, opts: [req_headers: [{"x-maytapi-key", "token-secret"}]]}
+
+      result = ApiClient.describe_result(env)
+
+      assert result =~ "status: 200"
+      refute result =~ "token-secret"
+    end
+
     test "describes transport errors" do
       assert ApiClient.describe_result({:error, :timeout}) == "error=:timeout"
     end
