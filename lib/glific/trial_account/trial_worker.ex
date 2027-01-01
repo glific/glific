@@ -233,7 +233,7 @@ defmodule Glific.TrialAccount.TrialWorker do
       join: t in TrialUsers,
       on: u.phone == t.phone,
       where: u.organization_id == ^organization_id,
-      where: "admin" in u.roles,
+      where: "admin" in u.roles or "manager" in u.roles,
       where: u.name != "SAAS Admin",
       where: t.otp_entered == true,
       limit: 1,

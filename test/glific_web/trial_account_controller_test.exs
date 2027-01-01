@@ -1,10 +1,12 @@
 defmodule GlificWeb.API.V1.TrialAccountControllerTest do
   use GlificWeb.ConnCase
+  use Wormwood.GQLCase
 
   import Ecto.Query
 
   alias Glific.{
     AccessControl.Role,
+    AccessControl.UserRole,
     Contacts.Contact,
     Mails.MailLog,
     OTP,
@@ -16,6 +18,10 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
   }
 
   alias GlificWeb.API.V1.TrialAccountController
+
+  load_gql(:credential, GlificWeb.Schema, "assets/gql/credentials/by_shortcode.gql")
+  load_gql(:flows, GlificWeb.Schema, "assets/gql/flows/list.gql")
+  load_gql(:verify_trial_user, GlificWeb.Schema, "assets/gql/users/verify_trial_user.gql")
 
   @valid_phone "9876543210"
   @password "Secret12345!"
@@ -49,20 +55,6 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
         trial_user: trial_user,
         valid_otp: valid_otp
       }
-    end
-
-    defp insert_trial_user(phone) do
-      default_attrs = %{
-        phone: phone,
-        username: "Test User",
-        email: "test_#{phone}@example.com",
-        organization_name: "Test Organization",
-        otp_entered: false
-      }
-
-      %TrialUsers{}
-      |> TrialUsers.changeset(default_attrs)
-      |> Repo.insert!()
     end
 
     test "successfully allocates a trial account with valid token", %{
@@ -102,7 +94,9 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert user != nil
       assert user.name == "Test User"
       assert user.contact_id == contact.id
-      assert user.roles == [:admin]
+      assert user.roles == [:none]
+      assert access_role_labels(user) == ["No access"]
+      assert response["data"]["message"] =~ "waiting for verification"
     end
 
     test "sends emails to trial user and biz dev on successfully assigning trial account", %{
@@ -125,9 +119,13 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
 
       assert [_ | _] =
                MailLog.list_mail_logs(
-                 %{organization_id: trial_org_1.id, category: "trial_user_welcome"},
+                 %{organization_id: trial_org_1.id, category: "trial_user_pending_verification"},
                  skip_organization_id: true
                )
+
+      refute %{organization_id: trial_org_1.id}
+             |> MailLog.list_mail_logs(skip_organization_id: true)
+             |> Enum.any?(&(&1.category == "trial_user_welcome"))
 
       assert [_ | _] =
                MailLog.list_mail_logs(
@@ -359,7 +357,7 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
       assert org_before.trial_expiration_date == nil
 
       Repo.delete_all(
-        from(r in Role, where: r.label == "Admin" and r.organization_id == ^trial_org_1.id),
+        from(r in Role, where: r.label == "No access" and r.organization_id == ^trial_org_1.id),
         skip_organization_id: true
       )
 
@@ -398,6 +396,134 @@ defmodule GlificWeb.API.V1.TrialAccountControllerTest do
 
       assert user == nil, "User should not exist when transaction fails"
     end
+  end
+
+  describe "verification" do
+    setup %{conn: conn} do
+      trial_org = insert_trial_organization("trial1")
+      insert_trial_organization("trial2")
+      insert_trial_user(@valid_phone)
+
+      params = %{
+        "phone" => @valid_phone,
+        "otp" => OTP.generate_code(:trial, 1, @valid_phone),
+        "username" => "Test User",
+        "password" => @password
+      }
+
+      assert %{"success" => true} =
+               conn |> TrialAccountController.trial(params) |> json_response(200)
+
+      user =
+        Repo.get_by!(User, [phone: @valid_phone, organization_id: trial_org.id],
+          skip_organization_id: true
+        )
+
+      %{trial_org: trial_org, trial_user: user}
+    end
+
+    test "an unverified trial user is refused credentials and flows", %{trial_user: user} do
+      {:ok, query_data} =
+        auth_query_gql_by(:credential, user, variables: %{"shortcode" => "gupshup"})
+
+      assert [%{message: "Unauthorized"}] = query_data.errors
+      assert get_in(query_data, [:data, "credential"]) == nil
+
+      {:ok, query_data} = auth_query_gql_by(:flows, user, variables: %{})
+      assert [%{message: "Unauthorized"}] = query_data.errors
+      assert get_in(query_data, [:data, "flows"]) == nil
+    end
+
+    test "an unverified trial user cannot subscribe to the organization's events",
+         %{trial_user: user} do
+      args = %{organization_id: Integer.to_string(user.organization_id)}
+
+      assert {:error, "Unauthorized"} =
+               GlificWeb.Schema.config_fun(args, %{context: %{current_user: user}})
+
+      user = %{user | roles: [:staff]}
+
+      assert {:ok, [topic: _]} =
+               GlificWeb.Schema.config_fun(args, %{context: %{current_user: user}})
+    end
+
+    test "a Glific admin verifies the trial user as a manager and the user is welcomed",
+         %{glific_admin: glific_admin, trial_org: trial_org, trial_user: user} do
+      {:ok, query_data} =
+        auth_query_gql_by(:verify_trial_user, glific_admin,
+          variables: %{"organizationId" => trial_org.id}
+        )
+
+      assert get_in(query_data, [:data, "verifyTrialUser", "user", "roles"]) == ["Manager"]
+
+      user = Repo.get!(User, user.id, skip_organization_id: true)
+      assert user.roles == [:manager]
+      assert access_role_labels(user) == ["Manager"]
+      assert Repo.get_organization_id() == 1
+
+      assert [_ | _] =
+               MailLog.list_mail_logs(
+                 %{organization_id: trial_org.id, category: "trial_user_welcome"},
+                 skip_organization_id: true
+               )
+
+      {:ok, query_data} =
+        auth_query_gql_by(:verify_trial_user, glific_admin,
+          variables: %{"organizationId" => trial_org.id}
+        )
+
+      assert [%{message: "No trial user is waiting for verification in this organization"}] =
+               query_data.errors
+    end
+
+    test "only a Glific admin can verify a trial user",
+         %{manager: manager, trial_org: trial_org, trial_user: user} do
+      admin = Glific.Fixtures.user_fixture(%{roles: ["admin"]})
+
+      for caller <- [manager, admin, user] do
+        {:ok, query_data} =
+          auth_query_gql_by(:verify_trial_user, caller,
+            variables: %{"organizationId" => trial_org.id}
+          )
+
+        assert [%{message: "Unauthorized"}] = query_data.errors
+      end
+
+      assert Repo.get!(User, user.id, skip_organization_id: true).roles == [:none]
+    end
+
+    test "verification is refused for an organization that is not a trial",
+         %{glific_admin: glific_admin} do
+      {:ok, query_data} =
+        auth_query_gql_by(:verify_trial_user, glific_admin, variables: %{"organizationId" => 1})
+
+      assert get_in(query_data, [:data, "verifyTrialUser", "errors", Access.at(0), "message"]) ==
+               "Resource not found"
+    end
+  end
+
+  @spec access_role_labels(User.t()) :: [String.t()]
+  defp access_role_labels(user) do
+    from(ur in UserRole,
+      join: r in Role,
+      on: r.id == ur.role_id,
+      where: ur.user_id == ^user.id,
+      select: r.label
+    )
+    |> Repo.all(skip_organization_id: true)
+  end
+
+  @spec insert_trial_user(String.t()) :: TrialUsers.t()
+  defp insert_trial_user(phone) do
+    %TrialUsers{}
+    |> TrialUsers.changeset(%{
+      phone: phone,
+      username: "Test User",
+      email: "test_#{phone}@example.com",
+      organization_name: "Test Organization",
+      otp_entered: false
+    })
+    |> Repo.insert!()
   end
 
   @spec insert_trial_organization(String.t(), map()) :: Organization.t()

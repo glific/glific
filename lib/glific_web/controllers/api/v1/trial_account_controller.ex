@@ -48,7 +48,9 @@ defmodule GlificWeb.API.V1.TrialAccountController do
       json(conn, %{
         success: true,
         data: %{
-          login_url: "https://#{organization.shortcode}.#{Glific.base_domain()}/login"
+          login_url: "https://#{organization.shortcode}.#{Glific.base_domain()}/login",
+          message:
+            "Thank you for signing up. Your trial account is waiting for verification by the Glific team. We will email you when it is ready to use."
         }
       })
     else
@@ -187,7 +189,7 @@ defmodule GlificWeb.API.V1.TrialAccountController do
       phone: phone,
       password: params["password"],
       confirm_password: params["password"],
-      roles: ["admin"],
+      roles: ["none"],
       organization_id: organization.id,
       language_id: organization.default_language_id,
       last_login_at: nil,
@@ -199,7 +201,7 @@ defmodule GlificWeb.API.V1.TrialAccountController do
          {:ok, role} <-
            Repo.fetch_by(
              Role,
-             %{label: "Admin", organization_id: organization.id},
+             %{label: "No access", organization_id: organization.id},
              skip_organization_id: true
            ) do
       UserRole.create_user_role(%{
@@ -239,9 +241,9 @@ defmodule GlificWeb.API.V1.TrialAccountController do
           TrialUsers.t()
         ) :: :ok
   defp send_trial_account_emails(:success, organization, trial_user) do
-    TrialAccountMail.welcome_to_trial_account(organization, trial_user)
+    TrialAccountMail.trial_account_pending_verification(organization, trial_user)
     |> Mailer.send(%{
-      category: "trial_user_welcome",
+      category: "trial_user_pending_verification",
       organization_id: organization.id
     })
 

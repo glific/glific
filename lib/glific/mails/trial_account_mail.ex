@@ -60,12 +60,36 @@ defmodule Glific.Mails.TrialAccountMail do
   end
 
   @doc """
-  Sends trial account allocated email notification to Biz Dev
+  Tells a new trial user that their account is waiting for verification
+  """
+  @spec trial_account_pending_verification(Organization.t(), TrialUsers.t()) ::
+          Swoosh.Email.t()
+  def trial_account_pending_verification(organization, trial_user) do
+    subject = "Glific: Your trial account is waiting for verification"
+    body = create_pending_verification_body(trial_user)
+
+    recipients = [
+      {"#{trial_user.username}", trial_user.email}
+    ]
+
+    Mailer.common_send(
+      organization,
+      subject,
+      body,
+      send_to: recipients,
+      from_email: @glific_email,
+      ignore_cc_support: true,
+      is_html: true
+    )
+  end
+
+  @doc """
+  Asks the Glific team to verify a newly allocated trial account
   """
   @spec trial_account_allocated(Organization.t(), TrialUsers.t()) :: Swoosh.Email.t()
   def trial_account_allocated(organization, trial_user) do
-    subject = "Glific: A new trial account has been allocated"
-    body = create_trial_account_allocated_body(organization.shortcode, trial_user)
+    subject = "Glific: A new trial account is waiting for verification"
+    body = create_trial_account_allocated_body(organization, trial_user)
 
     Mailer.common_send(
       organization,
@@ -253,21 +277,47 @@ defmodule Glific.Mails.TrialAccountMail do
     """
   end
 
-  @spec create_trial_account_allocated_body(String.t(), TrialUsers.t()) :: String.t()
-  defp create_trial_account_allocated_body(shortcode, trial_user) do
+  @spec create_pending_verification_body(TrialUsers.t()) :: String.t()
+  defp create_pending_verification_body(trial_user) do
     """
     <!DOCTYPE html>
     <html>
     <body>
-      <p>A new trial account has been allocated. Details of trial account user:</p>
+      <p>Hi #{trial_user.username},</p>
+
+      <p>Thank you for signing up for a Glific trial.</p>
+
+      <p>Your trial account is waiting for verification by the Glific team. You cannot use it yet.</p>
+
+      <p>We will email you when your account is ready to use. If you have any questions, reply to this email.</p>
+
+      <p>Best,<br>
+      Team Glific</p>
+
+      <p><em>Built for nonprofits. Designed for impact.</em></p>
+    </body>
+    </html>
+    """
+  end
+
+  @spec create_trial_account_allocated_body(Organization.t(), TrialUsers.t()) :: String.t()
+  defp create_trial_account_allocated_body(organization, trial_user) do
+    """
+    <!DOCTYPE html>
+    <html>
+    <body>
+      <p>A new trial account has been allocated and is waiting for verification. The user has no access until a Glific admin verifies them. Details of trial account user:</p>
 
       <ul>
         <li><strong>Name:</strong> #{trial_user.username}</li>
         <li><strong>Organization:</strong> #{trial_user.organization_name}</li>
         <li><strong>Email:</strong> #{trial_user.email}</li>
         <li><strong>Phone Number:</strong> #{trial_user.phone}</li>
-        <li><strong>Login URL:</strong> <a href="https://#{shortcode}.#{Glific.base_domain()}">https://#{shortcode}.#{Glific.base_domain()}</a></li>
+        <li><strong>Trial organization ID:</strong> #{organization.id}</li>
+        <li><strong>Login URL:</strong> <a href="https://#{organization.shortcode}.#{Glific.base_domain()}">https://#{organization.shortcode}.#{Glific.base_domain()}</a></li>
       </ul>
+
+      <p>To verify the user and give them the Manager role, a Glific admin runs the <code>verifyTrialUser</code> mutation with the trial organization ID above. The user is then emailed the welcome message.</p>
 
       <p>Best,<br>
       Team Glific</p>

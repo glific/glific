@@ -325,10 +325,15 @@ defmodule GlificWeb.Schema do
   def config_fun(args, %{context: %{current_user: user}}) do
     organization_id = args.organization_id
 
-    if organization_id == Integer.to_string(user.organization_id) do
-      {:ok, [topic: organization_id]}
-    else
-      {:error, dgettext("errors", "Auth Credentials mismatch")}
+    cond do
+      organization_id != Integer.to_string(user.organization_id) ->
+        {:error, dgettext("errors", "Auth Credentials mismatch")}
+
+      !Middleware.Authorize.valid_role?(user.roles, :staff) ->
+        {:error, dgettext("errors", "Unauthorized")}
+
+      true ->
+        {:ok, [topic: organization_id]}
     end
   end
 end

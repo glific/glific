@@ -1,0 +1,14 @@
+mutation verifyTrialUser($organizationId: ID!) {
+  verifyTrialUser(organizationId: $organizationId) {
+    user {
+      id
+      name
+      roles
+    }
+
+    errors {
+      key
+      message
+    }
+  }
+}

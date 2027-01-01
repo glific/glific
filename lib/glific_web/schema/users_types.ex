@@ -142,5 +142,12 @@ defmodule GlificWeb.Schema.UserTypes do
       middleware(Authorize, :manager)
       resolve(&Resolvers.Users.update_user/3)
     end
+
+    @desc "Give the trial user waiting for verification in a trial organization the manager role"
+    field :verify_trial_user, :user_result do
+      arg(:organization_id, non_null(:id))
+      middleware(Authorize, :glific_admin)
+      resolve(&Resolvers.Users.verify_trial_user/3)
+    end
   end
 end

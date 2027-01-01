@@ -1,0 +1,70 @@
+info:
+  name: Verify a trial user
+  type: graphql
+  seq: 9
+  tags:
+    - internal
+
+graphql:
+  method: POST
+  url: "{{api_url}}"
+  body:
+    query: |-
+      mutation verifyTrialUser($organizationId: ID!) {
+        verifyTrialUser(organizationId: $organizationId) {
+          user {
+            id
+            name
+            roles
+          }
+          errors {
+            key
+            message
+          }
+        }
+      }
+    variables: |-
+      {
+        "organizationId": "3"
+      }
+  auth: inherit
+
+docs: |
+  Gives the user who signed up for a trial organization the `Manager` role. A trial signup
+  starts with `No access`; this replaces it with `Manager`, logs the user out everywhere so the
+  new role applies, and mails them the trial welcome with the login link. The trial's 14 days
+  still count from signup.
+
+  **Role:** glific_admin
+
+  ## Arguments
+
+  | Argument         | Type  | Required | Description                                                                     |
+  | ---------------- | ----- | -------- | ------------------------------------------------------------------------------- |
+  | `organizationId` | `ID!` | Yes      | The trial organization, as given in the "waiting for verification" mail to the team. |
+
+  ## Example response
+
+  ```json
+  {
+    "data": {
+      "verifyTrialUser": {
+        "user": {
+          "id": "12",
+          "name": "Asha Rao",
+          "roles": ["Manager"]
+        },
+        "errors": null
+      }
+    }
+  }
+  ```
+
+  ## Errors
+
+  - The organization does not exist or is not a trial organization: `errors` is
+    `[{ "key": "Elixir.Glific.Partners.Organization", "message": "Resource not found" }]`.
+  - Top-level errors, with `verifyTrialUser` set to `null`:
+    - no user is waiting for verification in the organization, for example because they were
+      already verified: `No trial user is waiting for verification in this organization`;
+    - the caller lacks the glific_admin role: `Unauthorized`.
