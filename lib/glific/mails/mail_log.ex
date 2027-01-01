@@ -109,8 +109,6 @@ defmodule Glific.Mails.MailLog do
   def mail_sent_in_past_time?(category, time, organization_id, message_body \\ nil)
 
   def mail_sent_in_past_time?("critical_notification", time, organization_id, message_body) do
-    # content["data"] holds the inspected mail, so the escaped body appears verbatim.
-    # Match it as text: stored data must never be evaluated as code.
     body_fragment = "text_body: " <> SafeLog.safe_inspect(message_body)
 
     MailLog
@@ -118,7 +116,9 @@ defmodule Glific.Mails.MailLog do
     |> where([ml], ml.organization_id == ^organization_id)
     |> where([ml], ml.inserted_at >= ^time)
     |> where([ml], fragment("strpos(?->>'data', ?) > 0", ml.content, ^body_fragment))
-    |> Repo.exists?()
+    |> select([ml], ml.content)
+    |> Repo.all()
+    |> Enum.any?(&(top_level_text_body(&1["data"]) == message_body))
   end
 
   def mail_sent_in_past_time?(category, time, organization_id, _message_body) do
@@ -131,4 +131,24 @@ defmodule Glific.Mails.MailLog do
 
     count > 0
   end
+
+  # content["data"] is the inspected mail. Parse it to a literal AST, never evaluate it,
+  # and encode atoms as tagged strings so stored data cannot create atoms.
+  @spec top_level_text_body(any()) :: String.t() | nil
+  defp top_level_text_body(data) when is_binary(data) do
+    case Code.string_to_quoted(data,
+           static_atoms_encoder: fn name, _meta -> {:ok, {:atom, name}} end
+         ) do
+      {:ok, {:%{}, _meta, fields}} when is_list(fields) ->
+        case List.keyfind(fields, {:atom, "text_body"}, 0) do
+          {_key, body} when is_binary(body) -> body
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp top_level_text_body(_data), do: nil
 end

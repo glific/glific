@@ -243,6 +243,31 @@ defmodule Glific.MailLogTest do
     refute_received :evaluated
   end
 
+  test "mail_sent_in_past_time?/4 only matches the top-level text_body of a critical_notification",
+       %{organization_id: organization_id} do
+    {:ok, _mail_log} =
+      MailLog.create_mail_log(%{
+        category: "critical_notification",
+        status: "sent",
+        organization_id: organization_id,
+        content: %{data: ~s|%{assigns: %{text_body: "some body"}, text_body: "other body"}|}
+      })
+
+    refute MailLog.mail_sent_in_past_time?(
+             "critical_notification",
+             Glific.go_back_time(24),
+             organization_id,
+             "some body"
+           )
+
+    assert MailLog.mail_sent_in_past_time?(
+             "critical_notification",
+             Glific.go_back_time(24),
+             organization_id,
+             "other body"
+           )
+  end
+
   @spec update_mail_log(integer(), DateTime.t()) :: any()
   defp update_mail_log(mail_log_id, time) do
     MailLog
