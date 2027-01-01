@@ -34,6 +34,13 @@ defmodule Glific.MailLogTest do
       category: "critical_notification",
       status: "sent",
       content: %{
+        "from" => %{"name" => "Team", "email" => "info@team.org"},
+        "to" => [%{"name" => "NGO", "email" => "name@ngo.org"}],
+        "cc" => [%{"name" => "Team support", "email" => "support@team.org"}],
+        "bcc" => [],
+        "reply_to" => nil,
+        "attachments" => [],
+        "html_body" => nil,
         "subject" => "Glific CRITICAL Issue: Needs your immediate attention.",
         "text_body" =>
           "Hello Glific\nYour Glific instance has run into this critical error: Disabling bigquery. Error fetching token with Service Account JSON\nPlease contact the Glific team in case you don't understand the issue.\nThe Glific team\n"

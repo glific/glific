@@ -677,10 +677,8 @@ defmodule Glific.CommunicationsTest do
 
       Communications.Mailer.send(email, mail_attrs)
 
-      [mail_log] =
+      [%MailLog{content: content}] =
         MailLog.list_mail_logs(%{filter: Map.merge(attrs, %{category: "json_log"})})
-
-      content = Repo.reload!(mail_log).content
 
       assert %{
                "subject" => "Report",
