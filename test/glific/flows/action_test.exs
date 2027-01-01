@@ -1,6 +1,7 @@
 defmodule Glific.Flows.ActionTest do
   alias Glific.Groups.WAGroups
   alias Glific.Messages
+  import Mock
   use Glific.DataCase
 
   alias Glific.{
@@ -2057,15 +2058,48 @@ defmodule Glific.Flows.ActionTest do
 
     result = Action.execute(action, context, message_stream)
 
-    assert {:wait, updated_context, _updated_message_stream} = result
+    assert {:ok, updated_context, [failure_message]} = result
 
     assert updated_context == context
+    assert failure_message.clean_body == "failure"
 
     # ensure we have an entry in the webhook log
     # webhooks are tested in a complete manner in webhook_test, so skipping here
     log = Repo.get_by(WebhookLog, %{url: url})
 
     assert String.contains?(log.error, "Error in decoding webhook body")
+  end
+
+  test "execute an action routes an Oban insert failure to the Failure exit", attrs do
+    Partners.organization(attrs.organization_id)
+
+    contact = Repo.get_by(Contact, %{name: "Default receiver"})
+
+    context =
+      %FlowContext{contact_id: contact.id, flow_id: 1, organization_id: attrs.organization_id}
+      |> Repo.preload([:contact, :flow])
+
+    url = "https://postman-echo.com/post"
+
+    action = %Action{
+      type: "call_webhook",
+      uuid: Ecto.UUID.generate(),
+      url: url,
+      body: "{}",
+      method: "POST",
+      headers: %{"Accept" => "application/json"},
+      result_name: "test_webhook",
+      node_uuid: "Test UUID"
+    }
+
+    with_mock Oban, [], insert: fn _changeset -> {:error, :boom} end do
+      assert {:ok, updated_context, [failure_message]} = Action.execute(action, context, [])
+      assert updated_context == context
+      assert failure_message.clean_body == "failure"
+    end
+
+    log = Repo.get_by(WebhookLog, %{url: url})
+    assert String.contains?(log.error, "Failed to enqueue webhook job")
   end
 
   test "execute an action when type is call_webhook, but has message_stream", attrs do
