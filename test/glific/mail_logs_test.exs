@@ -230,7 +230,7 @@ defmodule Glific.MailLogTest do
         category: "critical_notification",
         status: "sent",
         organization_id: organization_id,
-        content: %{data: ~s|(send(self(), :evaluated); %{text_body: "other body"})|}
+        content: %{data: ~s|(send(self(), :evaluated); %{text_body: "some body"})|}
       })
 
     refute MailLog.mail_sent_in_past_time?(
