@@ -474,6 +474,7 @@ defmodule Glific.TrialWorkerTest do
       recipients = Enum.map(log.content["to"], & &1["email"])
       assert "actual@example.com" in recipients
       refute "saas@glific.org" in recipients
+      refute log.content["html_body"] =~ "saas@glific.org"
     end
 
     test "skips orgs without trial users" do
