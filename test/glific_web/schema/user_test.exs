@@ -400,6 +400,32 @@ defmodule GlificWeb.Schema.UserTest do
     assert GlificWeb.APIAuthPlug.fetch_all_user_sessions(pow_config, user) > 0
   end
 
+  test "a new password without an OTP is rejected", %{manager: user} do
+    for input <- [
+          %{"password" => "Updated@Pass2468"},
+          %{"password" => "Updated@Pass2468", "otp" => ""}
+        ] do
+      result = auth_query_gql_by(:update_current, user, variables: %{"input" => input})
+
+      assert {:ok, query_data} = result
+
+      assert [%{"key" => "OTP", "message" => "required"}] =
+               get_in(query_data, [:data, "updateCurrentUser", "errors"])
+    end
+
+    assert Repo.get!(User, user.id).password_hash == user.password_hash
+  end
+
+  test "a name change without a password or OTP succeeds", %{manager: user} do
+    result =
+      auth_query_gql_by(:update_current, user, variables: %{"input" => %{"name" => "New Name"}})
+
+    assert {:ok, query_data} = result
+    assert get_in(query_data, [:data, "updateCurrentUser", "errors"]) == nil
+    assert get_in(query_data, [:data, "updateCurrentUser", "user", "name"]) == "New Name"
+    assert Repo.get!(User, user.id).password_hash == user.password_hash
+  end
+
   test "a new password is checked against the stored name, not the session's copy", %{
     manager: user
   } do
