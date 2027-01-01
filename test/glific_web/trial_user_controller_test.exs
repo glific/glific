@@ -2,12 +2,14 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
   use GlificWeb.ConnCase
 
   alias Glific.{
+    Mails.MailLog,
     Repo,
     TrialUsers
   }
 
   alias GlificWeb.API.V1.TrialUsersController
 
+  import Ecto.Query
   import Mock
 
   @mock_otp_code "123456"
@@ -60,6 +62,27 @@ defmodule GlificWeb.API.V1.TrialUsersControllerTest do
              }
 
       assert Repo.get_by(TrialUsers, %{email: "newuser@example.com"}, skip_organization_id: true)
+    end
+
+    test "keeps the OTP mail body out of the mail log", %{conn: conn} do
+      params = %{
+        "username" => "new_user",
+        "email" => "newuser@example.com",
+        "phone" => "+919719266288",
+        "organization_name" => "New Org",
+        "token" => "a_token"
+      }
+
+      TrialUsersController.create_trial_user(conn, params)
+
+      mail_log =
+        MailLog
+        |> where([ml], ml.category == "trial_otp_verification")
+        |> Repo.one!(skip_organization_id: true)
+
+      assert [%{"email" => "newuser@example.com"}] = mail_log.content["to"]
+      refute Map.has_key?(mail_log.content, "text_body")
+      refute Map.has_key?(mail_log.content, "html_body")
     end
 
     test "resends OTP when user exists but OTP not verified", %{conn: conn} do
