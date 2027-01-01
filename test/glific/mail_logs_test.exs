@@ -222,6 +222,27 @@ defmodule Glific.MailLogTest do
            )
   end
 
+  test "mail_sent_in_past_time?/4 never evaluates stored critical_notification content", %{
+    organization_id: organization_id
+  } do
+    {:ok, _mail_log} =
+      MailLog.create_mail_log(%{
+        category: "critical_notification",
+        status: "sent",
+        organization_id: organization_id,
+        content: %{data: ~s|(send(self(), :evaluated); %{text_body: "other body"})|}
+      })
+
+    refute MailLog.mail_sent_in_past_time?(
+             "critical_notification",
+             Glific.go_back_time(24),
+             organization_id,
+             "some body"
+           )
+
+    refute_received :evaluated
+  end
+
   @spec update_mail_log(integer(), DateTime.t()) :: any()
   defp update_mail_log(mail_log_id, time) do
     MailLog

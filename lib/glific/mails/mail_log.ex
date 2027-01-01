@@ -10,7 +10,8 @@ defmodule Glific.Mails.MailLog do
 
   alias Glific.{
     Partners.Organization,
-    Repo
+    Repo,
+    SafeLog
   }
 
   @required_fields [:category, :organization_id]
@@ -108,21 +109,16 @@ defmodule Glific.Mails.MailLog do
   def mail_sent_in_past_time?(category, time, organization_id, message_body \\ nil)
 
   def mail_sent_in_past_time?("critical_notification", time, organization_id, message_body) do
-    # for critical notifications, we have to check the mail body to make sure
-    # we are not skipping unique messages
-    count =
-      MailLog
-      |> where([ml], ml.category == "critical_notification")
-      |> where([ml], ml.organization_id == ^organization_id)
-      |> where([ml], ml.inserted_at >= ^time)
-      |> Repo.all()
-      |> Enum.count(fn mail_log ->
-        # using Code.eval_string, because we use Kernel.inspect for dumping the data in DB
-        {content, _} = Code.eval_string(mail_log.content["data"])
-        content[:text_body] == message_body
-      end)
+    # content["data"] holds the inspected mail, so the escaped body appears verbatim.
+    # Match it as text: stored data must never be evaluated as code.
+    body_fragment = "text_body: " <> SafeLog.safe_inspect(message_body)
 
-    count > 0
+    MailLog
+    |> where([ml], ml.category == "critical_notification")
+    |> where([ml], ml.organization_id == ^organization_id)
+    |> where([ml], ml.inserted_at >= ^time)
+    |> where([ml], fragment("strpos(?->>'data', ?) > 0", ml.content, ^body_fragment))
+    |> Repo.exists?()
   end
 
   def mail_sent_in_past_time?(category, time, organization_id, _message_body) do
