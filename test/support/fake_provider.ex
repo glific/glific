@@ -45,7 +45,7 @@ defmodule Glific.FakeProvider do
     {:ok, _} = Plug.Cowboy.http(__MODULE__, [], port: 0, ref: __MODULE__.HTTP)
 
     [
-      base_url: "http://127.0.0.1:#{:ranch.get_port(__MODULE__.HTTP)}/v1",
+      base_url: "http://127.0.0.1:#{:ranch.get_port(__MODULE__.HTTP)}",
       api_key: "sk-ant-test"
     ]
   end

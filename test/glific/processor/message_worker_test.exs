@@ -79,8 +79,7 @@ defmodule Glific.Processor.MessageWorkerTest do
       assert first_job.state == "available"
       assert other_contact_job.state == "available"
 
-      assert second_job.state == "scheduled"
-      assert second_job.meta["on_hold"] == true
+      assert second_job.state == "suspended"
 
       stored_first_job = Repo.get!(Oban.Job, first_job.id, prefix: "global")
       assert stored_first_job.scheduled_at == stored_first_job.inserted_at
@@ -93,7 +92,7 @@ defmodule Glific.Processor.MessageWorkerTest do
       {:ok, second_job} = enqueue_audio_message(contact)
 
       assert first_job.state == "available"
-      assert second_job.meta["on_hold"] == true
+      assert second_job.state == "suspended"
     end
 
     test "the same keyword sent twice leaves a single active flow run" do
@@ -154,7 +153,7 @@ defmodule Glific.Processor.MessageWorkerTest do
         |> Oban.insert()
 
       {:ok, next_job} = enqueue_message(contact, "help")
-      assert next_job.meta["on_hold"] == true
+      assert next_job.state == "suspended"
 
       assert %{exhausted: 1, completed: 1} = drain_inbound_queue(with_safety: true)
       assert completed_at(failing_job) == nil
