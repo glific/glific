@@ -136,7 +136,8 @@ defmodule GlificWeb.API.V1.TrialUsersController do
     case TrialAccountMail.otp_verification_mail(org, trial_user.email, code, username)
          |> Mailer.send(%{
            category: "trial_otp_verification",
-           organization_id: org.id
+           organization_id: org.id,
+           omit_body: true
          }) do
       {:ok, result} ->
         Metrics.increment("Trial OTP sent")

@@ -148,9 +148,6 @@ defmodule Glific.NotificationTest do
              organization_id: organization_id,
              category: "critical_notification"
            })
-           |> Enum.any?(fn mail_log ->
-             {content, _} = Code.eval_string(mail_log.content["data"])
-             content[:text_body] == text_body
-           end)
+           |> Enum.any?(&(&1.content["text_body"] == text_body))
   end
 end
