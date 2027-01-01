@@ -661,6 +661,38 @@ defmodule Glific.CommunicationsTest do
              }) == 1
     end
 
+    test "send/2 logs the mail as plain JSON fields without attachment data", attrs do
+      mail_attrs = %{category: "json_log", organization_id: attrs.organization_id}
+
+      email =
+        Email.new(
+          subject: "Report",
+          from: Communications.Mailer.sender(),
+          to: [{"NGO", "ngo@example.org"}],
+          text_body: "Body text"
+        )
+        |> Email.attachment(
+          Swoosh.Attachment.new({:data, "png bytes"}, filename: "report.png", type: :inline)
+        )
+
+      Communications.Mailer.send(email, mail_attrs)
+
+      [mail_log] =
+        MailLog.list_mail_logs(%{filter: Map.merge(attrs, %{category: "json_log"})})
+
+      content = Repo.reload!(mail_log).content
+
+      assert %{
+               "subject" => "Report",
+               "text_body" => "Body text",
+               "from" => %{"name" => "Glific Team", "email" => "info@glific.org"},
+               "to" => [%{"name" => "NGO", "email" => "ngo@example.org"}],
+               "attachments" => ["report.png"]
+             } = content
+
+      refute Jason.encode!(content) =~ "png bytes"
+    end
+
     test "NotificationMail mail struct sends the critical notification mail", attrs do
       mail_attrs = %{category: "critical_notification", organization_id: attrs.organization_id}
       notification = Fixtures.notification_fixture(%{organization_id: attrs.organization_id})

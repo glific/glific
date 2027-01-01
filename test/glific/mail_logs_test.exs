@@ -34,8 +34,9 @@ defmodule Glific.MailLogTest do
       category: "critical_notification",
       status: "sent",
       content: %{
-        data:
-          "%{private: %{}, from: {\"Team\", \"info@team.org\"}, cc: [{\"Team support\", \"support@team.org\"}], to: [{\"NGO\", \"name@ngo.org\"}], assigns: %{}, headers: %{}, subject: \"Glific CRITICAL Issue: Needs your immediate attention.\", attachments: [], bcc: [], text_body: \"Hello Glific\\nYour Glific instance has run into this critical error: Disabling bigquery. Error fetching token with Service Account JSON\\nPlease contact the Glific team in case you don't understand the issue.\\nThe Glific team\\n\", html_body: nil, provider_options: %{}, reply_to: nil}"
+        "subject" => "Glific CRITICAL Issue: Needs your immediate attention.",
+        "text_body" =>
+          "Hello Glific\nYour Glific instance has run into this critical error: Disabling bigquery. Error fetching token with Service Account JSON\nPlease contact the Glific team in case you don't understand the issue.\nThe Glific team\n"
       }
     }
   end
@@ -219,52 +220,6 @@ defmodule Glific.MailLogTest do
              old_time,
              organization_id,
              message_body
-           )
-  end
-
-  test "mail_sent_in_past_time?/4 never evaluates stored critical_notification content", %{
-    organization_id: organization_id
-  } do
-    {:ok, _mail_log} =
-      MailLog.create_mail_log(%{
-        category: "critical_notification",
-        status: "sent",
-        organization_id: organization_id,
-        content: %{data: ~s|(send(self(), :evaluated); %{text_body: "some body"})|}
-      })
-
-    refute MailLog.mail_sent_in_past_time?(
-             "critical_notification",
-             Glific.go_back_time(24),
-             organization_id,
-             "some body"
-           )
-
-    refute_received :evaluated
-  end
-
-  test "mail_sent_in_past_time?/4 only matches the top-level text_body of a critical_notification",
-       %{organization_id: organization_id} do
-    {:ok, _mail_log} =
-      MailLog.create_mail_log(%{
-        category: "critical_notification",
-        status: "sent",
-        organization_id: organization_id,
-        content: %{data: ~s|%{assigns: %{text_body: "some body"}, text_body: "other body"}|}
-      })
-
-    refute MailLog.mail_sent_in_past_time?(
-             "critical_notification",
-             Glific.go_back_time(24),
-             organization_id,
-             "some body"
-           )
-
-    assert MailLog.mail_sent_in_past_time?(
-             "critical_notification",
-             Glific.go_back_time(24),
-             organization_id,
-             "other body"
            )
   end
 

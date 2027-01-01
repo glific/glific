@@ -471,8 +471,8 @@ defmodule Glific.TrialWorkerTest do
 
       # Verify the email content contains the actual trial user's email, not SAAS Admin
       [log] = mail_logs
-      assert log.content["data"] =~ "actual@example.com"
-      refute log.content["data"] =~ "saas@glific.org"
+      assert Jason.encode!(log.content) =~ "actual@example.com"
+      refute Jason.encode!(log.content) =~ "saas@glific.org"
     end
 
     test "skips orgs without trial users" do
