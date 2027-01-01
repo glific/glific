@@ -163,9 +163,8 @@ defmodule Glific.Communications.Mailer do
     if attrs[:omit_body], do: Map.drop(content, ["text_body", "html_body"]), else: content
   end
 
-  @spec address(tuple() | String.t() | nil) :: map() | nil
+  @spec address(tuple() | nil) :: map() | nil
   defp address({name, email}), do: %{"name" => name, "email" => email}
-  defp address(email) when is_binary(email), do: %{"name" => "", "email" => email}
   defp address(nil), do: nil
 
   defp capture_log(
