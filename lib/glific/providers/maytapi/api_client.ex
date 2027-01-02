@@ -91,23 +91,26 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   @doc """
   Fetches group using Maytapi API and sync it in Glific
 
+  Pass a credential map to keep a multi-request sync on one Maytapi product.
+
   ## Examples
 
       iex> list_wa_groups()
       [%Group{}, ...]
 
   """
-  @spec list_wa_groups(non_neg_integer(), non_neg_integer()) :: Tesla.Env.result()
+  @spec list_wa_groups(non_neg_integer() | map(), non_neg_integer()) :: Tesla.Env.result()
+  def list_wa_groups(%{} = secrets, phone_id) do
+    maytapi_get(
+      "/:product_id/:phone_id/getGroups",
+      [product_id: secrets["product_id"], phone_id: phone_id],
+      secrets["token"]
+    )
+  end
+
   def list_wa_groups(org_id, phone_id) do
     with {:ok, secrets} <- fetch_credentials(org_id) do
-      product_id = secrets["product_id"]
-      token = secrets["token"]
-
-      maytapi_get(
-        "/:product_id/:phone_id/getGroups",
-        [product_id: product_id, phone_id: phone_id],
-        token
-      )
+      list_wa_groups(secrets, phone_id)
     end
   end
 
@@ -115,16 +118,19 @@ defmodule Glific.Providers.Maytapi.ApiClient do
   Fetches the phones linked to the org's Maytapi account. Returns the decoded
   list of phone maps (`{:ok, [%{"id" => ..., "status" => ..., ...}, ...]}`) or
   `{:error, message}`.
+
+  A credential map keeps the phone list on the same product as a group sync.
   """
-  @spec list_wa_managed_phones(non_neg_integer()) :: {:ok, [map()]} | {:error, String.t()}
+  @spec list_wa_managed_phones(non_neg_integer() | map()) :: {:ok, [map()]} | {:error, String.t()}
+  def list_wa_managed_phones(%{} = secrets) do
+    "/:product_id/listPhones"
+    |> maytapi_get([product_id: secrets["product_id"]], secrets["token"])
+    |> handle_maytapi_response(:list_phones)
+  end
+
   def list_wa_managed_phones(org_id) do
     with {:ok, secrets} <- fetch_credentials(org_id) do
-      product_id = secrets["product_id"]
-      token = secrets["token"]
-
-      "/:product_id/listPhones"
-      |> maytapi_get([product_id: product_id], token)
-      |> handle_maytapi_response(:list_phones)
+      list_wa_managed_phones(secrets)
     end
   end
 
