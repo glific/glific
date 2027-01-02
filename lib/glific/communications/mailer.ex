@@ -146,15 +146,26 @@ defmodule Glific.Communications.Mailer do
     end
   end
 
-  @spec loggable_content(Swoosh.Email.t(), map()) :: String.t()
+  @spec loggable_content(Swoosh.Email.t(), map()) :: map()
   defp loggable_content(mail, attrs) do
-    fields = if attrs[:omit_body], do: [:text_body, :html_body], else: []
+    content = %{
+      "from" => address(mail.from),
+      "to" => Enum.map(mail.to, &address/1),
+      "cc" => Enum.map(mail.cc, &address/1),
+      "bcc" => Enum.map(mail.bcc, &address/1),
+      "reply_to" => address(mail.reply_to),
+      "subject" => mail.subject,
+      "text_body" => mail.text_body,
+      "html_body" => mail.html_body,
+      "attachments" => Enum.map(mail.attachments, & &1.filename)
+    }
 
-    mail
-    |> Map.from_struct()
-    |> Map.drop(fields)
-    |> Glific.SafeLog.safe_inspect()
+    if attrs[:omit_body], do: Map.drop(content, ["text_body", "html_body"]), else: content
   end
+
+  @spec address(tuple() | nil) :: map() | nil
+  defp address({name, email}), do: %{"name" => name, "email" => email}
+  defp address(nil), do: nil
 
   defp capture_log(
          {:ok, results},
@@ -166,7 +177,7 @@ defmodule Glific.Communications.Mailer do
         category: category,
         organization_id: organization_id,
         status: "sent",
-        content: %{data: loggable_content(mail, attrs)}
+        content: loggable_content(mail, attrs)
       }
       |> MailLog.create_mail_log()
 
@@ -183,7 +194,7 @@ defmodule Glific.Communications.Mailer do
         category: category,
         organization_id: organization_id,
         status: "error",
-        content: %{data: loggable_content(mail, attrs)},
+        content: loggable_content(mail, attrs),
         error: "error while sending the mail. #{Glific.SafeLog.safe_inspect(error)}"
       }
       |> MailLog.create_mail_log()
