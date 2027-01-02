@@ -256,8 +256,8 @@ defmodule Glific.GcsWorkerTest do
 
       assert :ok = GcsWorker.perform_periodic(attrs.organization_id, %{phase: "unsynced"})
 
-      # since it will be less than the "incremental" media_id
-      assert %{success: 0, failure: 4, snoozed: 0, discard: 0, cancelled: 0} ==
+      # The overlapping sweep must reuse jobs that are waiting for retry.
+      assert %{success: 0, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
                Oban.drain_queue(queue: :gcs)
 
       assert :ok = GcsWorker.perform_periodic(attrs.organization_id, %{phase: "unsynced"})
@@ -267,6 +267,8 @@ defmodule Glific.GcsWorkerTest do
       # backwards. This is intended as once the nightly job starts then its incremental
       assert %{success: 0, failure: 0, snoozed: 0, discard: 0, cancelled: 0} ==
                Oban.drain_queue(queue: :gcs)
+
+      assert %{discard: 5} = Oban.drain_queue(queue: :gcs, with_scheduled: true)
 
       unsynced_gcs_job = Jobs.get_gcs_job(attrs.organization_id, "unsynced")
 
@@ -335,6 +337,81 @@ defmodule Glific.GcsWorkerTest do
     assert healthy.id in eligible_ids
     assert transient.id in eligible_ids
     refute permanent.id in eligible_ids
+  end
+
+  test "a temporary provider 404 leaves media eligible and the retry uploads it", attrs do
+    media =
+      Fixtures.message_media_fixture(%{
+        organization_id: attrs.organization_id,
+        url: "https://cdn.example.com/media.png"
+      })
+
+    Req.Test.expect(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 404, "Invalid Media Id"))
+    Req.Test.expect(Glific.PublicHttp, &Plug.Conn.send_resp(&1, 200, "fake-media-bytes"))
+
+    GcsWorker.queue_urls(attrs.organization_id, media.id, media.id, "incremental")
+
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info], fn ->
+        assert %{snoozed: 1, discard: 0} = Oban.drain_queue(queue: :gcs)
+      end)
+
+    assert log =~ "media download returned status 404"
+    assert %MessageMedia{gcs_error: nil, gcs_url: nil} = Repo.get!(MessageMedia, media.id)
+
+    GcsWorker.queue_urls(attrs.organization_id, media.id, media.id, "unsynced")
+    assert [_job] = all_enqueued(worker: GcsWorker, prefix: "global")
+
+    with_mock(
+      Waffle.Storage.Google.CloudStorage,
+      [],
+      put: fn _, _, _ ->
+        {:ok, %{id: "mock-bucket/media.png", generation: "1"}}
+      end
+    ) do
+      assert %{success: 1} = Oban.drain_queue(queue: :gcs, with_scheduled: true)
+    end
+
+    assert %MessageMedia{
+             gcs_error: nil,
+             gcs_url: "https://storage.googleapis.com/mock-bucket/media.png"
+           } =
+             Repo.get!(MessageMedia, media.id)
+  end
+
+  test "persistent provider errors are marked permanent only after three retries", attrs do
+    org_id = attrs.organization_id
+
+    media =
+      Fixtures.message_media_fixture(%{
+        organization_id: org_id,
+        url: "https://cdn.example.com/media.png"
+      })
+
+    Req.Test.expect(Glific.PublicHttp, 4, &Plug.Conn.send_resp(&1, 410, "Invalid Media Id"))
+
+    GcsWorker.queue_urls(org_id, media.id, media.id, "incremental")
+
+    for seconds <- [120, 300, 900] do
+      before = DateTime.utc_now()
+      assert %{snoozed: 1, discard: 0} = Oban.drain_queue(queue: :gcs, with_scheduled: true)
+      assert [job] = all_enqueued(worker: GcsWorker, prefix: "global")
+      assert DateTime.diff(job.scheduled_at, before, :second) in seconds..(seconds + 5)
+      assert %MessageMedia{gcs_error: nil} = Repo.get!(MessageMedia, media.id)
+    end
+
+    assert %{snoozed: 0, discard: 1} = Oban.drain_queue(queue: :gcs, with_scheduled: true)
+    assert %MessageMedia{gcs_error: error} = Repo.get!(MessageMedia, media.id)
+    assert error =~ GCS.invalid_media_error()
+    assert error =~ "status 410"
+
+    refute GCS.base_query(org_id)
+           |> where([m], m.id == ^media.id)
+           |> Repo.exists?()
   end
 
   test "queue_urls/4 takes type and contact from messages or wa_messages, whichever links the media",

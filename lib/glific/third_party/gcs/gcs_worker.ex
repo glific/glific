@@ -14,7 +14,12 @@ defmodule Glific.GCS.GcsWorker do
   use Oban.Worker,
     queue: :gcs,
     max_attempts: 2,
-    priority: 2
+    priority: 2,
+    unique: [
+      keys: [:media_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
+    ]
 
   alias Waffle.Storage.Google.CloudStorage
 
@@ -34,6 +39,7 @@ defmodule Glific.GCS.GcsWorker do
   }
 
   @provider_shortcode "google_cloud_storage"
+  @invalid_media_retry_delays [120, 300, 900]
 
   @nightly_interval_hrs 20
   @doc """
@@ -190,7 +196,7 @@ defmodule Glific.GCS.GcsWorker do
   @spec make_job(map()) :: :ok
   defp make_job(media) do
     {:ok, _} =
-      __MODULE__.new(%{media: media})
+      __MODULE__.new(%{media: media, media_id: media.id})
       |> Oban.insert()
 
     :ok
@@ -211,20 +217,20 @@ defmodule Glific.GCS.GcsWorker do
   Standard perform method to use Oban worker
   """
   @impl Oban.Worker
-  @spec perform(Oban.Job.t()) :: :ok | {:error, String.t()} | {:discard, String.t()}
-  def perform(%Oban.Job{args: %{"media" => media}}) do
+  @spec perform(Oban.Job.t()) :: Oban.Worker.result()
+  def perform(%Oban.Job{args: %{"media" => media}} = job) do
     Logger.info("GCSWORKER: Performing gcs media for media id: #{media["id"]}")
 
     Repo.put_process_state(media["organization_id"])
     RepoReplica.put_process_state(media["organization_id"])
 
     Jobs.Instrumentation.track("gcs_upload", media["organization_id"], fn ->
-      do_perform(media)
+      do_perform(media, job)
     end)
   end
 
-  @spec do_perform(map()) :: :ok | {:error, String.t()} | {:discard, String.t()}
-  defp do_perform(media) do
+  @spec do_perform(map(), Oban.Job.t()) :: Oban.Worker.result()
+  defp do_perform(media, job) do
     # We will download the file from internet and then upload it to gsc and then remove it.
     extension = get_media_extension(media["type"])
 
@@ -242,24 +248,17 @@ defmodule Glific.GCS.GcsWorker do
       "GCSWORKER: Performing gcs media with details for media id: #{Glific.SafeLog.safe_inspect(media)}"
     )
 
-    download_file_to_temp(media["url"], local_name, media["organization_id"])
+    download_media(media["url"], local_name, media["organization_id"])
     |> case do
       {:ok, _} ->
         uploading_to_gcs(local_name, media)
         :ok
 
-      {:error, :invalid_media_id} ->
-        # The provider (Meta/Gupshup) no longer has this file (e.g. 4xx / invalid
-        # media id). It can never succeed, so record the failure and discard so the
-        # next sweep skips it instead of retrying for the rest of the TTL window.
-        # The message embeds GCS.invalid_media_error/0 so base_query/1 can match and
-        # permanently skip it.
-        error =
-          "GCSWORKER: #{GCS.invalid_media_error()} for org_id: #{media["organization_id"]}, media_id: #{media["id"]}"
+      {:error, {:invalid_media_id, status}} ->
+        retry_invalid_media(job, media, status)
 
-        Logger.info(error)
-        add_message_media_error(media, error)
-        {:discard, error}
+      {:error, :invalid_media_id} ->
+        discard_invalid_media(media, "")
 
       {:error, :timeout} ->
         error =
@@ -279,6 +278,38 @@ defmodule Glific.GCS.GcsWorker do
         add_message_media_error(media, error)
         {:discard, error}
     end
+  end
+
+  @spec retry_invalid_media(Oban.Job.t(), map(), pos_integer()) :: Oban.Worker.result()
+  defp retry_invalid_media(job, media, status) do
+    # The Smart engine doesn't count snoozes as attempts. Keep the provider retry
+    # budget on the job so it survives rescheduling.
+    retries = Map.get(job.args, "invalid_media_retries", 0)
+
+    case Enum.at(@invalid_media_retry_delays, retries) do
+      nil ->
+        discard_invalid_media(media, " (status #{status})")
+
+      delay ->
+        Logger.info(
+          "GCSWORKER: media download returned status #{status} for org_id: #{media["organization_id"]}, media_id: #{media["id"]}. Retrying in #{delay}s"
+        )
+
+        args =
+          Map.merge(job.args, %{"invalid_media_retries" => retries + 1, "media_id" => media["id"]})
+
+        with {:ok, _job} <- Oban.update_job(job, %{args: args}), do: {:snooze, delay}
+    end
+  end
+
+  @spec discard_invalid_media(map(), String.t()) :: {:discard, String.t()}
+  defp discard_invalid_media(media, detail) do
+    error =
+      "GCSWORKER: #{GCS.invalid_media_error()}#{detail} for org_id: #{media["organization_id"]}, media_id: #{media["id"]}"
+
+    Logger.info(error)
+    add_message_media_error(media, error)
+    {:discard, error}
   end
 
   @spec uploading_to_gcs(String.t(), map()) :: :ok
@@ -463,6 +494,15 @@ defmodule Glific.GCS.GcsWorker do
   @spec download_file_to_temp(String.t(), String.t(), non_neg_integer) ::
           {:ok, String.t()} | {:error, any()}
   def download_file_to_temp(url, path, org_id) do
+    case download_media(url, path, org_id) do
+      {:error, {:invalid_media_id, _status}} -> {:error, :invalid_media_id}
+      result -> result
+    end
+  end
+
+  @spec download_media(String.t(), String.t(), non_neg_integer) ::
+          {:ok, String.t()} | {:error, any()}
+  defp download_media(url, path, org_id) do
     # The query can hold a signature that grants access to a private file, so it stays out of logs.
     Logger.info(
       "GCSWORKER: Downloading file: org_id: #{org_id}, url: #{url |> URI.parse() |> Map.put(:query, nil) |> URI.to_string()}"
@@ -477,16 +517,15 @@ defmodule Glific.GCS.GcsWorker do
         File.write!(path, body)
         {:ok, path}
 
-      # Only these statuses mean the media itself is invalid/expired/gone on the
-      # provider — permanent, so signal the caller to stop retrying it. Other 4xx
-      # (401/403 auth, 408 timeout, 429 rate-limit) are transient and fall through
-      # to the catch-all below so they get retried.
+      # These statuses can indicate that the file expired or that the provider
+      # hasn't made it available yet. Preserve the status for the worker's retry policy.
       {:ok, %Req.Response{status: status}} when status in [400, 404, 410] ->
-        {:error, :invalid_media_id}
+        {:error, {:invalid_media_id, status}}
 
       # A URL refused for its address is refused on every retry, so it is permanent too.
       {:error, %ReqSSRF.BlockedError{reason: reason}}
       when reason not in [:unresolvable_host, :resolution_failed] ->
+        Logger.info("GCSWORKER: media download blocked for org_id: #{org_id}, reason: #{reason}")
         {:error, :invalid_media_id}
 
       # Any other non-2xx (401/403 auth, 408 timeout, 429 rate-limit, 5xx, …) is
