@@ -298,7 +298,7 @@ defmodule Glific.GcsWorkerTest do
                |> Repo.one()
 
       # We ignore CCing support for this
-      refute String.contains?(content["data"], ["support@glific.org"])
+      refute Enum.any?(content["cc"], &(&1["email"] == "support@glific.org"))
     end
   end
 

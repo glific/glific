@@ -166,8 +166,10 @@ defmodule GlificWeb.API.V1.SessionLoginCodeTest do
 
       mail_log = MailLog |> where([m], m.category == "login_code") |> Repo.one!()
 
-      assert mail_log.content["data"] =~ "jane@example.com"
-      refute mail_log.content["data"] =~ code
+      assert [%{"email" => "jane@example.com"}] = mail_log.content["to"]
+      refute Map.has_key?(mail_log.content, "text_body")
+      refute Map.has_key?(mail_log.content, "html_body")
+      refute Jason.encode!(mail_log.content) =~ code
     end
   end
 
